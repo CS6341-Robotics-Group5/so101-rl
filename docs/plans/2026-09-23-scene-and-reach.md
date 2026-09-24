@@ -211,7 +211,7 @@ mediapy.show_images(imgs)
 ```
 (2026-09-24: renamed "pan left" → "pan +1.0" and added the tip print. Positive pan moves the tip to **−y (right)**: home tip `[0.247 -0.001 0.127]` → `[0.151 -0.176 0.127]`.)
 
-- [ ] **Step 7: Sim-vs-real joint limits cell** (md first: the real arm's calibration is in encoder ticks, 4096 per turn)
+- [x] **Step 7: Sim-vs-real joint limits cell** (md first: the real arm's calibration is in encoder ticks, 4096 per turn)
 
 ```python
 # Joint spans measured on 16 real follower arms (median, from NVIDIA's workshop calibration files).
@@ -223,7 +223,7 @@ for j, real in real_span_deg.items():
 ```
 Expected: every sim span ≤ the real one (sim 220.0 / 200.0 / 193.7 / 190.0 / 314.4 / 110.0).
 
-- [ ] **Step 8: ⏸ PAUSE.** Explain: sim limits being narrower is the safe direction, what a position actuator is (a target angle tracked by the servo's PD loop), and how that matches the STS3215. Offer to do the same check on the user's own calibration file later.
+- [x] **Step 8: ⏸ PAUSE.** Explain: sim limits being narrower is the safe direction, what a position actuator is (a target angle tracked by the servo's PD loop), and how that matches the STS3215. Offer to do the same check on the user's own calibration file later.
 
 ---
 
@@ -235,9 +235,9 @@ Expected: every sim span ≤ the real one (sim 220.0 / 200.0 / 193.7 / 190.0 / 3
 - Produces `scene.ROBOT_XML`, `scene.SCENE_XML`, `scene.MAT_TOP` (0.011), `scene.MAT_CENTER`, `scene.MAT_HALF`
 - Produces `scene.add_workspace(spec)` and `scene.add_camera(spec)`, where `spec: mujoco.MjSpec`
 
-- [ ] **Step 1: md cell.** Explain MjSpec: build the model in Python, compile, render. Frame convention. Measurements are from NVIDIA's scene (link to project-context §2).
+- [x] **Step 1: md cell.** Explain MjSpec: build the model in Python, compile, render. Frame convention. Measurements are from NVIDIA's scene (link to project-context §2).
 
-- [ ] **Step 2: Workspace cell**
+- [x] **Step 2: Workspace cell**
 
 ```python
 %%writefile so101/scene.py
@@ -277,7 +277,7 @@ def add_workspace(spec):
         w.add_geom(name=name, type=BOX, size=size, pos=pos, rgba=[1, 1, 1, 1])
 ```
 
-- [ ] **Step 3: Build-and-look cell**
+- [x] **Step 3: Build-and-look cell**
 
 ```python
 from so101 import scene
@@ -285,13 +285,16 @@ spec = mujoco.MjSpec.from_file(scene.ROBOT_XML)
 scene.add_workspace(spec)
 m = spec.compile(); d = mujoco.MjData(m)
 d.qpos[:6] = [0, -1.3, 1.2, 0.6, 0, 0]; mujoco.mj_forward(m, d)
-mediapy.show_image(render.render(m, d))
+
+view = mujoco.MjvCamera()                       # a viewpoint for us, not part of the model
+view.lookat[:] = [0.2, 0, 0.1]; view.distance = 1.0; view.azimuth = 20; view.elevation = -30
+mediapy.show_image(render.render(m, d, camera=view))
 ```
-Expected: the arm inside a white three-walled box on a black mat.
+Expected: the arm inside a white three-walled box on a black mat. (2026-09-24: added the `MjvCamera` view, because the default free camera looks through a side wall and hides the arm. `render()` accepts an `MjvCamera` as `camera`.)
 
-- [ ] **Step 4: ⏸ PAUSE.** Explain: box `size` is **half**-extents; geoms vs bodies (static geoms attach to the world); collision happens between geoms.
+- [x] **Step 4: ⏸ PAUSE.** Explain: box `size` is **half**-extents; geoms vs bodies (static geoms attach to the world); collision happens between geoms.
 
-- [ ] **Step 5: Camera cell**
+- [x] **Step 5: Camera cell**
 
 ```python
 %%writefile -a so101/scene.py
@@ -306,17 +309,17 @@ def add_camera(spec):
                  mode=mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODY, targetbody="workspace_center")
 ```
 
-- [ ] **Step 6: Camera-view cell**
+- [x] **Step 6: Camera-view cell**
 
 ```python
 spec = mujoco.MjSpec.from_file(scene.ROBOT_XML)
 scene.add_workspace(spec); scene.add_camera(spec)
 m = spec.compile(); d = mujoco.MjData(m)
 d.qpos[:6] = [0, -1.3, 1.2, 0.6, 0, 0]; mujoco.mj_forward(m, d)
-mediapy.show_images({"free camera": render.render(m, d), "c920": render.render(m, d, "c920")})
+mediapy.show_images({"free view": render.render(m, d, camera=view), "c920": render.render(m, d, "c920")})
 ```
 
-- [ ] **Step 7: ⏸ PAUSE.** Explain: `targetbody` cameras, vertical vs diagonal FOV, and the photo-comparison check. Ask the user for a C920 photo (non-blocking).
+- [x] **Step 7: ⏸ PAUSE.** Explain: `targetbody` cameras, vertical vs diagonal FOV, and the photo-comparison check. Ask the user for a C920 photo (non-blocking).
 
 ---
 

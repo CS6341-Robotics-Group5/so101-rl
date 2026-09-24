@@ -72,11 +72,11 @@ All positions are **relative to the robot base**: x = forward (away from the rob
 
 | Item | Value |
 |---|---|
-| Lightbox | Box 0.508 deep × 0.762 wide × 0.505 tall. Open front. The robot base sits **~5 cm inside the open front**, centered left-right. The back wall is ~0.45 m in front of the robot. |
+| Lightbox | Box 0.508 deep × 0.762 wide × 0.505 tall (build guide: 20″ × 30″ × 20″ foam boards, 3/16″ ≈ 4.8 mm thick; 5 boards = floor, top, back, 2 sides). Open front. The robot base sits **~5 cm inside the open front**, centered left-right. The back wall is ~0.45 m in front of the robot. |
 | Mat | 0.457 × 0.305 × 0.006 (18″ × 12″). Long side runs left-right. Center at x = 0.27, y = 0. Top surface ~3.5 cm above the robot base origin ⚠ |
 | Vial (50 ml tube) | Ø ≈ 34 mm (collider radius 17 mm), length ≈ 117 mm, cap is the top ~15 mm. Sim mass 20 g ⚠ (weigh ours). Spawned **lying on its side** at x ≈ 0.28, y ∈ {0, −0.08, −0.16} (right side) |
 | Rack | Footprint 0.12 × 0.12, height 0.073, 4 slots in a 2×2 grid, slot centers ~6 cm apart (local (0.03, 0.03), (0.09, 0.03), (0.09, 0.09), (0.03, 0.09)). Corner at x ≈ 0.23, y ≈ 0.08, so it spans y 0.08–0.20 (left side). Sim mass 0.2 kg |
-| External camera ⚠ | NVIDIA's sim models a **RealSense D455**, mounted high on the **left** side: ~(0.24, 0.34, 0.49) from the robot base, looking right and down about 54°. This **doesn't match** the course text ("C920, 40 cm, 27 cm from robot, 45° down"). Check against a photo of our setup. |
+| External camera ⚠ | NVIDIA's sim models a **RealSense D455**, mounted high on the **left** side: ~(0.24, 0.34, 0.49) from the robot base, looking right and down about 54°. This **doesn't match** the course text ("C920, 40 cm, 27 cm from robot, 45° down"). Check against a photo of our setup. **Build guide (05-building-workspace, read 2026-09-24):** the camera goes through a hole cut in one of the 20″ × 20″ **side** panels, so NVIDIA's left-side sim mount agrees on placement. Its x (~27 cm from the back of the robot) also agrees. Height (40 cm vs 0.49) and tilt (45° vs our sim's 54.8°) don't. |
 | Wrist camera | On the gripper, offset (−0.005, 0.06, −0.062), tilted −45° |
 | Randomization (reset) | Rack: x ±4 cm, y ±1 cm, yaw ±0.5 rad. Vials: x ±4 cm, y ±1 cm, roll ±0.3 rad. Mat yaw ±0.1 rad (±0.3 in the DR config). Camera pose ±2 cm / ±0.05 rad |
 | Control | Physics dt = 1/120 s, decimation 2, so the **policy runs at 60 Hz**. Actions are **absolute joint-position targets** for all 6 joints (5 arm + jaw). Eval episode 7.5 s (450 steps) |
