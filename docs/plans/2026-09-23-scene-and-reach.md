@@ -333,7 +333,7 @@ mediapy.show_images({"free view": render.render(m, d, camera=view), "c920": rend
 - Produces `scene.place_free_body(model, data, name, pos, quat=(1,0,0,0))`, where `name` is `"vial0".."vial3"` or `"rack"`
 - The freejoints are named `f"{name}_free"`. Default (qpos0) poses are **parked** on the table at x = −0.25.
 
-- [ ] **Step 1: Objects cell**
+- [x] **Step 1: Objects cell**
 
 ```python
 %%writefile -a so101/scene.py
@@ -391,9 +391,9 @@ def place_free_body(model, data, name, pos, quat=(1, 0, 0, 0)):
     data.qpos[adr:adr + 7] = [*pos, *quat]
 ```
 
-- [ ] **Step 2: ⏸ PAUSE.** Explain: freejoints (7 qpos numbers: xyz plus a quaternion), why objects are primitives, why the object count is fixed (a later GPU port), and "parking".
+- [x] **Step 2: ⏸ PAUSE.** Explain: freejoints (7 qpos numbers: xyz plus a quaternion), why objects are primitives, why the object count is fixed (a later GPU port), and "parking".
 
-- [ ] **Step 3: Place-and-view cell**
+- [x] **Step 3: Place-and-view cell**
 
 ```python
 m = scene.build_scene().compile(); d = mujoco.MjData(m)
@@ -404,7 +404,7 @@ mujoco.mj_forward(m, d)
 mediapy.show_images({"c920": render.render(m, d, "c920"), "free": render.render(m, d)})
 ```
 
-- [ ] **Step 4: Drop-test cell** (check 3 from the spec)
+- [x] **Step 4: Drop-test cell** (check 3 from the spec)
 
 ```python
 scene.place_free_body(m, d, "vial0", [0.28, -0.10, scene.MAT_TOP + 0.08])   # 3 cm above resting height
@@ -420,9 +420,9 @@ assert abs(z - (scene.MAT_TOP + scene.VIAL_L / 2)) < 0.002
 ```
 Expected: the vial drops, settles upright; `vial z = 0.0609, expected 0.0610`.
 
-- [ ] **Step 5: ⏸ PAUSE.** Explain: contacts and the `solref` softness, and why "doesn't pass through the mat" is the first physics check worth having.
+- [x] **Step 5: ⏸ PAUSE.** Explain: contacts and the `solref` softness, and why "doesn't pass through the mat" is the first physics check worth having.
 
-- [ ] **Step 6: Save cell**
+- [x] **Step 6: Save cell**
 
 ```python
 path = scene.save_scene()
@@ -432,7 +432,7 @@ assert (m2.nbody, m2.ngeom, m2.nq) == (m.nbody, m.ngeom, m.nq)
 ```
 Expected: `bodies 15 geoms 71 qpos 41 timestep 0.004166…`
 
-- [ ] **Step 7: Write `view.py`** (a plain file, not from the notebook)
+- [x] **Step 7: Write `view.py`** (a plain file, not from the notebook)
 
 ```python
 """Interactive 3D viewer for the scene: python view.py"""
@@ -446,7 +446,7 @@ mujoco.viewer.launch(model, mujoco.MjData(model))
 ```
 The user runs `uv run python view.py` themselves (it opens a GUI window, so it can't be checked headless).
 
-- [ ] **Step 8: ⏸ PAUSE, end of notebook 01.** Recap. Show `git status`; commit only if the user asks.
+- [x] **Step 8: ⏸ PAUSE, end of notebook 01.** Recap. Show `git status`; commit only if the user asks.
 
 ---
 
@@ -463,7 +463,7 @@ The user runs `uv run python view.py` themselves (it opens a GUI window, so it c
 - Produces `env.reach_reward(tip, target, action) -> float` and `env.reach_obs(qpos, qvel, tip, target, prev_action) -> float32 (27,)`
 - Produces `env.ReachEnv(render_mode=None, episode_steps=300)`: a Gymnasium env with attributes `.model .data .tip .target .lo .hi`. Its `info` includes `"distance"`. `render()` returns the c920 view.
 
-- [ ] **Step 1: Setup cell** (md title first: "02 · Teaching the arm to reach")
+- [x] **Step 1: Setup cell** (md title first: "02 · Teaching the arm to reach")
 
 ```python
 import os
@@ -475,9 +475,9 @@ import mujoco, numpy as np, mediapy
 from so101 import scene, render
 ```
 
-- [ ] **Step 2: md cell: the MDP.** In words: state = what the policy sees, action = joint-target changes, reward = negative distance, episode = 5 s. Why joint-target *changes*: bounded motion per step, safe on the real servos.
+- [x] **Step 2: md cell: the MDP.** In words: state = what the policy sees, action = joint-target changes, reward = negative distance, episode = 5 s. Why joint-target *changes*: bounded motion per step, safe on the real servos.
 
-- [ ] **Step 3: Sampler cell**
+- [x] **Step 3: Sampler cell**
 
 ```python
 %%writefile so101/sampler.py
@@ -504,9 +504,9 @@ def sample_reach(rng, fk, q_low, q_high):
     return {"target": target, "q_start": q_start}
 ```
 
-- [ ] **Step 4: ⏸ PAUSE.** Explain: sampling in joint space + forward kinematics gives reachable targets, and this function is where the failure-guided loop plugs in later.
+- [x] **Step 4: ⏸ PAUSE.** Explain: sampling in joint space + forward kinematics gives reachable targets, and this function is where the failure-guided loop plugs in later.
 
-- [ ] **Step 5: Reward/obs cell**
+- [x] **Step 5: Reward/obs cell**
 
 ```python
 %%writefile so101/env.py
@@ -532,9 +532,9 @@ def reach_obs(qpos, qvel, tip, target, prev_action):
 ```
 Then a small demo cell: compare `-0.02` (2 cm away) against `ACTION_COST * 6` (the full action penalty) and against the rejected `0.01 * 6`. Show why 0.01 made the prototype stall 8 cm short.
 
-- [ ] **Step 6: ⏸ PAUSE.** Explain: reward scale near the goal, and why these are pure functions (a later JAX port).
+- [x] **Step 6: ⏸ PAUSE.** Explain: reward scale near the goal, and why these are pure functions (a later JAX port).
 
-- [ ] **Step 7: Env-class cell**
+- [x] **Step 7: Env-class cell**
 
 ```python
 %%writefile -a so101/env.py
@@ -600,7 +600,7 @@ class ReachEnv(gym.Env):
             self._renderer = None
 ```
 
-- [ ] **Step 8: Random-policy cell**
+- [x] **Step 8: Random-policy cell**
 
 ```python
 from so101.env import ReachEnv
@@ -611,7 +611,7 @@ mediapy.show_video(frames[::2], fps=30)
 ```
 Expected: the arm jitters in place; final distance of several cm or more.
 
-- [ ] **Step 9: ⏸ PAUSE.** Explain: `ctrl` holds the *target* and the actuator tracks it, `terminated` vs `truncated`, and why the target is kept on the env (it's part of the state, not the physics).
+- [x] **Step 9: ⏸ PAUSE.** Explain: `ctrl` holds the *target* and the actuator tracks it, `terminated` vs `truncated`, and why the target is kept on the env (it's part of the state, not the physics).
 
 ---
 
@@ -623,7 +623,7 @@ Expected: the arm jitters in place; final distance of several cm or more.
 - Consumes `ReachEnv`, `sampler.TARGET_BOX`, `scene.place_free_body`, `scene.MAT_TOP`, `scene.VIAL_L`
 - Produces `checks.run_all()`, which prints `ok  <name>` for each check and raises `AssertionError` on failure. Also runnable as `python -m so101.checks`.
 
-- [ ] **Step 1: Checks cell**
+- [x] **Step 1: Checks cell**
 
 ```python
 %%writefile so101/checks.py
@@ -678,7 +678,7 @@ if __name__ == "__main__":
     run_all()
 ```
 
-- [ ] **Step 2: Run cell**
+- [x] **Step 2: Run cell**
 
 ```python
 from so101 import checks
@@ -686,7 +686,7 @@ checks.run_all()
 ```
 Expected: four `ok` lines. (Two harmless gymnasium warnings about infinite observation bounds may appear.)
 
-- [ ] **Step 3: Break-it cell** (proves a check can fail)
+- [x] **Step 3: Break-it cell** (proves a check can fail)
 
 ```python
 env = ReachEnv(); env.reset(seed=0)
@@ -694,9 +694,9 @@ env.target = env.data.site_xpos[env.tip] + 0.01     # target 1.7 cm off the tip
 _, _, _, _, info = env.step(np.zeros(6))
 print(f"distance = {info['distance']:.4f} -> check_reward_zero_at_target would fail (> 0.001)")
 ```
-Expected: prints a distance ≈ 0.0173. This shows the threshold catches a misplaced target or tip.
+Expected: prints a distance ≈ 0.0174 (measured 2026-09-24). This shows the threshold catches a misplaced target or tip.
 
-- [ ] **Step 4: ⏸ PAUSE.** Explain: what each check guards against, and why they run before every lab run ("fail in 2 s, not after 3 h").
+- [x] **Step 4: ⏸ PAUSE.** Explain: what each check guards against, and why they run before every lab run ("fail in 2 s, not after 3 h").
 
 ---
 
@@ -706,7 +706,7 @@ Expected: prints a distance ≈ 0.0173. This shows the threshold catches a mispl
 
 **Interfaces:** Consumes `ReachEnv` and `render.rollout`. Produces `runs/nb02/model.zip` and `runs/nb02/vecnormalize.pkl`.
 
-- [ ] **Step 1: PPO-intuition cell** (md: policy gradient in one paragraph, and why PPO *clips* updates), then a toy cell:
+- [x] **Step 1: PPO-intuition cell** (md: policy gradient in one paragraph, and why PPO *clips* updates), then a toy cell:
 
 ```python
 import torch
@@ -717,7 +717,7 @@ for adv in (+1.0, -1.0):                       # was the action better (+) or wo
 ```
 Explain: past ±20 % there's no further gain, so one batch can't swing the policy too far.
 
-- [ ] **Step 2: ⏸ PAUSE.** Then the train cell (about 5 min on an M-series laptop):
+- [x] **Step 2: ⏸ PAUSE.** Then the train cell (about 5 min on an M-series laptop):
 
 ```python
 from stable_baselines3 import PPO
@@ -747,10 +747,11 @@ assert np.mean(dists) < 0.02
 mediapy.show_video(first[::2], fps=30)
 ```
 Expected: mean ≈ 0.3 cm, max < 1 cm, and a video of the tip moving to the target.
+**Measured 2026-09-24 (Python 3.12, deterministic across reruns): mean 0.73 cm, max 6.98 cm over 20 eps; over 100 eps median 0.31 cm, 6/100 > 2 cm, all with targets near the base (x ≈ 0.10–0.16 m).** Meets the < 2 cm mean goal. The close-target weak spot is open.
 
-- [ ] **Step 3: Re-run check** (Review Focus 1). Save `md5 so101/*.py`, "Restart & Run All" both notebooks via `nbconvert --execute` (training takes about 5 min), then compare the hashes. Expected: identical.
+- [x] **Step 3: Re-run check** (Review Focus 1). Save `md5 so101/*.py`, "Restart & Run All" both notebooks via `nbconvert --execute` (training takes about 5 min), then compare the hashes. Expected: identical.
 
-- [ ] **Step 4: ⏸ PAUSE.** Explain: reading TensorBoard (`ep_rew_mean`, `approx_kl`, `clip_fraction`), what `VecNormalize` does and why its stats get saved, and deterministic vs stochastic actions at evaluation.
+- [x] **Step 4: ⏸ PAUSE.** Explain: reading TensorBoard (`ep_rew_mean`, `approx_kl`, `clip_fraction`), what `VecNormalize` does and why its stats get saved, and deterministic vs stochastic actions at evaluation.
 
 ---
 
@@ -760,7 +761,7 @@ Expected: mean ≈ 0.3 cm, max < 1 cm, and a video of the tip moving to the targ
 
 **Interfaces:** Consumes `checks.run_all`, `scene.save_scene`, `render.rollout`, `ReachEnv`. CLI: `--task {reach} --envs N --steps S --seed K`. Writes `runs/<task>_s<seed>_<YYYYmmdd-HHMMSS>/`.
 
-- [ ] **Step 1: Write `train.py`**
+- [x] **Step 1: Write `train.py`**
 
 ```python
 """Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0"""
@@ -821,17 +822,17 @@ if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 2: Stale-XML test** (Review Focus 2)
+- [x] **Step 2: Stale-XML test** (Review Focus 2)
 
 Run: `cp assets/so101/scene_lightbox.xml /tmp/x.xml && echo "<!-- stale -->" >> assets/so101/scene_lightbox.xml && uv run python -c "from so101 import scene; scene.save_scene()" && diff -q assets/so101/scene_lightbox.xml /tmp/x.xml && echo regenerated`
 Expected: `regenerated` (the stale marker is gone). Use the scratchpad instead of `/tmp`.
 
-- [ ] **Step 3: Smoke run**
+- [x] **Step 3: Smoke run**
 
 Run: `uv run python train.py --task reach --steps 2e5 --envs 4`
-Expected: four `ok` check lines, PPO logs, and a final line `final distance: … -> runs/reach_s0_…`. The distance is still large at only 0.2M steps; this run only tests the pipeline. `eval.mp4` should play.
+Expected: four `ok` check lines, PPO logs, and a final line `final distance: … -> runs/reach_s0_…`. The distance is still large at only 0.2M steps; this run only tests the pipeline. (Measured: mean 4.13 cm, 80 s.) `eval.mp4` should play.
 
-- [ ] **Step 4: ⏸ PAUSE.** Explain: seeds and reproducibility, and why eval seeds ≥ 10000. Show `git status`; commit only if asked.
+- [x] **Step 4: ⏸ PAUSE.** Explain: seeds and reproducibility, and why eval seeds ≥ 10000. Show `git status`; commit only if asked.
 
 ---
 
