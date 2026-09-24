@@ -7,14 +7,35 @@ Tutorial notebooks + code for our Sim2Real2Sim project. Background: `docs/projec
 2. `uv sync`
 3. Open `notebooks/01_scene.ipynb` in VS Code (pick the `.venv` kernel) or run `uv run jupyter lab`.
 
-## Long training runs (lab workstation, headless Linux)
+## Training runs
+
+Laptop: `uv run python train.py --task reach --envs 8 --steps 3e6 --seed 0` (about 5 min on an M-series Mac).
+
+### Lab workstation (headless Linux)
+One-time setup, after copying the repo over (`git clone` or `scp`) and installing uv:
 ```bash
-export MUJOCO_GL=egl          # render without a display
-tmux new -s train             # survives SSH disconnects
-uv run python train.py --task reach --envs 16 --steps 3e6 --seed 0
+uv sync                                 # same package versions as everyone else (from uv.lock)
+export MUJOCO_GL=egl                    # render on the GPU without a display (add to ~/.bashrc)
+uv run python -m so101.checks           # expect four "ok" lines
 ```
-Outputs land in `runs/<task>_s<seed>_<time>/` (model.zip, vecnormalize.pkl, eval.mp4, TensorBoard logs).
-Watch: `uv run tensorboard --logdir runs`.
+Start a run:
+```bash
+tmux new -s train                       # a session that keeps running after you disconnect
+uv run python train.py --task reach --envs $(nproc) --steps 3e6 --seed 0
+```
+- Detach (training keeps running): **Ctrl+b**, then **d**. Log out if you like.
+- Come back later: `tmux attach -t train`
+- Stop a run: **Ctrl+c** in the tmux session. (The model is only saved at the end of `--steps`.)
+
+Outputs land in `runs/<task>_s<seed>_<time>/`: `model.zip` + `vecnormalize.pkl` (keep both), `eval.mp4`, TensorBoard logs.
+
+### Watch a run live
+```bash
+uv run tensorboard --logdir runs        # then open http://localhost:6006
+```
+For the lab machine, connect with a tunnel so TensorBoard opens in your laptop's browser:
+`ssh -L 6006:localhost:6006 you@lab-machine`, run the tensorboard command there, then open http://localhost:6006 locally.
+Key curve: `rollout/ep_rew_mean` rises toward 0 as the arm gets closer.
 
 ## Rules
 - The notebooks write `so101/*.py`. Edit the notebook cell, then re-run it; don't edit the `.py` files directly.
