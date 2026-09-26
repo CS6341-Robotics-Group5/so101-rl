@@ -47,6 +47,7 @@ VIAL_R, VIAL_L = 0.015, 0.100   # body radius, body length (cap adds 16.6 mm)
 N_VIALS = 4
 PARK_X = -0.25                  # behind the robot, on the table
 RACK_POS = (0.23, 0.08)         # rack corner when placed on the mat
+VIAL_FRICTION = [1, 5e-3, 1e-3]  # sliding, torsional, rolling  # TODO: measure (Spec 3 randomizes around these)
 
 
 def add_objects(spec):
@@ -55,62 +56,11 @@ def add_objects(spec):
     for i in range(N_VIALS):
         b = w.add_body(name=f"vial{i}", pos=[PARK_X, -0.15 + 0.1 * i, 0.06])
         b.add_freejoint(name=f"vial{i}_free")
-        b.add_geom(name=f"vial{i}_body", type=CYL, size=[VIAL_R, VIAL_L / 2, 0],
-                   mass=0.016, rgba=[0.85, 0.9, 1, 1])
-        b.add_geom(name=f"vial{i}_cap", type=CYL, size=[0.017, 0.0083, 0],
-                   pos=[0, 0, VIAL_L / 2 + 0.0083], mass=0.004, rgba=[0.2, 0.4, 0.9, 1])
-    rack = w.add_body(name="rack", pos=[PARK_X, 0.3, 0.001])
-    rack.add_freejoint(name="rack_free")
-    # 12 x 12 x 7.3 cm block with a 2x2 grid of 38 mm holes: a base plate + 3 walls each way.
-    H = (0.073 - 0.006) / 2
-    geoms = [("plate", [0.06, 0.06, 0.003], [0.06, 0.06, 0.003])]
-    for k, (c, t) in enumerate([(0.0055, 0.0055), (0.06, 0.011), (0.1145, 0.0055)]):
-        geoms.append((f"wx{k}", [0.06, t, H], [0.06, c, 0.006 + H]))
-        geoms.append((f"wy{k}", [t, 0.06, H], [c, 0.06, 0.006 + H]))
-    for n, size, pos in geoms:
-        rack.add_geom(name=f"rack_{n}", type=BOX, size=size, pos=pos,
-                      mass=0.2 / len(geoms), rgba=[1, 0.85, 0.1, 1])
-
-
-def build_scene():
-    spec = mujoco.MjSpec.from_file(ROBOT_XML)
-    spec.option.timestep = 1 / 240   # 4 substeps = one 60 Hz policy step
-    add_workspace(spec)
-    add_camera(spec)
-    add_objects(spec)
-    return spec
-
-
-def save_scene():
-    spec = build_scene()
-    spec.compile()
-    with open(SCENE_XML, "w") as f:
-        f.write(spec.to_xml())
-    return SCENE_XML
-
-
-def place_free_body(model, data, name, pos, quat=(1, 0, 0, 0)):
-    """Teleport a freejoint body (vial / rack) to a pose."""
-    adr = model.joint(f"{name}_free").qposadr[0]
-    data.qpos[adr:adr + 7] = [*pos, *quat]
-
-
-VIAL_R, VIAL_L = 0.015, 0.100   # body radius, body length (cap adds 16.6 mm)
-N_VIALS = 4
-PARK_X = -0.25                  # behind the robot, on the table
-RACK_POS = (0.23, 0.08)         # rack corner when placed on the mat
-
-
-def add_objects(spec):
-    """4 vials and the rack, all starting parked off the mat (the task sampler places them)."""
-    w = spec.worldbody
-    for i in range(N_VIALS):
-        b = w.add_body(name=f"vial{i}", pos=[PARK_X, -0.15 + 0.1 * i, 0.06])
-        b.add_freejoint(name=f"vial{i}_free")
-        b.add_geom(name=f"vial{i}_body", type=CYL, size=[VIAL_R, VIAL_L / 2, 0],
-                   mass=0.016, rgba=[0.85, 0.9, 1, 1])
-        b.add_geom(name=f"vial{i}_cap", type=CYL, size=[0.017, 0.0083, 0],
-                   pos=[0, 0, VIAL_L / 2 + 0.0083], mass=0.004, rgba=[0.2, 0.4, 0.9, 1])
+        # condim 6 adds rolling friction: without it a lying vial spins up on its own (a contact artifact).
+        b.add_geom(name=f"vial{i}_body", type=CYL, size=[VIAL_R, VIAL_L / 2, 0], condim=6,
+                   friction=VIAL_FRICTION, mass=0.016, rgba=[0.85, 0.9, 1, 1])
+        b.add_geom(name=f"vial{i}_cap", type=CYL, size=[0.017, 0.0083, 0], condim=6,
+                   friction=VIAL_FRICTION, pos=[0, 0, VIAL_L / 2 + 0.0083], mass=0.004, rgba=[0.2, 0.4, 0.9, 1])
     rack = w.add_body(name="rack", pos=[PARK_X, 0.3, 0.001])
     rack.add_freejoint(name="rack_free")
     # 12 x 12 x 7.3 cm block with a 2x2 grid of 38 mm holes: a base plate + 3 walls each way.

@@ -1,34 +1,57 @@
-"""Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0"""
+"""Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0
+
+Ctrl+C stops early: the model is still saved and evaluated. A checkpoint is also saved every 1M steps.
+"""
 import argparse
 import os
 import time
 
 import mediapy
 import numpy as np
-from stable_baselines3 import PPO
+from stable_baselines3 import PPO, SAC
+from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 
-from so101 import checks, render, scene
+from so101 import checks, lift_checks, render, scene
 from so101.env import ReachEnv
+from so101.lift import LiftEnv
 
-TASKS = {"reach": ReachEnv}
+TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50)}   # env class, evaluation episodes
 
 
-def evaluate(model, norm, env_cls, episodes=20):
+def evaluate(model, norm, env_cls, episodes):
     env = env_cls()
     policy = lambda obs: model.predict(norm.normalize_obs(obs), deterministic=True)[0]
-    dists, frames = [], None
+    infos, frames = [], None
     for ep in range(episodes):
         f, info = render.rollout(env, policy, seed=10_000 + ep)   # seeds never used in training
         frames = frames or f
-        dists.append(info["distance"])
-    return np.array(dists), frames
+        infos.append(info)
+    return infos, frames
+
+
+def summary(infos):
+    if "is_success" in infos[0]:
+        return (f"success {100 * np.mean([i['is_success'] for i in infos]):.0f} %, "
+                f"mean final lift {100 * np.mean([i['lift'] for i in infos]):.1f} cm")
+    d = np.array([i["distance"] for i in infos])
+    return f"final distance: mean {100 * d.mean():.2f} cm, max {100 * d.max():.2f} cm"
+
+
+def make_model(algo, venv, seed, out):
+    if algo == "ppo":
+        return PPO("MlpPolicy", venv, n_steps=1024, batch_size=512, gamma=0.98, device="cpu",
+                   seed=seed, tensorboard_log=out, verbose=1)
+    # gradient_steps=-1: one update per transition collected. SB3's default (1 per vector step) would
+    # give SAC only 1/n_envs of the updates it expects and make the fallback look worse than it is.
+    return SAC("MlpPolicy", venv, gradient_steps=-1, device="cpu", seed=seed, tensorboard_log=out, verbose=1)
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--task", choices=TASKS, default="reach")
+    p.add_argument("--algo", choices=["ppo", "sac"], default="ppo")
     p.add_argument("--envs", type=int, default=8)
     p.add_argument("--steps", type=float, default=3e6)
     p.add_argument("--seed", type=int, default=0)
@@ -36,20 +59,25 @@ def main():
 
     scene.save_scene()      # regenerate the XML so it can never be stale
     checks.run_all()
+    lift_checks.run_all()
     out = os.path.join("runs", f"{args.task}_s{args.seed}_{time.strftime('%Y%m%d-%H%M%S')}")
     os.makedirs(out)
-    env_cls = TASKS[args.task]
+    env_cls, episodes = TASKS[args.task]
     venv = VecNormalize(make_vec_env(env_cls, n_envs=args.envs, vec_env_cls=SubprocVecEnv, seed=args.seed),
                         norm_reward=False)
-    model = PPO("MlpPolicy", venv, n_steps=1024, batch_size=512, gamma=0.98, device="cpu",
-                seed=args.seed, tensorboard_log=out, verbose=1)
-    model.learn(int(args.steps))
+    model = make_model(args.algo, venv, args.seed, out)
+    ckpt = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
+                              save_vecnormalize=True)
+    try:
+        model.learn(int(args.steps), callback=ckpt)
+    except KeyboardInterrupt:
+        print(f"stopped early at {model.num_timesteps} steps; saving")
     model.save(os.path.join(out, "model.zip"))
     venv.save(os.path.join(out, "vecnormalize.pkl"))   # the obs scaling is part of the policy
     venv.training = False
-    dists, frames = evaluate(model, venv, env_cls)
+    infos, frames = evaluate(model, venv, env_cls, episodes)
     mediapy.write_video(os.path.join(out, "eval.mp4"), frames, fps=60)
-    print(f"final distance: mean {100 * dists.mean():.2f} cm, max {100 * dists.max():.2f} cm -> {out}")
+    print(f"{summary(infos)} -> {out}")
 
 
 if __name__ == "__main__":
