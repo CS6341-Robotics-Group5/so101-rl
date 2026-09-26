@@ -58,7 +58,7 @@ def check_tipped_vial_not_success():
     mujoco.mj_step(m, d, nstep=240)
     pos = d.body("vial0").xpos.copy()
     assert pos[2] - z0 >= lift.LIFT_OK, "setup: a tipped vial should look lifted by center height"
-    assert lift.lift_reward(pos, pos, z0, True, lift.is_airborne(m, d)) < 4, "tipped vial scored as a success"
+    assert lift.lift_reward(pos, pos, z0, True, lift.is_airborne(m, d), 0.0) < 4, "tipped vial scored as a success"
 
 
 def run_all():

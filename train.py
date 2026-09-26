@@ -39,10 +39,19 @@ def summary(infos):
     return f"final distance: mean {100 * d.mean():.2f} cm, max {100 * d.max():.2f} cm"
 
 
-def make_model(algo, venv, seed, out):
+# Lift: smaller updates as training goes on. The learning rate falls linearly from 3e-4 to 0, and bigger
+# batches average each update over more episodes. With fixed settings, lift success swung 30-54 % between
+# checkpoints instead of climbing: large late updates kept undoing a fragile grasp. Reach keeps its settings.
+PPO_SETTINGS = {
+    "reach": dict(n_steps=1024, batch_size=512),
+    "lift": dict(n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 3e-4 * progress_left),
+}
+
+
+def make_model(algo, venv, seed, out, task="reach"):
     if algo == "ppo":
-        return PPO("MlpPolicy", venv, n_steps=1024, batch_size=512, gamma=0.98, device="cpu",
-                   seed=seed, tensorboard_log=out, verbose=1)
+        return PPO("MlpPolicy", venv, gamma=0.98, device="cpu", seed=seed, tensorboard_log=out, verbose=1,
+                   **PPO_SETTINGS[task])
     # gradient_steps=-1: one update per transition collected. SB3's default (1 per vector step) would
     # give SAC only 1/n_envs of the updates it expects and make the fallback look worse than it is.
     return SAC("MlpPolicy", venv, gradient_steps=-1, device="cpu", seed=seed, tensorboard_log=out, verbose=1)
@@ -65,7 +74,7 @@ def main():
     env_cls, episodes = TASKS[args.task]
     venv = VecNormalize(make_vec_env(env_cls, n_envs=args.envs, vec_env_cls=SubprocVecEnv, seed=args.seed),
                         norm_reward=False)
-    model = make_model(args.algo, venv, args.seed, out)
+    model = make_model(args.algo, venv, args.seed, out, args.task)
     ckpt = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
                               save_vecnormalize=True)
     try:

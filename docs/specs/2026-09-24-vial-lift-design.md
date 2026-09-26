@@ -30,7 +30,7 @@ Same package pattern as Spec 1: notebook cells write `so101/*.py` (`%%writefile`
 | Other objects | `vial1–3` and the rack stay parked behind the robot |
 | Arm start | `HOME` + uniform ±0.1 rad noise, gripper at 0, as in reach |
 | Episode | 450 steps at 60 Hz (7.5 s, NVIDIA's evaluation length). No early termination |
-| Success | at the final step: `grasped`, **airborne** (the vial touches nothing but the hand), **and** vial center ≥ **5 cm** above its start height. *(Airborne added in final review: a vial tipped onto its cap has its center 5.07 cm up while still on the mat.)* |
+| Success | at the final step: `grasped`, **airborne** (the vial touches nothing but the hand), vial center ≥ **5 cm** above its start height, **and held steady** (vial speed < 5 cm/s, `LIFT_STILL`). *(Airborne added in final review: a vial tipped onto its cap has its center 5.07 cm up while still on the mat. Steady added 2026-09-26: the first trained policy flung the vial upward and often dropped it; under this rule its best checkpoint scores 26 %, not 54 %.)* |
 | Metrics | success rate over 50 episodes (seeds 10000–10049), and mean final lift height (continuous, per the proposal's evaluation principle) |
 
 ## Env interface (`so101/lift.py`, written by notebook 03)
@@ -44,8 +44,8 @@ Same package pattern as Spec 1: notebook cells write `so101/*.py` (`%%writefile`
   ```
   reach   = 1 − tanh(10 · ‖tip − vial‖)
   lift    = tanh(max(z − z0, 0) / 0.05) · grasped · airborne
-  reward  = reach + grasped + lift          (max 3 per step)
-  reward  = 4 if success (grasped, airborne, lifted ≥ 5 cm)
+  reward  = reach + grasped + lift − tanh(vial_speed)     (max 3 per step; the speed cost discourages knocking and flinging)
+  reward  = 4 if success (grasped, airborne, lifted ≥ 5 cm, vial speed < 5 cm/s)
   ```
   Each stage only pays once the previous one is done, which leads the policy along reach → grasp → lift. There is no action penalty at first; add reach's `0.001 · ‖a‖²` only if the motion is jittery.
 - **Sampler:** `sample_lift(rng, q_low, q_high) -> {"vial_pos", "vial_quat", "q_start"}`, in `lift.py`. It follows the same pattern as `sampler.sample_reach`, so the failure-guided loop can replace it later.
@@ -65,6 +65,7 @@ If step 3 fails, tune contact parameters on the vial and jaw geoms (friction, `c
 
 ## Training (`train.py`)
 
+- **Lift PPO settings (2026-09-26):** learning rate falls linearly from 3e-4 to 0, `n_steps=2048`, `batch_size=1024` (reach keeps 1024/512 and a constant rate). With fixed settings, success swung 30–54 % between checkpoints instead of climbing.
 - `--task {reach, lift}`, and `--algo {ppo, sac}` (PPO is the default; SAC is the fallback, see below). Same `VecNormalize` + `model.zip`/`vecnormalize.pkl` output as reach.
 - **Stopping and resuming:** Ctrl+C stops training, then saves and evaluates as usual. A checkpoint is saved every 1M steps (SB3 `CheckpointCallback`). Lift runs take hours, so losing a run to a disconnect or a mistake must not cost everything.
 - **Evaluation** reports success rate + mean final lift for lift, and mean/max distance for reach (taken from `info`).
