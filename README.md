@@ -11,7 +11,9 @@ Tutorial notebooks + code for our Sim2Real2Sim project. Background: `docs/projec
 
 Laptop: `uv run python train.py --task reach --envs 8 --steps 3e6 --seed 0` (about 5 min on an M-series Mac).
 
-Tasks: `--task reach` (notebook 02) or `--task lift` (notebook 03; hours, so use the lab machine). Algorithm: `--algo ppo` (default) or `--algo sac`.
+Tasks: `--task reach` (notebook 02) or `--task lift` (notebook 03; hours: the lab machine, or a Mac overnight with `caffeinate -i` in front). Algorithm: `--algo ppo` (default) or `--algo sac`.
+
+Lift options: `--pregrasp 0.3` starts 30 % of episodes with the vial already grasped (without it, runs got stuck at reach-and-touch). `--resume runs/<folder>` keeps training that run's policy; `--steps` then counts the extra steps.
 
 ### Lab workstation (headless Linux)
 One-time setup, after copying the repo over (`git clone` or `scp`) and installing uv:
@@ -19,12 +21,12 @@ One-time setup, after copying the repo over (`git clone` or `scp`) and installin
 uv sync                                 # same package versions as everyone else (from uv.lock)
 export MUJOCO_GL=egl                    # render on the GPU without a display (add to ~/.bashrc)
 uv run python -m so101.checks           # expect four "ok" lines
-uv run python -m so101.lift_checks      # expect six "ok" lines
+uv run python -m so101.lift_checks      # expect seven "ok" lines
 ```
 Start a run:
 ```bash
 tmux new -s train                       # a session that keeps running after you disconnect
-uv run python train.py --task lift --envs $(nproc) --steps 5e7 --seed 0
+uv run python train.py --task lift --envs $(nproc) --steps 5e7 --seed 0 --pregrasp 0.3
 ```
 - Detach (training keeps running): **Ctrl+b**, then **d**. Log out if you like.
 - Come back later: `tmux attach -t train`

@@ -52,18 +52,27 @@ def check_spawns(n=200):
         assert np.linalg.norm([x, y] - lift.PAN_XY) <= lift.MAX_R
 
 def check_tipped_vial_not_success():
-    m, d = _resting_vial()                                    # lying vial: its resting center height is z0
-    z0 = d.body("vial0").xpos[2]
-    scene.place_free_body(m, d, "vial0", [0.25, -0.06, scene.MAT_TOP + 0.07], [0, 1, 0, 0])   # stood on its cap
-    mujoco.mj_step(m, d, nstep=240)
-    pos = d.body("vial0").xpos.copy()
-    assert pos[2] - z0 >= lift.LIFT_OK, "setup: a tipped vial should look lifted by center height"
-    assert lift.lift_reward(pos, pos, z0, True, lift.is_airborne(m, d), 0.0) < 4, "tipped vial scored as a success"
+    m, d = _resting_vial()                                    # lying vial
+    z0, c0 = lift.vial_low_end(m, d), d.body("vial0").xpos[2]
+    for z, steps in ((0.07, 240), (0.075, 0)):                # stood on its cap: resting on the mat / held just above it
+        scene.place_free_body(m, d, "vial0", [0.25, -0.06, scene.MAT_TOP + z], [0, 1, 0, 0])
+        mujoco.mj_step(m, d, nstep=steps) if steps else mujoco.mj_forward(m, d)
+        pos = d.body("vial0").xpos.copy()
+        assert pos[2] - c0 >= lift.LIFT_OK, "setup: a tipped vial should look lifted by center height"
+        rise = lift.vial_low_end(m, d) - z0
+        assert lift.lift_reward(pos, pos, rise, True, lift.is_airborne(m, d), 0.0) < 4, f"tipped vial (z {z}) scored as a success"
+
+
+def check_pregrasp_start():
+    env = LiftEnv(pregrasp=1.0)
+    for seed in range(5):
+        env.reset(seed=seed)
+        assert lift.is_grasped(env.model, env.data), f"pregrasp start not holding the vial (seed {seed})"
 
 
 def run_all():
     for check in [check_lift_api, check_vial_rests, check_jaw_width, check_grasp_detector, check_spawns,
-                  check_tipped_vial_not_success]:
+                  check_tipped_vial_not_success, check_pregrasp_start]:
         check()
         print(f"ok  {check.__name__}")
 

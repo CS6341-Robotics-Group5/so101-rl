@@ -91,3 +91,21 @@ Why grasping is harder than reaching (multi-stage, contact-rich) → the lying v
 - **The policy never discovers grasping** (sparse transition from reach to grasp): the staged reward pays for being close; fallbacks (2) and (3) above.
 - **Exploiting the grasp detector** (e.g. pressing the vial into the mat, tipping it onto its cap, pivoting it on one end): success needs a 5 cm lift **and** no contact with anything but the hand. Add nexus's force/normal checks if needed.
 - **Sim-to-real:** vial and EVA-foam friction are guesses. Dynamics randomization is Spec 3; record the tuned values so Spec 3 randomizes around them.
+
+## Update 2026-10-03: curriculum start (fallback 2) and `--resume`
+
+- **Evidence:** with the steady-hold reward, a 12M run reached 25 % training success (28 % on the 50 test poses). Two 50M runs (4 and 8 envs) stayed at 0 % success for 17–20M steps, reward flat at reach-and-touch (~750). Lifting is found by luck, if at all.
+- **`LiftEnv(pregrasp=p)`:** with probability p, `reset` puts the open jaws around the vial at the `grasp_pose` (the scripted grasp's IK pose, now its own function) and closes them for 0.7 s. Grasped in 40/40 test resets, ~90 ms each. Training: `--pregrasp 0.3`; evaluation always uses p = 0. TensorBoard `success_rate` includes the easy starts, so it reads high.
+- **`train.py --resume <run>`:** loads `model.zip` + `vecnormalize.pkl` and continues (`reset_num_timesteps=False`, so the step count and the LR schedule carry on; `--steps` counts extra steps).
+- **Check 7 (`check_pregrasp_start`):** with `pregrasp=1`, five resets all start grasped.
+
+## Update 2026-10-04: lift measured at the vial's lower end
+
+- **Bug:** every "success" of the overnight resume run (`--pregrasp 0.3`, 12M → 62M, 30 % on the test) had the vial upright: grabbed by one end, tipped up, held 1–2 cm above the mat. The center rose ≥ 5 cm and `is_airborne` held, so it scored 4.0. Most "drops" were the same pose sliding out of the jaws. This was the "pivoting it on one end" exploit listed under risks; the airborne rule only caught it while the vial still touched the mat.
+- **Fix:** `vial_low_end()` = the lower of the vial's two axis endpoints (body bottom, cap top). `z0` and the lift are measured there; `lift_reward(tip, vial_pos, rise, ...)` takes the rise directly. Check 6 now also tests an upright vial held 0.8 cm above the mat (old rule: reward 4.0; new: 2.0). Scripted grasp: 8.4 cm by the new measure.
+- **Re-scored with 50 test poses:** first 20M run 10 %; 12M test run, both 50M runs, and the overnight run 0 %. Earlier success numbers in this doc (26–54 %) were mostly the exploit.
+
+## Update 2026-10-04 (2): first real lifts; smooth-action cost
+
+- **Fresh run with the lower-end rule + `--pregrasp 0.3`** (50M, 2 h, `runs/lift_s0_20261004-074329`): **42 %** on the 50 test poses, all real lifts (lower end ≥ 5 cm). Grasp near the cap end, vial tilted 30–70°. 44/50 episodes reach a success state at some point, but none holds it for even 0.5 s: the policy flips between saturated actions (pan and wrist roll change sign about every other step), so vial speed alternates ~3 and ~17 cm/s around the 5 cm/s limit. End-of-episode success is close to a coin flip.
+- **Fix:** `reward -= SMOOTH * ||a_t - a_{t-1}||²` with `SMOOTH = 0.1` (the jitter above costs ~0.4 per step; a steady hold costs ~0). Next: `--resume` that run with the new reward, so it keeps its grasp and learns to hold still.

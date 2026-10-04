@@ -1,5 +1,8 @@
 """Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0
 
+Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). --resume runs/<folder> continues an
+earlier run's policy; --steps then counts the extra steps.
+
 Ctrl+C stops early: the model is still saved and evaluated. A checkpoint is also saved every 1M steps.
 """
 import argparse
@@ -64,6 +67,8 @@ def main():
     p.add_argument("--envs", type=int, default=8)
     p.add_argument("--steps", type=float, default=3e6)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--pregrasp", type=float, default=0.0, help="lift: fraction of episodes starting grasped")
+    p.add_argument("--resume", help="run folder whose model.zip + vecnormalize.pkl to keep training")
     args = p.parse_args()
 
     scene.save_scene()      # regenerate the XML so it can never be stale
@@ -72,13 +77,19 @@ def main():
     out = os.path.join("runs", f"{args.task}_s{args.seed}_{time.strftime('%Y%m%d-%H%M%S')}")
     os.makedirs(out)
     env_cls, episodes = TASKS[args.task]
-    venv = VecNormalize(make_vec_env(env_cls, n_envs=args.envs, vec_env_cls=SubprocVecEnv, seed=args.seed),
-                        norm_reward=False)
-    model = make_model(args.algo, venv, args.seed, out, args.task)
+    kwargs = {"pregrasp": args.pregrasp} if args.task == "lift" else {}
+    envs = make_vec_env(env_cls, n_envs=args.envs, vec_env_cls=SubprocVecEnv, seed=args.seed, env_kwargs=kwargs)
+    if args.resume:
+        venv = VecNormalize.load(os.path.join(args.resume, "vecnormalize.pkl"), envs)
+        algo = PPO if args.algo == "ppo" else SAC
+        model = algo.load(os.path.join(args.resume, "model.zip"), venv, device="cpu", tensorboard_log=out)
+    else:
+        venv = VecNormalize(envs, norm_reward=False)
+        model = make_model(args.algo, venv, args.seed, out, args.task)
     ckpt = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
                               save_vecnormalize=True)
     try:
-        model.learn(int(args.steps), callback=ckpt)
+        model.learn(int(args.steps), callback=ckpt, reset_num_timesteps=not args.resume)   # resume: LR schedule carries on
     except KeyboardInterrupt:
         print(f"stopped early at {model.num_timesteps} steps; saving")
     model.save(os.path.join(out, "model.zip"))
