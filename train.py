@@ -1,6 +1,7 @@
 """Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0
 
-Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). --resume runs/<folder> continues an
+Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). Place: --pregrasp 0.2 --prehover 0.2
+(another 20 % start holding the vial upright above the target slot). --resume runs/<folder> continues an
 earlier run's policy; --steps then counts the extra steps.
 
 Ctrl+C stops early: the model is still saved and evaluated. A checkpoint is also saved every 1M steps.
@@ -16,11 +17,12 @@ from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 
-from so101 import checks, lift_checks, render, scene
+from so101 import checks, lift_checks, place_checks, render, scene
 from so101.env import ReachEnv
 from so101.lift import LiftEnv
+from so101.place import PlaceEnv
 
-TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50)}   # env class, evaluation episodes
+TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50), "place": (PlaceEnv, 50)}   # env class, evaluation episodes
 
 
 def evaluate(model, norm, env_cls, episodes):
@@ -35,6 +37,9 @@ def evaluate(model, norm, env_cls, episodes):
 
 
 def summary(infos):
+    if "slot_dist" in infos[0]:
+        return (f"success {100 * np.mean([i['is_success'] for i in infos]):.0f} %, "
+                f"mean final distance to the slot {100 * np.mean([i['slot_dist'] for i in infos]):.1f} cm")
     if "is_success" in infos[0]:
         return (f"success {100 * np.mean([i['is_success'] for i in infos]):.0f} %, "
                 f"mean final lift {100 * np.mean([i['lift'] for i in infos]):.1f} cm")
@@ -49,6 +54,7 @@ PPO_SETTINGS = {
     "reach": dict(n_steps=1024, batch_size=512),
     "lift": dict(n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 3e-4 * progress_left),
 }
+PPO_SETTINGS["place"] = PPO_SETTINGS["lift"]
 
 
 def make_model(algo, venv, seed, out, task="reach"):
@@ -67,17 +73,20 @@ def main():
     p.add_argument("--envs", type=int, default=8)
     p.add_argument("--steps", type=float, default=3e6)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--pregrasp", type=float, default=0.0, help="lift: fraction of episodes starting grasped")
+    p.add_argument("--pregrasp", type=float, default=0.0, help="lift/place: fraction of episodes starting grasped")
+    p.add_argument("--prehover", type=float, default=0.0, help="place: fraction starting upright above the slot")
     p.add_argument("--resume", help="run folder whose model.zip + vecnormalize.pkl to keep training")
     args = p.parse_args()
 
     scene.save_scene()      # regenerate the XML so it can never be stale
     checks.run_all()
     lift_checks.run_all()
+    place_checks.run_all()
     out = os.path.join("runs", f"{args.task}_s{args.seed}_{time.strftime('%Y%m%d-%H%M%S')}")
     os.makedirs(out)
     env_cls, episodes = TASKS[args.task]
-    kwargs = {"pregrasp": args.pregrasp} if args.task == "lift" else {}
+    kwargs = {"reach": {}, "lift": {"pregrasp": args.pregrasp},
+              "place": {"pregrasp": args.pregrasp, "prehover": args.prehover}}[args.task]
     envs = make_vec_env(env_cls, n_envs=args.envs, vec_env_cls=SubprocVecEnv, seed=args.seed, env_kwargs=kwargs)
     if args.resume:
         venv = VecNormalize.load(os.path.join(args.resume, "vecnormalize.pkl"), envs)

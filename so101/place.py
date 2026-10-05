@@ -1,0 +1,260 @@
+"""Vial pick-and-place into the rack. Written by notebooks/04_place.ipynb."""
+import gymnasium as gym
+import mujoco
+import numpy as np
+
+from so101 import scene
+from so101.env import MAX_DELTA, SUBSTEPS
+from so101.lift import (LIFT_STILL, SETTLE, SMOOTH, LiftEnv, ik, is_airborne, is_grasped, lift_obs, sample_lift,
+                        vial_contacts, vial_low_end, vial_pose)
+
+RACK_TOP = scene.MAT_TOP + 0.073          # the rack is 7.3 cm tall
+SLOT_FLOOR = scene.MAT_TOP + 0.006        # top of its 6 mm base plate
+SLOTS = np.array([[0.03, 0.03], [0.09, 0.03], [0.03, 0.09], [0.09, 0.09]])   # slot centers, from the rack's corner
+RACK_JITTER = np.array([0.02, 0.01])      # the rack's corner moves up to +-2 cm (x) and +-1 cm (y) between episodes
+UP = np.array([0.0, 0.0, 1.0])
+GRIP_ALONG = 0.035    # grip the vial 3.5 cm from its center, toward the cap
+SLOT_TOL = 0.015      # success: vial center within 1.5 cm of the slot center (xy) ...
+DEPTH_OK = 0.03       # ... its lower end at least 3 cm below the rack top ...
+UPRIGHT_OK = 0.9      # ... cap up (axis z >= 0.9) ...
+RACK_MOVED = 0.01     # ... and the target slot moved less than 1 cm (no shoving the rack under the vial)
+PLACED = 8.0          # reward for a step in the success state
+HOVER = 0.03          # the 'down' reward starts 3 cm above the rack top
+
+
+def place_rack(model, data, corner):
+    """Put the rack on the mat with its corner at (x, y)."""
+    scene.place_free_body(model, data, "rack", [*corner, scene.MAT_TOP])
+
+
+def slot_xy(data, k):
+    """Center (x, y) of slot k. Follows the rack if it gets pushed or turned."""
+    rack = data.body("rack")
+    return (rack.xpos + rack.xmat.reshape(3, 3) @ [*SLOTS[k], 0])[:2]
+
+
+def ik_axis(model, pos, axis, q0, iters=300):
+    """Joint angles putting the tip at pos with the jaws' y-axis (the vial's axis while held) along axis.
+
+    Like lift.ik, but only that one direction is asked for, so the approach direction is free.
+    Returns (q, error): error is in m, plus 1 cm per 0.1 of axis mismatch."""
+    d = mujoco.MjData(model)
+    tip = model.site("gripperframe").id
+    q = np.array(q0, dtype=float)
+    jp, jr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    for _ in range(iters):
+        d.qpos[:6] = q
+        mujoco.mj_kinematics(model, d)
+        mujoco.mj_comPos(model, d)
+        err_p = pos - d.site_xpos[tip]
+        err_r = np.cross(d.site_xmat[tip].reshape(3, 3)[:, 1], axis)
+        mujoco.mj_jacSite(model, d, jp, jr, tip)
+        J = np.vstack([jp[:, :5], jr[:, :5]])
+        dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), np.concatenate([err_p, 0.5 * err_r]))
+        q[:5] = np.clip(q[:5] + dq, model.jnt_range[:5, 0], model.jnt_range[:5, 1])
+    d.qpos[:6] = q
+    mujoco.mj_kinematics(model, d)
+    y = d.site_xmat[tip].reshape(3, 3)[:, 1]
+    return q, float(np.linalg.norm(pos - d.site_xpos[tip]) + 0.1 * np.linalg.norm(y - axis))
+
+
+def touches_robot(model, data):
+    """True when the vial touches any part of the robot (it hasn't been let go)."""
+    robot = model.body("base").id
+    return any(model.body_rootid[b] == robot for b in vial_contacts(model, data))
+
+
+def is_placed(model, data, k, slot0):
+    """Success: vial released, upright cap up, inside slot k, still, and the slot (start: slot0) not moved."""
+    pos, axis = vial_pose(model, data)
+    slot = slot_xy(data, k)
+    speed = np.linalg.norm(data.joint("vial0_free").qvel[:3])
+    return bool(not touches_robot(model, data) and axis[2] >= UPRIGHT_OK
+                and np.linalg.norm(pos[:2] - slot) < SLOT_TOL and vial_low_end(model, data) <= RACK_TOP - DEPTH_OK
+                and speed < LIFT_STILL and np.linalg.norm(slot - slot0) < RACK_MOVED)
+
+
+def vial_bottom(model, data):
+    """The center of the vial's lower end (3D point): where it touches the slot floor when placed."""
+    pos, axis = vial_pose(model, data)
+    ends = [pos + axis * (scene.VIAL_L / 2 + 0.0166), pos - axis * scene.VIAL_L / 2]
+    return min(ends, key=lambda p: p[2])
+
+
+def _driver(model, data, record):
+    """sim(seconds) runs physics; glide(q, seconds) moves the arm targets to q in small steps."""
+    def sim(seconds):
+        for i in range(int(seconds * 240)):
+            mujoco.mj_step(model, data)
+            if record and i % 8 == 0:
+                record(data)
+
+    def glide(q, seconds):
+        q0 = data.ctrl[:5].copy()
+        n = max(int(seconds / 0.05), 1)
+        for f in np.linspace(0, 1, n + 1)[1:]:
+            data.ctrl[:5] = q0 + f * (q[:5] - q0)
+            sim(seconds / n)
+    return sim, glide
+
+
+def scripted_hover(model, data, k, record=None):
+    """Hand-written (no RL): grip the lying vial toward its cap, lift it high, turn it upright (cap up), and carry
+    it until its lower end is 3 cm above slot k. Returns (s, q, aim) for scripted_place to finish with.
+
+    record(data) is called every 8 physics steps (e.g. to grab video frames)."""
+    sim, glide = _driver(model, data, record)
+    pos, axis = vial_pose(model, data)
+    a = np.array([axis[0], axis[1], 0.0])
+    a /= np.linalg.norm(a)
+    down = np.array([0.0, 0.0, -1.0])
+    goal = pos + GRIP_ALONG * a + [0, 0, -0.005]
+    z_turn = RACK_TOP + 0.04 + scene.VIAL_L / 2 + GRIP_ALONG      # tip height that keeps the upright vial clear
+    options = []
+    for s in (1, -1):                   # two wrist orientations, 180 deg apart: keep the one that can also turn cap-up
+        R = np.column_stack([down, s * a, np.cross(down, s * a)])
+        q, err, d = ik(model, goal, R, [0, -0.5, 0.5, 1.2, 0, 0])
+        q_turn, err_turn = min((ik_axis(model, np.array([*pos[:2], z_turn]), s * UP, q0)
+                                for q0 in (q, np.zeros(6), [0, -1, 1, 0, 1.5, 0])), key=lambda r: r[1])
+        options.append((100 * (err + err_turn) - d.geom("camera_box2").xpos[2], s, R, q, q_turn))
+    _, s, R, qg, q_turn = min(options, key=lambda o: o[0])
+    move = lambda h: ik(model, goal + [0, 0, h], R, qg)[0]
+
+    data.ctrl[5] = 0.8                  # open, approach from above, close
+    sim(0.5)
+    glide(move(0.06), 1.0)
+    for h in np.linspace(0.05, 0, 6):
+        data.ctrl[:5] = move(h)[:5]
+        sim(0.15)
+    sim(0.3)
+    data.ctrl[5] = -0.17
+    sim(0.7)
+    glide(move(0.17), 1.5)              # straight up, high above everything
+    here = vial_pose(model, data)[0][:2]
+    glide(q_turn, 1.5)                  # turn upright, cap up, where it was picked
+    sim(0.3)
+    slot = slot_xy(data, k)
+    z_hi = RACK_TOP + 0.03 + scene.VIAL_L / 2 + GRIP_ALONG          # vial bottom 3 cm above the rack
+    q = q_turn
+    for f in np.linspace(0, 1, 11)[1:]:  # carry along a straight line in space (in joint space it swings into the rack)
+        q, _ = ik_axis(model, np.array([*(here + f * (slot - here)), z_hi]), s * UP, q)
+        glide(q, 0.15)
+    sim(0.5)
+    aim = slot.copy()
+    for _ in range(3):                  # the vial sits a few mm off the tip: aim by where the vial really is
+        aim += slot - vial_pose(model, data)[0][:2]
+        q, _ = ik_axis(model, np.array([*aim, z_hi]), s * UP, q)
+        glide(q, 0.3)
+        sim(0.3)
+    return s, q, aim
+
+
+def scripted_place(model, data, k, record=None):
+    """scripted_hover, then lower the vial into slot k, let go, and back away."""
+    s, q, aim = scripted_hover(model, data, k, record)
+    sim, glide = _driver(model, data, record)
+    q, _ = ik_axis(model, np.array([*aim, SLOT_FLOOR + 0.015 + scene.VIAL_L / 2 + GRIP_ALONG]), s * UP, q)
+    glide(q, 1.0)                       # lower it in, 1.5 cm above the slot floor
+    sim(0.3)
+    data.ctrl[5] = 0.8                  # let go
+    sim(0.5)
+    q, _ = ik_axis(model, np.array([*aim, RACK_TOP + 0.08 + scene.VIAL_L / 2 + GRIP_ALONG]), s * UP, q)
+    glide(q, 0.7)                       # back away upward
+    sim(1.0)
+
+
+def sample_place(rng, q_low, q_high):
+    """Place scene: lift's lying vial + a jittered rack + a target slot. Vials touching the rack are resampled."""
+    corner = np.array(scene.RACK_POS) + rng.uniform(-RACK_JITTER, RACK_JITTER)
+    while True:
+        cfg = sample_lift(rng, q_low, q_high)
+        axis = np.zeros(3)
+        mujoco.mju_rotVecQuat(axis, UP, cfg["vial_quat"])
+        pts = cfg["vial_pos"][:2] + np.outer(np.linspace(-0.067, 0.067, 5), axis[:2])   # along the lying vial
+        gap = np.maximum(np.maximum(corner - pts, pts - (corner + 0.12)), 0)          # outside distance to the rack
+        if np.linalg.norm(gap, axis=1).min() >= 0.01:
+            break
+    return {**cfg, "rack_pos": corner, "slot": int(rng.integers(4))}
+
+
+def place_reward(tip, vial_pos, vial_axis, rise, grasped, held, slot, depth, vial_speed):
+    """Staged, each stage 0..1: reach, grasp, lift (held, off the mat), upright (cap up), over the slot,
+    down into it; minus a cost for moving the vial fast. (The success reward PLACED replaces all of this;
+    the env adds the smooth-action cost.)
+
+    Once the vial is upright within 1.5 cm of the slot ("lined up"), the lift stage counts as done, and
+    "down" grows all the way from 3 cm above the rack to the slot floor. Otherwise every step down from
+    the hover point would cost lift reward and earn nothing, and the policy just hovers (run 1)."""
+    dxy = np.linalg.norm(vial_pos[:2] - slot)
+    lined_up = dxy < SLOT_TOL and vial_axis[2] >= UPRIGHT_OK
+    in_slot = dxy < SLOT_TOL and depth > 0
+    reach = 1 - np.tanh(10 * np.linalg.norm(tip - vial_pos))
+    lift = 1.0 if lined_up else np.tanh(max(rise, 0.0) / 0.05) * held
+    upright = max(vial_axis[2], 0.0) * (held or in_slot)
+    over = (1 - np.tanh(10 * dxy)) * upright
+    down = np.clip((depth + HOVER) / (HOVER + RACK_TOP - SLOT_FLOOR), 0, 1) * lined_up
+    return float(reach + grasped + lift + upright + over + down - np.tanh(vial_speed))
+
+
+def place_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top):
+    """Lift's 30 values + the target slot's top center (3) + slot - vial (3) = 36."""
+    return np.concatenate([lift_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action),
+                           slot_top, slot_top - vial_pos]).astype(np.float32)
+
+
+class PlaceEnv(LiftEnv):
+    """Pick up the lying vial and stand it, cap up, in a target slot of the rack. Builds on LiftEnv."""
+
+    def __init__(self, render_mode=None, episode_steps=600, pregrasp=0.0, prehover=0.0):
+        super().__init__(render_mode, episode_steps, pregrasp)
+        self.prehover = prehover          # fraction of episodes that start holding the vial upright over the slot
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (36,), np.float32)
+
+    def _obs(self):
+        d = self.data
+        pos, axis = vial_pose(self.model, d)
+        top = np.array([*slot_xy(d, self.slot), RACK_TOP])
+        return place_obs(d.qpos[self.qadr], d.qvel[self.vadr], d.site_xpos[self.tip], pos, axis, self.prev_action, top)
+
+    def reset(self, seed=None, options=None):
+        gym.Env.reset(self, seed=seed)
+        mujoco.mj_resetData(self.model, self.data)
+        cfg = sample_place(self.np_random, self.lo, self.hi)
+        self.data.qpos[self.qadr] = cfg["q_start"]
+        self.data.ctrl[:] = cfg["q_start"]
+        place_rack(self.model, self.data, cfg["rack_pos"])
+        self.data.qpos[self.vial_adr:self.vial_adr + 7] = [*cfg["vial_pos"], *cfg["vial_quat"]]
+        mujoco.mj_step(self.model, self.data, nstep=SETTLE)     # let the vial and the rack land
+        self.z0 = vial_low_end(self.model, self.data)
+        self.slot = cfg["slot"]
+        self.slot0 = slot_xy(self.data, self.slot).copy()
+        r = self.np_random.random()
+        if r < self.pregrasp:
+            self._start_grasped()
+        elif r < self.pregrasp + self.prehover:
+            scripted_hover(self.model, self.data, self.slot)    # ~0.3 s of compute; works ~80 % of the time
+        self.prev_action = np.zeros(6)
+        self.t = 0
+        return self._obs(), {}
+
+    def step(self, action):
+        action = np.clip(action, -1, 1)
+        self.data.ctrl[:] = np.clip(self.data.ctrl + MAX_DELTA * action, self.lo, self.hi)
+        mujoco.mj_step(self.model, self.data, nstep=SUBSTEPS)
+        jerk = float(np.sum((action - self.prev_action) ** 2))
+        self.prev_action = action
+        self.t += 1
+        m, d = self.model, self.data
+        pos, axis = vial_pose(m, d)
+        grasped = is_grasped(m, d)
+        held = grasped and is_airborne(m, d)
+        low = vial_low_end(m, d)
+        slot = slot_xy(d, self.slot)
+        speed = float(np.linalg.norm(d.joint("vial0_free").qvel[:3]))
+        success = is_placed(m, d, self.slot, self.slot0)
+        reward = PLACED if success else place_reward(d.site_xpos[self.tip], pos, axis, low - self.z0, grasped, held,
+                                                     slot, RACK_TOP - low, speed)
+        info = {"is_success": success, "grasped": grasped,
+                "slot_dist": float(np.linalg.norm(vial_bottom(m, d) - [*slot, SLOT_FLOOR])),
+                "in_slot": bool(np.linalg.norm(pos[:2] - slot) < SLOT_TOL and low < RACK_TOP)}
+        return self._obs(), reward - SMOOTH * jerk, False, self.t >= self.episode_steps, info

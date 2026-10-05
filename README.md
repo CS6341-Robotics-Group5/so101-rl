@@ -11,9 +11,11 @@ Tutorial notebooks + code for our Sim2Real2Sim project. Background: `docs/projec
 
 Laptop: `uv run python train.py --task reach --envs 8 --steps 3e6 --seed 0` (about 5 min on an M-series Mac).
 
-Tasks: `--task reach` (notebook 02) or `--task lift` (notebook 03; hours: the lab machine, or a Mac overnight with `caffeinate -i` in front). Algorithm: `--algo ppo` (default) or `--algo sac`.
+Tasks: `--task reach` (notebook 02), `--task lift` (notebook 03) or `--task place` (notebook 04; lift and place take hours: the lab machine, or a Mac overnight with `caffeinate -i` in front). Algorithm: `--algo ppo` (default) or `--algo sac`.
 
 Lift options: `--pregrasp 0.3` starts 30 % of episodes with the vial already grasped (without it, runs got stuck at reach-and-touch). `--resume runs/<folder>` keeps training that run's policy; `--steps` then counts the extra steps.
+
+Place options: `--pregrasp 0.2 --prehover 0.2` (another 20 % of episodes start holding the vial upright above the target slot). Record every run in `docs/place-ledger.md`.
 
 ### Lab workstation (headless Linux)
 One-time setup, after copying the repo over (`git clone` or `scp`) and installing uv:
@@ -22,6 +24,7 @@ uv sync                                 # same package versions as everyone else
 export MUJOCO_GL=egl                    # render on the GPU without a display (add to ~/.bashrc)
 uv run python -m so101.checks           # expect four "ok" lines
 uv run python -m so101.lift_checks      # expect seven "ok" lines
+uv run python -m so101.place_checks     # expect six "ok" lines (~30 s)
 ```
 Start a run:
 ```bash

@@ -1,0 +1,136 @@
+"""Place-task checks: `python -m so101.place_checks`. Written by notebooks/04_place.ipynb."""
+import mujoco
+import numpy as np
+from gymnasium.utils.env_checker import check_env
+
+from so101 import lift, place, scene
+from so101.place import RACK_TOP, SLOT_FLOOR, PlaceEnv
+
+
+def _setup(k=0):
+    """A PlaceEnv with the rack at its measured spot, a lying vial at a fixed pose, target slot k."""
+    e = PlaceEnv()
+    e.reset(seed=0)
+    m, d = e.model, e.data
+    place.place_rack(m, d, scene.RACK_POS)
+    scene.place_free_body(m, d, "vial0", [0.25, -0.06, scene.MAT_TOP + 0.02], lift.lying_quat(0.9))
+    mujoco.mj_step(m, d, nstep=240)
+    e.slot, e.slot0 = k, place.slot_xy(d, k).copy()
+    return e
+
+
+def _stand(e, xy, cap_up=True):
+    """Stand the vial on its end at xy (on the slot floor if xy is a slot), robot away, and let it settle."""
+    m, d = e.model, e.data
+    in_slot = min(np.linalg.norm(place.slot_xy(d, k) - xy) for k in range(4)) < 0.01
+    floor = SLOT_FLOOR if in_slot else scene.MAT_TOP
+    z = floor + scene.VIAL_L / 2 + (0.002 if cap_up else 0.0186)
+    scene.place_free_body(m, d, "vial0", [*xy, z], [1, 0, 0, 0] if cap_up else [0, 1, 0, 0])
+    mujoco.mj_step(m, d, nstep=240)
+
+
+def success_cases():
+    """is_placed for the true case and for each loophole (all but the first must be False)."""
+    out = {}
+    e = _setup(0)
+    _stand(e, e.slot0)
+    out["upright in the target slot, let go"] = place.is_placed(e.model, e.data, 0, e.slot0)
+
+    e = _setup(0)
+    _stand(e, place.slot_xy(e.data, 1))
+    out["in a different slot"] = place.is_placed(e.model, e.data, 0, e.slot0)
+
+    e = _setup(0)
+    _stand(e, e.slot0, cap_up=False)
+    out["cap down in the target slot"] = place.is_placed(e.model, e.data, 0, e.slot0)
+
+    e = _setup(0)
+    scene.place_free_body(e.model, e.data, "vial0", [*(e.slot0 + 0.03), RACK_TOP + 0.016], lift.lying_quat(0.3))
+    mujoco.mj_step(e.model, e.data, nstep=240)
+    out["lying across the rack top"] = place.is_placed(e.model, e.data, 0, e.slot0)
+
+    e = _setup(0)
+    _stand(e, np.array(scene.RACK_POS) + [-0.03, 0.06])
+    out["upright on the mat next to the rack"] = place.is_placed(e.model, e.data, 0, e.slot0)
+
+    e = _setup(0)
+    _stand(e, e.slot0)
+    m, d = e.model, e.data
+    scene.place_free_body(m, d, "rack", [scene.RACK_POS[0] + 0.02, scene.RACK_POS[1], scene.MAT_TOP])
+    scene.place_free_body(m, d, "vial0", d.body("vial0").xpos + [0.02, 0, 0])
+    mujoco.mj_step(m, d, nstep=240)
+    out["in the slot, but the rack was pushed 2 cm"] = place.is_placed(m, d, 0, e.slot0)
+
+    e = _setup(0)
+    m, d = e.model, e.data
+    s, q, aim = place.scripted_hover(m, d, 0)
+    q, _ = place.ik_axis(m, np.array([*aim, SLOT_FLOOR + 0.015 + scene.VIAL_L / 2 + place.GRIP_ALONG]), s * place.UP, q)
+    d.ctrl[:5] = q[:5]
+    mujoco.mj_step(m, d, nstep=360)                          # lowered into the slot, jaws still closed
+    out["inside the slot, still held"] = place.is_placed(m, d, 0, e.slot0)
+    return out
+
+
+def check_place_api():
+    check_env(PlaceEnv(), skip_render_check=True)
+
+
+def check_rack_rests():
+    m = mujoco.MjModel.from_xml_path(scene.SCENE_XML)
+    for dx in (-1, 1):
+        for dy in (-1, 1):
+            d = mujoco.MjData(m)
+            place.place_rack(m, d, np.array(scene.RACK_POS) + [dx, dy] * place.RACK_JITTER)
+            mujoco.mj_step(m, d, nstep=240)
+            rack = d.body("rack")
+            assert abs(rack.xpos[2] - scene.MAT_TOP) < 0.001 and rack.xmat[8] > 0.999, "rack not flat on the mat"
+            assert np.abs(d.joint("rack_free").qvel).max() < 0.01, "rack still moving after 1 s"
+
+
+def check_spawns(n=200):
+    rng = np.random.default_rng(0)
+    for _ in range(n):
+        cfg = place.sample_place(rng, -np.ones(6), np.ones(6))
+        assert cfg["slot"] in range(4)
+        assert np.all(np.abs(cfg["rack_pos"] - scene.RACK_POS) <= place.RACK_JITTER)
+        axis = np.zeros(3)
+        mujoco.mju_rotVecQuat(axis, place.UP, cfg["vial_quat"])
+        for f in np.linspace(-0.067, 0.067, 5):              # every point along the vial at least 1 cm from the rack
+            p = cfg["vial_pos"][:2] + f * axis[:2]
+            gap = np.maximum(np.maximum(cfg["rack_pos"] - p, p - cfg["rack_pos"] - 0.12), 0)
+            assert np.linalg.norm(gap) >= 0.0099, f"vial spawned touching the rack at {p}"
+
+
+def check_success_detector():
+    cases = success_cases()
+    names = list(cases)
+    assert cases[names[0]], "a vial standing in the target slot is not a success"
+    for name in names[1:]:
+        assert not cases[name], f"counted as a success: {name}"
+
+
+def check_prehover_start():
+    e = PlaceEnv(prehover=1.0)
+    ok = 0
+    for seed in range(5):
+        e.reset(seed=seed)
+        m, d = e.model, e.data
+        ok += lift.is_grasped(m, d) and lift.vial_pose(m, d)[1][2] > 0.9 and lift.vial_low_end(m, d) > RACK_TOP
+    assert ok >= 4, f"prehover start held the vial upright above the rack in only {ok}/5 resets"
+
+
+def check_scripted_place():
+    e = _setup(0)
+    place.scripted_place(e.model, e.data, 0)
+    assert place.is_placed(e.model, e.data, 0, e.slot0), "scripted pick-and-place failed"
+
+
+def run_all():
+    for check in [check_place_api, check_rack_rests, check_spawns, check_success_detector, check_prehover_start,
+                  check_scripted_place]:
+        check()
+        print(f"ok  {check.__name__}")
+
+
+if __name__ == "__main__":
+    run_all()
