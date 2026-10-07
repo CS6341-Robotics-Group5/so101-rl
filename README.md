@@ -3,9 +3,21 @@
 Tutorial notebooks + code for our Sim2Real2Sim project. Background: `docs/project-context.md`.
 
 ## Setup (macOS / Linux / Windows)
-1. Install uv: https://docs.astral.sh/uv/
-2. `uv sync`
-3. Open `notebooks/01_scene.ipynb` in VS Code (pick the `.venv` kernel) or run `uv run jupyter lab`.
+1. Install git and uv (https://docs.astral.sh/uv/getting-started/installation/):
+   `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS / Linux) or
+   `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows).
+2. Get the code and install everything (Python 3.11+, MuJoCo, PyTorch, SB3) into `.venv`, with the exact versions in `uv.lock`:
+   ```bash
+   git clone <repo-url> so101-rl && cd so101-rl
+   uv sync
+   ```
+3. Check the install (each prints "ok" lines; the place checks take ~30 s):
+   ```bash
+   uv run python -m so101.checks           # four "ok"
+   uv run python -m so101.lift_checks      # seven "ok"
+   uv run python -m so101.place_checks     # seven "ok"
+   ```
+4. Open `notebooks/01_scene.ipynb` in VS Code (pick the `.venv` kernel) or run `uv run jupyter lab`.
 
 ## Training runs
 
@@ -15,25 +27,34 @@ Tasks: `--task reach` (notebook 02), `--task lift` (notebook 03) or `--task plac
 
 Lift options: `--pregrasp 0.3` starts 30 % of episodes with the vial already grasped (without it, runs got stuck at reach-and-touch). `--resume runs/<folder>` keeps training that run's policy; `--steps` then counts the extra steps.
 
-Place options: `--pregrasp 0.2 --prehover 0.2` (another 20 % of episodes start holding the vial upright above the target slot). Record every run in `docs/place-ledger.md`.
+Place options: `--prescript 0.4` (40 % of episodes start partway through the hand-written pick-and-place, stopped at a random moment). Record every run in `docs/place-ledger.md`.
 
-### Lab workstation (headless Linux)
-One-time setup, after copying the repo over (`git clone` or `scp`) and installing uv:
+### GPU machine (Linux + NVIDIA, e.g. the lab workstation)
+What the GPU does here: it trains the policy network (`--device cuda`) and renders the eval videos without a display (`MUJOCO_GL=egl`).
+The physics (MuJoCo) always runs on the CPU, one process per `--envs`, and that is most of the time. So set `--envs` to the number of CPU cores; the GPU adds a modest speed-up at best (the policy is a small 2×64 network).
+
+One-time setup:
 ```bash
-uv sync                                 # same package versions as everyone else (from uv.lock)
-export MUJOCO_GL=egl                    # render on the GPU without a display (add to ~/.bashrc)
-uv run python -m so101.checks           # expect four "ok" lines
-uv run python -m so101.lift_checks      # expect seven "ok" lines
-uv run python -m so101.place_checks     # expect six "ok" lines (~30 s)
+nvidia-smi                              # the NVIDIA driver must be installed; this lists the GPU
+sudo apt install libegl1 tmux           # EGL for headless rendering; tmux to keep runs alive
+uv sync                                 # on Linux this installs PyTorch with CUDA
+uv run python -c "import torch; print(torch.cuda.is_available())"    # expect True
+echo 'export MUJOCO_GL=egl' >> ~/.bashrc && source ~/.bashrc
+uv run python -m so101.place_checks     # expect seven "ok" lines
 ```
+If `torch.cuda.is_available()` prints False, the driver is missing or too old for the installed PyTorch; update the driver (`nvidia-smi` shows the highest CUDA it supports).
+
 Start a run:
 ```bash
 tmux new -s train                       # a session that keeps running after you disconnect
-uv run python train.py --task lift --envs $(nproc) --steps 5e7 --seed 0 --pregrasp 0.3
+uv run python train.py --task place --envs $(nproc) --steps 5e7 --seed 0 --prescript 0.4 --device cuda
 ```
 - Detach (training keeps running): **Ctrl+b**, then **d**. Log out if you like.
 - Come back later: `tmux attach -t train`
 - Stop a run: **Ctrl+c** in the tmux session. The model is still saved and evaluated, so you can set `--steps` high and stop when the curve flattens.
+- `--resume runs/<folder>` works across machines and devices: copy the run folder over and add `--device cuda`.
+
+On a Mac, `--device mps` uses the Apple GPU, but for a network this small the CPU default is usually as fast or faster.
 
 Outputs land in `runs/<task>_s<seed>_<time>/`: `model.zip` + `vecnormalize.pkl` (keep both), `eval.mp4`, TensorBoard logs, and `checkpoints/` (a saved model every 1M steps).
 

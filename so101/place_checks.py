@@ -109,14 +109,31 @@ def check_success_detector():
         assert not cases[name], f"counted as a success: {name}"
 
 
-def check_prehover_start():
-    e = PlaceEnv(prehover=1.0)
-    ok = 0
-    for seed in range(5):
+def check_reward_descent():
+    """Going straight down into the slot must pay at every step, even when the vial brushes the rack
+    (gripped but not "held"). Runs 1 and 2 got stuck hovering because it didn't."""
+    slot, up = np.array([0.26, 0.11]), place.UP
+    rewards = []
+    for low in np.linspace(RACK_TOP + 0.03, SLOT_FLOOR + 0.002, 20):       # lower end, hover -> slot floor
+        c = np.array([slot[0] + 0.001, slot[1], low + scene.VIAL_L / 2])
+        held = low > RACK_TOP + 0.005                                      # brushing the rim from just above it
+        rewards.append(place.place_reward(c, c, up, low - 0.027, True, held, slot, RACK_TOP - low, 0.0))
+    assert np.all(np.diff(rewards) > 0), f"reward doesn't rise all the way down: {np.round(rewards, 3)}"
+
+
+def check_prescript_start():
+    """Head starts must land all along the task: some before the grip closes, some holding the vial lying,
+    some holding it upright in the air."""
+    e = PlaceEnv(prescript=1.0)
+    kinds = set()
+    for seed in range(12):
         e.reset(seed=seed)
         m, d = e.model, e.data
-        ok += lift.is_grasped(m, d) and lift.vial_pose(m, d)[1][2] > 0.9 and lift.vial_low_end(m, d) > RACK_TOP
-    assert ok >= 4, f"prehover start held the vial upright above the rack in only {ok}/5 resets"
+        if not lift.is_grasped(m, d):
+            kinds.add("not gripped yet")
+        else:
+            kinds.add("gripped, upright" if lift.vial_pose(m, d)[1][2] > 0.9 else "gripped, not upright")
+    assert len(kinds) == 3, f"head starts only covered {sorted(kinds)}"
 
 
 def check_scripted_place():
@@ -126,8 +143,8 @@ def check_scripted_place():
 
 
 def run_all():
-    for check in [check_place_api, check_rack_rests, check_spawns, check_success_detector, check_prehover_start,
-                  check_scripted_place]:
+    for check in [check_place_api, check_rack_rests, check_spawns, check_success_detector, check_reward_descent,
+                  check_prescript_start, check_scripted_place]:
         check()
         print(f"ok  {check.__name__}")
 

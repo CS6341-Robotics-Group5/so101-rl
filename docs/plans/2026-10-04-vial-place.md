@@ -568,7 +568,7 @@ if __name__ == "__main__":
 ```
 
 - [x] **Step 2:** `success_cases()` prints True only for the real placement (verified); turning off the rack-moved / released / upright rule flips the matching case to True (verified, so each case tests the rule meant for it).
-- [x] **Step 3:** `run_all()`: six `ok`.
+- [x] **Step 3:** `run_all()`: six `ok` (seven after run 2 added `check_reward_descent`).
 
 ### Task 8: `train.py --task place`
 

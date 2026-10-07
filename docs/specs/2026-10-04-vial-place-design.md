@@ -119,3 +119,37 @@ What changes from lift (more stages, a target, letting go) → the rack on the m
 - **Run 1** (`place_s0_20261004-192211`, stopped at ~22M): 0 % success. It learned to grip, lift, turn the vial upright and line it up over the slot (0.1–1.9 mm off center from prehover starts), then stayed there. Reward flat at ~1,900 from 11M.
 - **Cause:** between the hover height and the rack top, going down lowered the lift term and earned nothing (the insert term started only below the rack top).
 - **Fix:** `lined_up` = upright and within 1.5 cm of the slot. Lined up → the lift term counts as 1, and `down` = clip((depth + HOVER) / (HOVER + RACK_TOP − SLOT_FLOOR), 0, 1) replaces `insert`, so reward rises steadily from 4.99 at the hover point to 5.98 at the slot floor (1 mm off center). Demo values: over the slot 5.0, held inside 6.0, just let go 4.112, success 8.
+
+## Update 2026-10-05: run 2 lifted away from the rack; "upright" needs only a grip
+
+- **Run 2** (`place_s0_20261004-223118`, 50M, 8 envs): 0 % success. From the prehover start it raised the vial from 2.5 cm to 9–14 cm above the rack and held it there, lined up within 1–3 mm.
+- **Cause:** `upright` was gated by `held` (gripped **and** touching only the hand). Brushing the rack rim while going in made `held` false, which zeroed `upright` and therefore `over`: about −2 per step. Exploration near the rack was punished, so the policy learned to stay high.
+- **Fix:** `upright = max(axis_z, 0) · (grasped or in_slot)`. Check by forcing the descent from the policy's hover pose: the reward now rises 4.4 → 5.2 as the vial goes into the slot (touching the rack), and opening the jaws gives success (8) right away, staying a success while the arm backs off.
+
+## Update 2026-10-05 (2): run 3 placed then re-grabbed, and gripped mid-vial
+
+- **Run 3** (`place_s0_20261005-084525`, 50M): real test 4 % (final model), 0 % at 30M/40M/45M. Head start: into the slot 11/12, success at some point 4/16, but it closed the jaws on the vial again. Normal start, furthest stage of 50: 2 nothing, 6 gripped, 12 lifted, 8 upright, 17 lined up, 3 in the slot, 2 placed. Lined-up normal-start episodes gripped the vial −2…+2 cm from its center (head start: +3.5…+4.1), and their lowest point stayed 0–5 cm above the rack top.
+- **Fixes:** (1) `reach` aims at the grip point `vial_pos + GRIP_ALONG · axis`; (2) success **terminates** the episode with `PLACED = 400` (8 per step forever at γ = 0.98; holding inside forever is worth ~300). Demo: gripped mid-vial 1.664 vs toward the cap 2.0.
+
+## Update 2026-10-06: run 4 stalled at the rim; "on target" stage
+
+- **Run 4** (`place_s0_20261005-225010`, 50M): real test 10 % (final), 12 % at 46M. Head start places 12/16 (end-on-success fixed the re-grab). Normal start: 40/50 reach lined up or further, 5 placed; the rest stall at the rim, either leaning 7–8° with the bottom wedged 6 mm in, or ~10 mm off center hovering just above it.
+- **Correction:** run 3's grip-geometry explanation was wrong. The scripted place succeeds with the grip 0–4.5 cm toward the cap (4/4 slots each, except 3/4 at 1 cm). The grip-point reach target stays (it matches the script and the head start).
+- **Fix:** `on_target = (1 − tanh(|bottom_xy − slot| / 4 mm)) · (1 − tanh(tilt / 0.05 rad)) · lined_up`, using the vial's bottom (`vial_pos − axis · VIAL_L/2`). Values over the slot: 10 mm off and leaning 4° 4.863; on target 6.0. `check_reward_descent` still passes.
+
+## Update 2026-10-06 (2): run 5, luck between runs, noisy head starts
+
+- **Run 5** (`place_s0_20261006-081919`, fresh, with "on target"): 2 % (0–4 % across checkpoints). Worse than run 4 at every stage, including picking up, which the change doesn't touch: one seed per run, so run-to-run luck is at least as large as the reward changes. The on-target effect is unknown.
+- **Decision (user):** noisy head starts, resumed from run 4 (the best so far). After `scripted_hover`, the arm shifts the vial by a random offset (±`HOVER_OFF` = 1.5 cm) and lean (±`HOVER_LEAN` = 0.14 rad ≈ 8°), so the prehover start looks like the policy's own imperfect approaches (bottom 7–26 mm off, leaning 3–9° in 10/12 test resets). The current reward (with "on target") applies.
+- **Run 6 command:** `--resume runs/place_s0_20261005-225010 --steps 3e7` (the learning rate continues from ~1.1e-4).
+
+## Update 2026-10-07: run 6, the middle is the weak link; head starts anywhere on the script
+
+- **Run 6** (noisy head starts, resumed from run 4, +30M): 8 % (2–8 % across checkpoints), no better than run 4. By start type (30 each), run 4 vs run 6: holding the lying vial 0 vs 1; over the slot (noisy) 16 vs 14; normal 4 vs 2. Insertion and release work ~50 % even from imperfect poses; getting from "holding the lying vial" to "upright over the slot" almost never happens.
+- **Decision (user):** replace both fixed head starts with `PlaceEnv(prescript=p)`: play `scripted_hover` and stop it at a random time in [0.5, `SCRIPT_T` = 11.5 (later 16)] s (the script takes 10.5 s; the grip closes at ~3.4 s), by raising `_StopScript` from its `record` callback. 40 test resets: 10 not gripped yet, 9 gripped lying or tilted, 21 gripped upright; 0.22 s per reset. The noisy hover (`HOVER_OFF`, `HOVER_LEAN`) is removed. `--prehover` is renamed `--prescript`; check 6 is now `check_prescript_start` (12 resets cover all three kinds).
+- **Run 7 command:** `train.py --task place --envs 8 --steps 5e7 --seed 0 --prescript 0.4` (fresh).
+
+## Update 2026-10-07 (b): run 7 learns the middle, then parks
+- **Run 7** (prescript 0.4, fresh), checked at 27M: 0 %. Grip and turn upright now work from every start type, but the policy carries the upright vial to a fixed spot ~13 cm from the slot and holds it, even from head starts that begin over the slot (it loses ~1.5 reward per step doing so). Action noise had collapsed to 0.04.
+- **Change:** `SCRIPT_T` 11.5 → 16 s. The script is within 1.5 cm of the slot from ~8.2 s and done at 10.4 s, so half the head starts now begin at or over the slot.
+- **Run 8 command:** stop run 7 (Ctrl-C saves it), then `train.py --task place --envs 8 --steps 2.5e7 --seed 0 --prescript 0.4 --resume runs/place_s0_20261007-063306` (keeps the learned middle).

@@ -1,7 +1,7 @@
 """Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0
 
-Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). Place: --pregrasp 0.2 --prehover 0.2
-(another 20 % start holding the vial upright above the target slot). --resume runs/<folder> continues an
+Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). Place: --prescript 0.4 (40 % start
+partway through the hand-written pick-and-place, stopped at a random moment). --resume runs/<folder> continues an
 earlier run's policy; --steps then counts the extra steps.
 
 Ctrl+C stops early: the model is still saved and evaluated. A checkpoint is also saved every 1M steps.
@@ -57,13 +57,13 @@ PPO_SETTINGS = {
 PPO_SETTINGS["place"] = PPO_SETTINGS["lift"]
 
 
-def make_model(algo, venv, seed, out, task="reach"):
+def make_model(algo, venv, seed, out, task="reach", device="cpu"):
     if algo == "ppo":
-        return PPO("MlpPolicy", venv, gamma=0.98, device="cpu", seed=seed, tensorboard_log=out, verbose=1,
+        return PPO("MlpPolicy", venv, gamma=0.98, device=device, seed=seed, tensorboard_log=out, verbose=1,
                    **PPO_SETTINGS[task])
     # gradient_steps=-1: one update per transition collected. SB3's default (1 per vector step) would
     # give SAC only 1/n_envs of the updates it expects and make the fallback look worse than it is.
-    return SAC("MlpPolicy", venv, gradient_steps=-1, device="cpu", seed=seed, tensorboard_log=out, verbose=1)
+    return SAC("MlpPolicy", venv, gradient_steps=-1, device=device, seed=seed, tensorboard_log=out, verbose=1)
 
 
 def main():
@@ -74,7 +74,8 @@ def main():
     p.add_argument("--steps", type=float, default=3e6)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--pregrasp", type=float, default=0.0, help="lift/place: fraction of episodes starting grasped")
-    p.add_argument("--prehover", type=float, default=0.0, help="place: fraction starting upright above the slot")
+    p.add_argument("--prescript", type=float, default=0.0, help="place: fraction starting partway through the script")
+    p.add_argument("--device", default="cpu", help="cpu, cuda, mps or auto: where the network trains (physics is always CPU)")
     p.add_argument("--resume", help="run folder whose model.zip + vecnormalize.pkl to keep training")
     args = p.parse_args()
 
@@ -86,15 +87,15 @@ def main():
     os.makedirs(out)
     env_cls, episodes = TASKS[args.task]
     kwargs = {"reach": {}, "lift": {"pregrasp": args.pregrasp},
-              "place": {"pregrasp": args.pregrasp, "prehover": args.prehover}}[args.task]
+              "place": {"pregrasp": args.pregrasp, "prescript": args.prescript}}[args.task]
     envs = make_vec_env(env_cls, n_envs=args.envs, vec_env_cls=SubprocVecEnv, seed=args.seed, env_kwargs=kwargs)
     if args.resume:
         venv = VecNormalize.load(os.path.join(args.resume, "vecnormalize.pkl"), envs)
         algo = PPO if args.algo == "ppo" else SAC
-        model = algo.load(os.path.join(args.resume, "model.zip"), venv, device="cpu", tensorboard_log=out)
+        model = algo.load(os.path.join(args.resume, "model.zip"), venv, device=args.device, tensorboard_log=out)
     else:
         venv = VecNormalize(envs, norm_reward=False)
-        model = make_model(args.algo, venv, args.seed, out, args.task)
+        model = make_model(args.algo, venv, args.seed, out, args.task, args.device)
     ckpt = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
                               save_vecnormalize=True)
     try:

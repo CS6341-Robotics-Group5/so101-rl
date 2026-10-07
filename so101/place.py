@@ -18,8 +18,12 @@ SLOT_TOL = 0.015      # success: vial center within 1.5 cm of the slot center (x
 DEPTH_OK = 0.03       # ... its lower end at least 3 cm below the rack top ...
 UPRIGHT_OK = 0.9      # ... cap up (axis z >= 0.9) ...
 RACK_MOVED = 0.01     # ... and the target slot moved less than 1 cm (no shoving the rack under the vial)
-PLACED = 8.0          # reward for a step in the success state
+PLACED = 400.0        # success ends the episode with this one-time reward: 8 per step forever at gamma 0.98
+                      # (train.py). Otherwise holding the vial in the slot (6 per step) would beat letting go.
 HOVER = 0.03          # the 'down' reward starts 3 cm above the rack top
+SCRIPT_T = 16.0       # head starts stop the hand-written motion at a random moment up to here (s);
+                      # scripted_hover is within 1.5 cm of the slot from ~8.2 s and done at 10.4 s, so about half start
+                      # at or over the slot. At 11.5 (a third), run 7 never learned to stay there: it carried the vial away.
 
 
 def place_rack(model, data, corner):
@@ -178,22 +182,32 @@ def sample_place(rng, q_low, q_high):
 
 
 def place_reward(tip, vial_pos, vial_axis, rise, grasped, held, slot, depth, vial_speed):
-    """Staged, each stage 0..1: reach, grasp, lift (held, off the mat), upright (cap up), over the slot,
-    down into it; minus a cost for moving the vial fast. (The success reward PLACED replaces all of this;
+    """Staged, each stage 0..1: reach (the grip point 3.5 cm toward the cap), grasp, lift (held, off the mat), upright (cap up), over the slot,
+    on target (precisely), down into it; minus a cost for moving the vial fast. (The success reward PLACED replaces all of this;
     the env adds the smooth-action cost.)
 
     Once the vial is upright within 1.5 cm of the slot ("lined up"), the lift stage counts as done, and
     "down" grows all the way from 3 cm above the rack to the slot floor. Otherwise every step down from
-    the hover point would cost lift reward and earn nothing, and the policy just hovers (run 1)."""
+    the hover point would cost lift reward and earn nothing, and the policy just hovers (run 1).
+    "Upright" needs the vial gripped, not "held off everything": with "held", brushing the rack rim on the
+    way in cost ~2 per step, so the policy kept the vial 10 cm above the rack (run 2).
+    Reach aims at the grip point, not the center: gripped in the middle, too little vial hangs below the jaws
+    to go 3 cm into the slot before the gripper meets the rack (run 3).
+    "On target" (once lined up) is sharp: about 1 only with the vial's bottom within ~2 mm of the slot center and
+    a lean under ~2 deg. The slot fits a lean of ~7 deg and ~4 mm off center; "over" barely tells 10 mm from 1 mm,
+    so run 4 stalled at the rim, wedged (leaning 7-8 deg) or 10 mm off."""
     dxy = np.linalg.norm(vial_pos[:2] - slot)
     lined_up = dxy < SLOT_TOL and vial_axis[2] >= UPRIGHT_OK
     in_slot = dxy < SLOT_TOL and depth > 0
-    reach = 1 - np.tanh(10 * np.linalg.norm(tip - vial_pos))
+    reach = 1 - np.tanh(10 * np.linalg.norm(tip - (vial_pos + GRIP_ALONG * vial_axis)))   # grip toward the cap
     lift = 1.0 if lined_up else np.tanh(max(rise, 0.0) / 0.05) * held
-    upright = max(vial_axis[2], 0.0) * (held or in_slot)
+    upright = max(vial_axis[2], 0.0) * (grasped or in_slot)    # gripped: brushing the rack doesn't cancel it
     over = (1 - np.tanh(10 * dxy)) * upright
     down = np.clip((depth + HOVER) / (HOVER + RACK_TOP - SLOT_FLOOR), 0, 1) * lined_up
-    return float(reach + grasped + lift + upright + over + down - np.tanh(vial_speed))
+    bottom = vial_pos[:2] - vial_axis[:2] * scene.VIAL_L / 2          # what has to fit into the slot
+    tilt = np.arccos(np.clip(vial_axis[2], -1, 1))
+    on_target = (1 - np.tanh(np.linalg.norm(bottom - slot) / 0.004)) * (1 - np.tanh(tilt / 0.05)) * lined_up
+    return float(reach + grasped + lift + upright + over + on_target + down - np.tanh(vial_speed))
 
 
 def place_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top):
@@ -202,12 +216,16 @@ def place_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top):
                            slot_top, slot_top - vial_pos]).astype(np.float32)
 
 
+class _StopScript(Exception):
+    """Raised inside the scripted motion to stop it at a chosen moment (PlaceEnv's head start)."""
+
+
 class PlaceEnv(LiftEnv):
     """Pick up the lying vial and stand it, cap up, in a target slot of the rack. Builds on LiftEnv."""
 
-    def __init__(self, render_mode=None, episode_steps=600, pregrasp=0.0, prehover=0.0):
+    def __init__(self, render_mode=None, episode_steps=600, pregrasp=0.0, prescript=0.0):
         super().__init__(render_mode, episode_steps, pregrasp)
-        self.prehover = prehover          # fraction of episodes that start holding the vial upright over the slot
+        self.prescript = prescript        # fraction of episodes that start partway through the scripted motion
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, (36,), np.float32)
 
     def _obs(self):
@@ -231,11 +249,28 @@ class PlaceEnv(LiftEnv):
         r = self.np_random.random()
         if r < self.pregrasp:
             self._start_grasped()
-        elif r < self.pregrasp + self.prehover:
-            scripted_hover(self.model, self.data, self.slot)    # ~0.3 s of compute; works ~80 % of the time
+        elif r < self.pregrasp + self.prescript:
+            self._start_on_script()
         self.prev_action = np.zeros(6)
         self.t = 0
         return self._obs(), {}
+
+    def _start_on_script(self):
+        """Head start: play the hand-written pick-and-place and stop it at a random moment before it lowers the
+        vial: still approaching, gripped, lifting, turning, carrying, lining up, or hovering over the slot. Runs 4
+        and 6 almost never got from "holding the lying vial" to "upright over the slot" on their own (0-1 of 30),
+        and the two fixed head starts (gripped, or already over the slot) skipped exactly that middle part."""
+        m, d = self.model, self.data
+        t_stop = d.time + self.np_random.uniform(0.5, SCRIPT_T)
+
+        def stop(dd):
+            if dd.time >= t_stop:
+                raise _StopScript
+
+        try:
+            scripted_hover(m, d, self.slot, record=stop)
+        except _StopScript:
+            pass
 
     def step(self, action):
         action = np.clip(action, -1, 1)
@@ -257,4 +292,4 @@ class PlaceEnv(LiftEnv):
         info = {"is_success": success, "grasped": grasped,
                 "slot_dist": float(np.linalg.norm(vial_bottom(m, d) - [*slot, SLOT_FLOOR])),
                 "in_slot": bool(np.linalg.norm(pos[:2] - slot) < SLOT_TOL and low < RACK_TOP)}
-        return self._obs(), reward - SMOOTH * jerk, False, self.t >= self.episode_steps, info
+        return self._obs(), reward - SMOOTH * jerk, success, self.t >= self.episode_steps, info   # placed: episode ends
