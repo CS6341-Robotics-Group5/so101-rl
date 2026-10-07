@@ -1,6 +1,6 @@
 # Spec 3: Vial Pick-and-Place into the Rack
 
-**Date:** 2026-10-04 · **Status:** implemented 2026-10-04 (plan: [2026-10-04-vial-place.md](../plans/2026-10-04-vial-place.md)); awaiting the first training run · **Builds on:** [Spec 2](2026-09-24-vial-lift-design.md) (lift, 94 %: `policies/lift-v1`) · **Background:** [project-context.md](../project-context.md), [lift ledger](../lift-ledger.md)
+**Date:** 2026-10-04 · **Status:** implemented 2026-10-04 (plan: [2026-10-04-vial-place.md](../plans/2026-10-04-vial-place.md)); awaiting the first training run · **Builds on:** [Spec 2](2026-09-24-vial-lift-design.md) (lift, 94 %: `lift/policy`) · **Background:** [project-context.md](../project-context.md), [lift ledger](../lift-ledger.md)
 
 ## Goal
 

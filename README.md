@@ -2,6 +2,15 @@
 
 Tutorial notebooks + code for our Sim2Real2Sim project. Background: `docs/project-context.md`.
 
+Two self-contained projects share one `.venv` (`uv sync` at the repo root). `cd` into one before running anything:
+
+| Folder | What | Start here |
+|---|---|---|
+| [`lift/`](lift/README.md) | Grasp-and-lift: the lift-v1 policy (94 % in sim), a fine-tune for the real arm, and the real-robot scripts (LeRobot, C920) | `lift/README.md` |
+| `lift_and_place/` | Pick a vial up and place it in the rack: notebooks 01–04, `PlaceEnv`, place runs (work in progress) | this README |
+
+`docs/` (project context, ledgers, specs) is shared.
+
 ## Setup (macOS / Linux / Windows)
 1. Install git and uv (https://docs.astral.sh/uv/getting-started/installation/):
    `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS / Linux) or
@@ -13,15 +22,16 @@ Tutorial notebooks + code for our Sim2Real2Sim project. Background: `docs/projec
    ```
 3. Check the install (each prints "ok" lines; the place checks take ~30 s):
    ```bash
+   cd lift_and_place
    uv run python -m so101.checks           # four "ok"
    uv run python -m so101.lift_checks      # seven "ok"
    uv run python -m so101.place_checks     # seven "ok"
    ```
-4. Open `notebooks/01_scene.ipynb` in VS Code (pick the `.venv` kernel) or run `uv run jupyter lab`.
+4. Open `lift_and_place/notebooks/01_scene.ipynb` in VS Code (pick the `.venv` kernel) or run `uv run jupyter lab`.
 
-## Training runs
+## Training runs (lift_and_place)
 
-Laptop: `uv run python train.py --task reach --envs 8 --steps 3e6 --seed 0` (about 5 min on an M-series Mac).
+Run these from `lift_and_place/`; runs land in `lift_and_place/runs/`. Laptop: `uv run python train.py --task reach --envs 8 --steps 3e6 --seed 0` (about 5 min on an M-series Mac).
 
 Tasks: `--task reach` (notebook 02), `--task lift` (notebook 03) or `--task place` (notebook 04; lift and place take hours: the lab machine, or a Mac overnight with `caffeinate -i` in front). Algorithm: `--algo ppo` (default) or `--algo sac`.
 
@@ -40,7 +50,7 @@ sudo apt install libegl1 tmux           # EGL for headless rendering; tmux to ke
 uv sync                                 # on Linux this installs PyTorch with CUDA
 uv run python -c "import torch; print(torch.cuda.is_available())"    # expect True
 echo 'export MUJOCO_GL=egl' >> ~/.bashrc && source ~/.bashrc
-uv run python -m so101.place_checks     # expect seven "ok" lines
+cd lift_and_place && uv run python -m so101.place_checks     # expect seven "ok" lines
 ```
 If `torch.cuda.is_available()` prints False, the driver is missing or too old for the installed PyTorch; update the driver (`nvidia-smi` shows the highest CUDA it supports).
 
@@ -66,7 +76,8 @@ For the lab machine, connect with a tunnel so TensorBoard opens in your laptop's
 `ssh -L 6006:localhost:6006 you@lab-machine`, run the tensorboard command there, then open http://localhost:6006 locally.
 Key curves: reach → `rollout/ep_rew_mean` rises toward 0 as the arm gets closer. Lift → `rollout/success_rate` (the reward passes 450 per episode once it starts grasping).
 
-## Rules
-- The notebooks write `so101/*.py`. Edit the notebook cell, then re-run it; don't edit the `.py` files directly.
+## Rules (both folders)
+- The notebooks write `so101/*.py` in their own folder. Edit the notebook cell, then re-run it; don't edit the `.py` files directly.
 - `assets/so101/scene_lightbox.xml` is generated. Don't edit it by hand.
 - Interactive 3D view: `uv run python view.py`
+- `lift/real.py`, `lift/vision.py`, `lift/tracked.py` are plain scripts (no notebook): edit them directly.

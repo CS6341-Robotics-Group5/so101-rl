@@ -17,7 +17,7 @@ TensorBoard's `rollout/success_rate` is not the real test: it uses training epis
 | 5 | `lift_s0_20261003-225030` | `--pregrasp 0.3` (30 % of episodes start grasped), resumed from run 2 | +50M, 2.5 h | 0 % | Scored 30 % under the center rule: **all 15 were upright vials** held 1–2 cm off the mat. Reward hack found |
 | 6 | `lift_s0_20261004-074329` | Lift measured at the vial's **lower end**; fresh start, pregrasp 0.3 | 50M, 2 h | **42 %** | First real lifts. 44/50 reach a steady lift at some point, but the arm **jitters** (actions flip ±1 every step), so "steady" holds only on alternate steps |
 | 7 | `lift_s0_20261004-095431` | Cost for changing the action (`SMOOTH = 0.1`), resumed from run 6 | +25M, 1.3 h | 48 % | Jitter still there: the habit was too ingrained to unlearn at a low, falling learning rate |
-| 8 | `lift_s0_20261004-113258` | Same reward as run 7, **fresh start** | 50M, 2.2 h | 50 poses: 80 % at 9M, 88–96 % from 12M on, final 92 %. **Best: 38M, 94 % on 200 poses** → `policies/lift-v1/` | Jitter never forms. Vial held at 0.2 cm/s; 40/50 hold it still ≥ 2 s (9M). Training success 86 % by 4M, ~90 % later |
+| 8 | `lift_s0_20261004-113258` | Same reward as run 7, **fresh start** | 50M, 2.2 h | 50 poses: 80 % at 9M, 88–96 % from 12M on, final 92 %. **Best: 38M, 94 % on 200 poses** → `lift/policy/` | Jitter never forms. Vial held at 0.2 cm/s; 40/50 hold it still ≥ 2 s (9M). Training success 86 % by 4M, ~90 % later |
 
 ## Why run 8 worked
 

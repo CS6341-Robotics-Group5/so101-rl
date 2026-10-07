@@ -1,0 +1,107 @@
+"""Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0
+
+Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). --task lift-tracked: the policy sees the
+vial the way the real arm does (tracked.py); fine-tune lift-v1 with --resume policy. --resume runs/<folder> continues an
+earlier run's policy; --steps then counts the extra steps.
+
+Ctrl+C stops early: the model is still saved and evaluated. A checkpoint is also saved every 1M steps.
+"""
+import argparse
+import os
+import time
+
+import mediapy
+import numpy as np
+from stable_baselines3 import PPO, SAC
+from stable_baselines3.common.callbacks import CheckpointCallback
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
+
+from so101 import checks, lift_checks, render, scene
+from so101.env import ReachEnv
+from so101.lift import LiftEnv
+from tracked import TrackedLiftEnv
+
+TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50), "lift-tracked": (TrackedLiftEnv, 50)}   # env class, evaluation episodes
+
+
+def evaluate(model, norm, env_cls, episodes):
+    env = env_cls()
+    policy = lambda obs: model.predict(norm.normalize_obs(obs), deterministic=True)[0]
+    infos, frames = [], None
+    for ep in range(episodes):
+        f, info = render.rollout(env, policy, seed=10_000 + ep)   # seeds never used in training
+        frames = frames or f
+        infos.append(info)
+    return infos, frames
+
+
+def summary(infos):
+    if "is_success" in infos[0]:
+        return (f"success {100 * np.mean([i['is_success'] for i in infos]):.0f} %, "
+                f"mean final lift {100 * np.mean([i['lift'] for i in infos]):.1f} cm")
+    d = np.array([i["distance"] for i in infos])
+    return f"final distance: mean {100 * d.mean():.2f} cm, max {100 * d.max():.2f} cm"
+
+
+# Lift: smaller updates as training goes on. The learning rate falls linearly from 3e-4 to 0, and bigger
+# batches average each update over more episodes. With fixed settings, lift success swung 30-54 % between
+# checkpoints instead of climbing: large late updates kept undoing a fragile grasp. Reach keeps its settings.
+PPO_SETTINGS = {
+    "reach": dict(n_steps=1024, batch_size=512),
+    "lift": dict(n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 3e-4 * progress_left),
+}
+PPO_SETTINGS["lift-tracked"] = PPO_SETTINGS["lift"]
+
+
+def make_model(algo, venv, seed, out, task="reach"):
+    if algo == "ppo":
+        return PPO("MlpPolicy", venv, gamma=0.98, device="cpu", seed=seed, tensorboard_log=out, verbose=1,
+                   **PPO_SETTINGS[task])
+    # gradient_steps=-1: one update per transition collected. SB3's default (1 per vector step) would
+    # give SAC only 1/n_envs of the updates it expects and make the fallback look worse than it is.
+    return SAC("MlpPolicy", venv, gradient_steps=-1, device="cpu", seed=seed, tensorboard_log=out, verbose=1)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--task", choices=TASKS, default="reach")
+    p.add_argument("--algo", choices=["ppo", "sac"], default="ppo")
+    p.add_argument("--envs", type=int, default=8)
+    p.add_argument("--steps", type=float, default=3e6)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--pregrasp", type=float, default=0.0, help="lift: fraction of episodes starting grasped")
+    p.add_argument("--resume", help="run folder whose model.zip + vecnormalize.pkl to keep training")
+    args = p.parse_args()
+
+    scene.save_scene()      # regenerate the XML so it can never be stale
+    checks.run_all()
+    lift_checks.run_all()
+    out = os.path.join("runs", f"{args.task}_s{args.seed}_{time.strftime('%Y%m%d-%H%M%S')}")
+    os.makedirs(out)
+    env_cls, episodes = TASKS[args.task]
+    kwargs = {"pregrasp": args.pregrasp} if args.task.startswith("lift") else {}
+    envs = make_vec_env(env_cls, n_envs=args.envs, vec_env_cls=SubprocVecEnv, seed=args.seed, env_kwargs=kwargs)
+    if args.resume:
+        venv = VecNormalize.load(os.path.join(args.resume, "vecnormalize.pkl"), envs)
+        algo = PPO if args.algo == "ppo" else SAC
+        model = algo.load(os.path.join(args.resume, "model.zip"), venv, device="cpu", tensorboard_log=out)
+    else:
+        venv = VecNormalize(envs, norm_reward=False)
+        model = make_model(args.algo, venv, args.seed, out, args.task)
+    ckpt = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
+                              save_vecnormalize=True)
+    try:
+        model.learn(int(args.steps), callback=ckpt, reset_num_timesteps=not args.resume)   # resume: LR schedule carries on
+    except KeyboardInterrupt:
+        print(f"stopped early at {model.num_timesteps} steps; saving")
+    model.save(os.path.join(out, "model.zip"))
+    venv.save(os.path.join(out, "vecnormalize.pkl"))   # the obs scaling is part of the policy
+    venv.training = False
+    infos, frames = evaluate(model, venv, env_cls, episodes)
+    mediapy.write_video(os.path.join(out, "eval.mp4"), frames, fps=60)
+    print(f"{summary(infos)} -> {out}")
+
+
+if __name__ == "__main__":
+    main()

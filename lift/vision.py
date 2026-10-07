@@ -1,0 +1,280 @@
+"""C920 -> vial pose on the mat, in the robot's frame. Plain script (not written by a notebook).
+
+  uv run python vision.py targets                         # checkerboard.png + aruco.png: print at 100 % scale
+  uv run python vision.py intrinsics --camera 0           # move the checkerboard around in view: lens calibration
+  uv run python vision.py extrinsics --camera 0 --marker 20 15   # ArUco flat on the mat, centre 20 cm forward of
+                                                          # the base axis and 15 cm left of it, top edge facing away
+  uv run python vision.py detect --camera 0               # find the vial: prints its pose, writes detect.jpg + mask.jpg
+
+The calibration lands in camera.json. Pictures are written to files (opencv here has no windows): open them in VS Code,
+which reloads them when they change. Positions typed by hand are measured from the centre of the rotating base (the
+shoulder-pan axis); the code adds PAN_XY to get the sim frame (origin at the robot base, x forward, y left, z up).
+"""
+import argparse
+import json
+import os
+import time
+
+import cv2
+import numpy as np
+
+from so101 import scene
+from so101.lift import PAN_XY
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CAMERA_JSON = os.path.join(HERE, "camera.json")
+LYING_Z = scene.MAT_TOP + 0.0158      # centre height of a vial lying on the mat (sim: 2.68 cm above the base)
+BOARD, SQUARE = (9, 6), 0.020         # checkerboard inner corners, square size (m)
+MARKER = 0.10                         # ArUco side (m), DICT_4X4_50 id 0
+ARUCO = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+MM = 0.001                            # top-down image: 1 pixel = 1 mm
+# Top-down view covers the mat, 1.5 cm in from its edges (the white lightbox floor around it would look like a vial)
+X0, X1 = scene.MAT_CENTER[0] - scene.MAT_HALF[0] + 0.015, scene.MAT_CENTER[0] + scene.MAT_HALF[0] - 0.015
+Y0, Y1 = scene.MAT_CENTER[1] - scene.MAT_HALF[1] + 0.015, scene.MAT_CENTER[1] + scene.MAT_HALF[1] - 0.015
+TOP = np.array([[0, -MM, X1], [-MM, 0, Y1], [0, 0, 1]])   # top-down pixel (u, v, 1) -> world (x, y, 1); far edge at the top
+TOP_SIZE = (round((Y1 - Y0) / MM), round((X1 - X0) / MM))  # (width, height)
+# Colour thresholds (OpenCV HSV: H 0-180). Cap: blue. Body: bright and grey (clear plastic lit by the white box).
+CAP_LO, CAP_HI = (95, 80, 50), (130, 255, 255)
+BODY_V, BODY_S = 110, 60                  # body pixel: value > BODY_V and saturation < BODY_S  # TODO: tune on real frames
+AREA = (800, 9000)                         # vial footprint in top-down pixels (mm^2): ~30 x 117 mm
+# The blob's centre sits 12 mm toward the cap from the sim's vial centre (the middle of the body, cap excluded):
+# 8 mm because the cap is part of the blob, the rest from the 45 deg view stretching the cap end. Measured in sim
+# (60 poses, spread 6 mm). Check against a ruler on the real vial.
+CAP_SHIFT = 0.012
+
+
+# ---------- camera model: K, dist (OpenCV) + R, t (world -> camera) ----------
+
+def save_camera(cam):
+    with open(CAMERA_JSON, "w") as f:
+        json.dump({k: np.asarray(v).tolist() for k, v in cam.items()}, f, indent=1)
+
+
+def load_camera():
+    with open(CAMERA_JSON) as f:
+        return {k: np.array(v) for k, v in json.load(f).items()}
+
+
+def sim_camera(model, data, name="c920", width=640, height=480):
+    """The exact camera model of a MuJoCo camera (for tests: what calibration should recover)."""
+    import mujoco
+    mujoco.mj_forward(model, data)
+    cam = model.camera(name)
+    f = (height / 2) / np.tan(np.radians(model.cam_fovy[cam.id]) / 2)
+    K = np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]])
+    R_cw = data.cam_xmat[cam.id].reshape(3, 3) @ np.diag([1, -1, -1])   # MuJoCo looks down -z with y up; OpenCV: +z, y down
+    R = R_cw.T
+    return {"K": K, "dist": np.zeros(5), "R": R, "t": -R @ data.cam_xpos[cam.id], "size": [width, height]}
+
+
+def project(cam, pts):
+    """World points (n, 3) -> pixels (n, 2)."""
+    rvec = cv2.Rodrigues(cam["R"])[0]
+    return cv2.projectPoints(np.asarray(pts, float), rvec, cam["t"], cam["K"], cam["dist"])[0].reshape(-1, 2)
+
+
+def topdown(img, cam, z=LYING_Z):
+    """Warp the (undistorted) image onto the horizontal plane at height z: a 1 mm/pixel map of the mat."""
+    img = cv2.undistort(img, cam["K"], cam["dist"])
+    R, t = cam["R"], cam["t"]
+    H = cam["K"] @ np.column_stack([R[:, 0], R[:, 1], R[:, 2] * z + t])   # plane (x, y, 1) -> pixel
+    return cv2.warpPerspective(img, H @ TOP, TOP_SIZE, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+
+# ---------- vial detection ----------
+
+def detect_vial(img, cam, z=LYING_Z):
+    """Vial lying on the mat -> (centre xyz, unit axis pointing to the cap, debug picture), or None.
+
+    Works on the top-down map: vial pixels = blue cap + bright grey body. The blob's long axis is the vial axis, and
+    the cap end decides its direction. Points on the vial's axis land exactly; the silhouette spreads about evenly
+    around it, so the blob's centre is close to the axis centre."""
+    top = topdown(img, cam, z)
+    hsv = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)
+    cap = cv2.inRange(hsv, CAP_LO, CAP_HI) > 0
+    body = (hsv[..., 2] > BODY_V) & (hsv[..., 1] < BODY_S)
+    mask = cv2.morphologyEx((cap | body).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    debug = top.copy()
+    debug[mask > 0] = (0.5 * debug[mask > 0] + (0, 100, 0)).astype(np.uint8)
+    # the blob holding the most cap pixels, within the size range of a vial
+    best, best_cap = None, 0
+    for i in range(1, n):
+        if AREA[0] <= stats[i, cv2.CC_STAT_AREA] <= AREA[1]:
+            c = np.count_nonzero(cap & (labels == i))
+            if c > best_cap:
+                best, best_cap = i, c
+    if best is None or best_cap < 30:
+        return None
+    v, u = np.nonzero(labels == best)
+    pts = np.column_stack([u, v]).astype(float)
+    centre = pts.mean(0)
+    w, vecs = np.linalg.eigh(np.cov((pts - centre).T))
+    d = vecs[:, 1]                                            # long axis (pixels)
+    cv_, cu_ = np.nonzero(cap & (labels == best))
+    if (np.array([cu_.mean(), cv_.mean()]) - centre) @ d < 0:
+        d = -d                                                # point it at the cap
+    x, y, _ = TOP @ [*centre, 1]
+    axis = TOP[:2, :2] @ d
+    axis /= np.linalg.norm(axis)
+    x, y = np.array([x, y]) - CAP_SHIFT * axis
+    length, width = 4 * np.sqrt(w[1]) * MM * 1000, 4 * np.sqrt(w[0]) * MM * 1000   # ~ extent (mm) of a uniform bar
+    cv2.line(debug, tuple(int(a) for a in centre), tuple(int(a) for a in centre + 60 * d), (0, 0, 255), 2)
+    cv2.circle(debug, tuple(int(a) for a in centre), 4, (0, 0, 255), -1)
+    return np.array([x, y, z]), np.array([*axis, 0.0]), {"debug": debug, "length_mm": length, "width_mm": width}
+
+
+# ---------- calibration ----------
+
+def marker_corners(fwd, left, z=scene.MAT_TOP, size=MARKER):
+    """World corners of the printed marker, flat at (fwd, left) from the base axis with its top edge facing away
+    from the robot (+x), in ArUco's order: top-left, top-right, bottom-right, bottom-left."""
+    cx, cy, h = fwd + PAN_XY[0], left + PAN_XY[1], size / 2
+    return np.array([[cx + h, cy + h, z], [cx + h, cy - h, z], [cx - h, cy - h, z], [cx - h, cy + h, z]])
+
+
+def find_marker(img):
+    corners, ids, _ = cv2.aruco.ArucoDetector(ARUCO).detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    if ids is None or 0 not in ids.ravel():
+        return None
+    return corners[list(ids.ravel()).index(0)].reshape(4, 2)
+
+
+def extrinsics(img, cam, fwd, left):
+    """Camera pose from the marker: returns cam with R, t filled in, and the reprojection error (pixels)."""
+    px = find_marker(img)
+    if px is None:
+        return None, None
+    world = marker_corners(fwd, left)
+    c = world.mean(0)          # IPPE wants the points at z = 0: solve around the marker centre, then shift back
+    # a flat marker has two mirror-image solutions; keep the one with the camera above the mat
+    _, rvecs, tvecs, _ = cv2.solvePnPGeneric(world - c, px, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_IPPE)
+    for rvec, tvec in zip(rvecs, tvecs):
+        R = cv2.Rodrigues(rvec)[0]
+        t = tvec.ravel() - R @ c
+        if (-R.T @ t)[2] > c[2]:
+            break
+    cam = {**cam, "R": R, "t": t}
+    return cam, float(np.abs(project(cam, world) - px).max())
+
+
+def draw_mat(img, cam):
+    """The sim's mat outline and the robot frame axes drawn on the image: they should sit on the real ones."""
+    c, h = scene.MAT_CENTER, scene.MAT_HALF
+    mat = [[c[0] + sx * h[0], c[1] + sy * h[1], scene.MAT_TOP] for sx, sy in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+    cv2.polylines(img, [project(cam, mat).astype(np.int32)], True, (0, 255, 255), 2)
+    o = [PAN_XY[0], PAN_XY[1], scene.MAT_TOP]
+    for axis, colour in (((0.1, 0, 0), (0, 0, 255)), ((0, 0.1, 0), (0, 255, 0))):   # x red, y green
+        p = project(cam, [o, np.add(o, axis)]).astype(int)
+        cv2.arrowedLine(img, tuple(p[0]), tuple(p[1]), colour, 2)
+    return img
+
+
+# ---------- capture ----------
+
+def open_camera(index, width=640, height=480):
+    cap = cv2.VideoCapture(index)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    if not cap.isOpened():
+        raise SystemExit(f"camera {index} didn't open (macOS: allow camera access for the terminal / VS Code)")
+    return cap
+
+
+def grab(cap):
+    for _ in range(5):            # drop stale buffered frames
+        cap.grab()
+    ok, img = cap.read()
+    if not ok:
+        raise SystemExit("camera read failed")
+    return img
+
+
+def cmd_targets(a):
+    dpi = 300
+    px = lambda m: round(m / 0.0254 * dpi)
+    sq = px(SQUARE)
+    board = np.kron((np.indices((BOARD[1] + 1, BOARD[0] + 1)).sum(0) % 2) * 255, np.ones((sq, sq))).astype(np.uint8)
+    cv2.imwrite(os.path.join(HERE, "checkerboard.png"), cv2.copyMakeBorder(board, sq, sq, sq, sq, cv2.BORDER_CONSTANT, value=255))
+    marker = cv2.aruco.generateImageMarker(ARUCO, 0, px(MARKER))
+    m = px(0.01)
+    cv2.imwrite(os.path.join(HERE, "aruco.png"), cv2.copyMakeBorder(marker, m, m, m, m, cv2.BORDER_CONSTANT, value=255))
+    print(f"wrote checkerboard.png ({SQUARE * 1000:.0f} mm squares) and aruco.png ({MARKER * 100:.0f} cm marker) at {dpi} dpi.\n"
+          "Print at 100 % ('actual size'), then measure: if a square or the marker came out a different size, "
+          "change SQUARE / MARKER at the top of vision.py.")
+
+
+def cmd_intrinsics(a):
+    cap = open_camera(a.camera)
+    obj = np.zeros((BOARD[0] * BOARD[1], 3), np.float32)
+    obj[:, :2] = np.indices(BOARD).T.reshape(-1, 2) * SQUARE
+    objs, imgs, last = [], [], 0
+    print(f"Hold the checkerboard in view at different distances and tilts. Collecting {a.frames} views "
+          "(preview: calib.jpg)...")
+    while len(imgs) < a.frames:
+        img = grab(cap)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        ok, corners = cv2.findChessboardCorners(gray, BOARD)
+        if ok and time.time() - last > 1.0:
+            corners = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1),
+                                       (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 1e-3))
+            objs.append(obj)
+            imgs.append(corners)
+            last = time.time()
+            print(f"  view {len(imgs)}/{a.frames}")
+        cv2.drawChessboardCorners(img, BOARD, corners, ok)
+        cv2.imwrite(os.path.join(HERE, "calib.jpg"), img)
+    h, w = gray.shape
+    rms, K, dist, _, _ = cv2.calibrateCamera(objs, imgs, (w, h), None, None)
+    print(f"RMS reprojection error {rms:.2f} px (under 0.5 is good, over 1 means redo it)")
+    cam = load_camera() if os.path.exists(CAMERA_JSON) else {}
+    save_camera({**cam, "K": K, "dist": dist.ravel(), "size": [w, h]})
+    print(f"saved {CAMERA_JSON}; next: extrinsics")
+
+
+def cmd_extrinsics(a):
+    cam, img = load_camera(), grab(open_camera(a.camera))
+    new, err = extrinsics(img, cam, a.marker[0] / 100, a.marker[1] / 100)
+    if new is None:
+        raise SystemExit("marker not found (aruco.png, id 0): is it flat, lit and fully in view?")
+    save_camera(new)
+    cv2.imwrite(os.path.join(HERE, "extrinsics.jpg"), draw_mat(img, new))
+    pos = -new["R"].T @ new["t"]
+    print(f"camera at x {100 * pos[0]:.1f}, y {100 * pos[1]:.1f}, z {100 * pos[2]:.1f} cm (robot frame); "
+          f"marker reprojection error {err:.1f} px.\nCheck extrinsics.jpg: the yellow outline should sit on the mat "
+          "edges (if the mat is where the sim puts it) and the red arrow should point forward from the base axis.")
+
+
+def cmd_detect(a):
+    cam, img = load_camera(), grab(open_camera(a.camera))
+    cv2.imwrite(os.path.join(HERE, "frame.jpg"), img)
+    found = detect_vial(img, cam)
+    if found is None:
+        cv2.imwrite(os.path.join(HERE, "mask.jpg"), topdown(img, cam))
+        raise SystemExit("no vial found. mask.jpg shows the top-down map; tune CAP_* / BODY_* in vision.py")
+    pos, axis, info = found
+    cv2.imwrite(os.path.join(HERE, "mask.jpg"), info["debug"])
+    p = project(cam, [pos, pos + 0.06 * axis]).astype(int)
+    cv2.arrowedLine(img, tuple(p[0]), tuple(p[1]), (0, 0, 255), 2)
+    cv2.imwrite(os.path.join(HERE, "detect.jpg"), draw_mat(img, cam))
+    fwd, left = 100 * (pos[:2] - PAN_XY)
+    print(f"vial centre {fwd:.1f} cm forward, {left:.1f} cm left of the base axis; cap pointing "
+          f"{np.degrees(np.arctan2(axis[1], axis[0])):.0f} deg (0 = away from the robot, 90 = left). "
+          f"Blob {info['length_mm']:.0f} x {info['width_mm']:.0f} mm.")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("targets")
+    for name in ("intrinsics", "extrinsics", "detect"):
+        s = sub.add_parser(name)
+        s.add_argument("--camera", type=int, default=0, help="OpenCV camera index (try 0, 1, 2)")
+    sub.choices["intrinsics"].add_argument("--frames", type=int, default=20)
+    sub.choices["extrinsics"].add_argument("--marker", type=float, nargs=2, required=True, metavar=("FWD_CM", "LEFT_CM"))
+    a = p.parse_args()
+    {"targets": cmd_targets, "intrinsics": cmd_intrinsics, "extrinsics": cmd_extrinsics, "detect": cmd_detect}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

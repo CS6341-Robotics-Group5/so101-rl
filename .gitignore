@@ -3,3 +3,10 @@ runs/
 __pycache__/
 .ipynb_checkpoints/
 .env*
+lift/real_runs/*-sim/
+lift/calib.jpg
+lift/frame.jpg
+lift/detect.jpg
+lift/mask.jpg
+lift/extrinsics.jpg
+MUJOCO_LOG.TXT

@@ -1,0 +1,78 @@
+"""What the real arm knows about the vial, for deployment (real.py) and training (TrackedLiftEnv). Plain module.
+
+LiftEnv shows the policy the true vial pose every step. On the real arm it comes from one camera detection before
+the episode, then from VialTracker. lift-v1 drops from 93 % to ~50 % in sim with that view (real.py run --sim), so
+TrackedLiftEnv trains with it: uv run python train.py --task lift-tracked --resume policy --pregrasp 0.3 ...
+"""
+import numpy as np
+
+from so101 import lift, scene
+from so101.env import SUBSTEPS
+from so101.lift import LiftEnv
+
+TICK = 2 * np.pi / 4096                # STS3215 encoder step (rad)
+DETECT_POS, DETECT_YAW = 0.005, np.radians(3)   # camera error (vision.py on sim renders: median 4.8 mm, < 2 deg)
+# Vial-in-hand test (no touch sensing on the real arm): the jaw is told to close but has stalled short of closed.
+# Sim: holding a vial the jaw stops at 0.01-0.18 rad, an empty close reaches -0.13.  # TODO: check on the real arm
+HOLD_Q = (-0.05, 0.4)
+HOLD_STILL = 0.01                      # ... jaw moved less than this (rad) since the last step
+HOLD_NEAR = 0.04                       # ... and the tip is within 4 cm of where we think the vial is
+# Vial centre in the tip's frame while held (sim, 28 grasps): x (along the approach) -13 mm, std 7; z (sideways)
+# -10 mm, std 2. y runs along the vial (the grip point varies, std 7), and the vial's axis lines up with it.
+IN_HAND_X, IN_HAND_Z = -0.013, -0.010
+
+
+class VialTracker:
+    """The vial pose the policy is given. Starts from the camera (or a hand measurement) and stays put; once the jaws
+    hold the vial it rides along with the tip, since the camera can't see it well inside the gripper.
+
+    ponytail: the vial is assumed not to move until grasped, and a slip only shows once the jaw closes on nothing.
+    Re-detecting with the camera whenever the vial is clear of the gripper only got lift-v1 from 51 to 59-67 % in sim
+    (an oracle test), so the policy is trained with this view instead (TrackedLiftEnv)."""
+
+    def __init__(self, pos, axis):
+        self.pos, self.axis, self.rel = np.array(pos, float), np.array(axis, float), None
+
+    def update(self, q, q_prev, target, tip, R):
+        held = (target[5] < 0 and HOLD_Q[0] < q[5] < HOLD_Q[1] and abs(q[5] - q_prev[5]) < HOLD_STILL
+                and np.linalg.norm(self.pos - tip) < HOLD_NEAR)
+        if self.rel is None and held:
+            # vial pose in the tip's frame: centred in the jaws as in sim grasps; only the grip point along the
+            # vial (y) and the cap direction come from the estimate
+            along, cap = R.T @ (self.pos - tip), R.T @ self.axis
+            self.rel = (np.array([IN_HAND_X, along[1], IN_HAND_Z]), np.array([0.0, 1.0 if cap[1] >= 0 else -1.0, 0.0]))
+        elif self.rel is not None and (target[5] > 0.3 or q[5] < HOLD_Q[0]):
+            self.rel = None                     # let go, or the jaw closed on nothing (slipped): back on the mat
+            self.pos[2], self.axis[2] = scene.MAT_TOP + 0.0158, 0.0
+            self.axis /= np.linalg.norm(self.axis)
+        if self.rel is not None:
+            self.pos, self.axis = tip + R @ self.rel[0], R @ self.rel[1]
+        return self.pos.copy(), self.axis.copy()
+
+
+class TrackedLiftEnv(LiftEnv):
+    """LiftEnv observed the way the real arm sees it: 12-bit encoder angles, speeds from differences between steps,
+    and the vial pose from a noisy detection + VialTracker. Rewards and success still use the true state."""
+
+    def reset(self, seed=None, options=None):
+        self.tracker = None
+        super().reset(seed=seed, options=options)
+        pos, axis = lift.vial_pose(self.model, self.data)
+        rng = self.np_random
+        yaw = np.arctan2(axis[1], axis[0]) + rng.normal(0, DETECT_YAW)
+        self.tracker = VialTracker(pos + [*rng.normal(0, DETECT_POS, 2), 0], [np.cos(yaw), np.sin(yaw), 0])
+        self.q_prev = self._q()
+        return self._obs(), {}
+
+    def _q(self):
+        return np.round(self.data.qpos[self.qadr] / TICK) * TICK
+
+    def _obs(self):
+        if self.tracker is None:            # inside LiftEnv.reset; replaced before reset returns
+            return super()._obs()
+        d, q = self.data, self._q()
+        tip, R = d.site_xpos[self.tip].copy(), d.site_xmat[self.tip].reshape(3, 3)
+        pos, axis = self.tracker.update(q, self.q_prev, d.ctrl, tip, R)
+        qvel = (q - self.q_prev) / (SUBSTEPS / 240)
+        self.q_prev = q
+        return lift.lift_obs(q, qvel, tip, pos, axis, self.prev_action)
