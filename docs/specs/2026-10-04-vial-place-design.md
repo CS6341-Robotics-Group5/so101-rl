@@ -153,3 +153,8 @@ What changes from lift (more stages, a target, letting go) → the rack on the m
 - **Run 7** (prescript 0.4, fresh), checked at 27M: 0 %. Grip and turn upright now work from every start type, but the policy carries the upright vial to a fixed spot ~13 cm from the slot and holds it, even from head starts that begin over the slot (it loses ~1.5 reward per step doing so). Action noise had collapsed to 0.04.
 - **Change:** `SCRIPT_T` 11.5 → 16 s. The script is within 1.5 cm of the slot from ~8.2 s and done at 10.4 s, so half the head starts now begin at or over the slot.
 - **Run 8 command:** stop run 7 (Ctrl-C saves it), then `train.py --task place --envs 8 --steps 2.5e7 --seed 0 --prescript 0.4 --resume runs/place_s0_20261007-063306` (keeps the learned middle).
+
+## Update 2026-10-08: run 8 (resumed) changed nothing; run 9 fresh
+- **Run 8** (run 7 + `SCRIPT_T` 16, resumed at 27M, +25M): 0 %. Same parking behaviour. A resumed run can't unlearn it: action noise 0.02–0.04 and a learning rate decaying from ~half to zero.
+- **Run 9 command:** `train.py --task place --envs 8 --steps 5e7 --seed 0 --prescript 0.4` (fresh, from `lift_and_place/`). Only change from run 7: `SCRIPT_T` 16.
+- **Run 9** (fresh, `SCRIPT_T` 16, 50M): 0 %, same parking. Run 4's policy on the same head starts places 8/11 upright, 3/9 lying, 1/10 not gripped. Proposed run 10: resume from run 4 with `--prescript 0.4` (keeps the end it already does; the head starts add practice on the middle). Waiting for the user.
