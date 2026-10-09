@@ -158,3 +158,8 @@ What changes from lift (more stages, a target, letting go) → the rack on the m
 - **Run 8** (run 7 + `SCRIPT_T` 16, resumed at 27M, +25M): 0 %. Same parking behaviour. A resumed run can't unlearn it: action noise 0.02–0.04 and a learning rate decaying from ~half to zero.
 - **Run 9 command:** `train.py --task place --envs 8 --steps 5e7 --seed 0 --prescript 0.4` (fresh, from `lift_and_place/`). Only change from run 7: `SCRIPT_T` 16.
 - **Run 9** (fresh, `SCRIPT_T` 16, 50M): 0 %, same parking. Run 4's policy on the same head starts places 8/11 upright, 3/9 lying, 1/10 not gripped. Proposed run 10: resume from run 4 with `--prescript 0.4` (keeps the end it already does; the head starts add practice on the middle). Waiting for the user.
+
+## Update 2026-10-09: behaviour cloning reaches 80 %
+- **Run 10** (resumed from run 4, `--prescript 0.4`, +30M): 12 %, ties run 4. Reward alone has stalled.
+- **Decision (user): copy the hand-written version first.** `so101/imitate.py` records `scripted_place` as policy actions (targets ramped, pauses ≤ 0.3 s, 1.5× speed, action noise 0.1; ~77 % of scenes kept). `train.py --bc demos/place.npz` copies them into a fresh PPO model (256×256, previous action hidden), saves the copy (`bc_model.zip`), then fine-tunes with PPO (LR 1e-5, KL limit 0.01, observation scaling frozen). `PLACED` 400 → 1000. Check 8: `check_demo`.
+- **Result:** the copy alone scores **80 % (40/50)** on the real test, 76 % on 200 scenes: the spec's bar. PPO fine-tuning so far only erodes it (training success 65 % → ~40 % in the first 0.7M steps); the 10M fine-tune (`place_s0_20261009-104220`) is still running.

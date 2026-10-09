@@ -25,7 +25,7 @@ Two self-contained projects share one `.venv` (`uv sync` at the repo root). `cd`
    cd lift_and_place
    uv run python -m so101.checks           # four "ok"
    uv run python -m so101.lift_checks      # seven "ok"
-   uv run python -m so101.place_checks     # seven "ok"
+   uv run python -m so101.place_checks     # eight "ok"
    ```
 4. Open `lift_and_place/notebooks/01_scene.ipynb` in VS Code (pick the `.venv` kernel) or run `uv run jupyter lab`.
 
@@ -37,7 +37,12 @@ Tasks: `--task reach` (notebook 02), `--task lift` (notebook 03) or `--task plac
 
 Lift options: `--pregrasp 0.3` starts 30 % of episodes with the vial already grasped (without it, runs got stuck at reach-and-touch). `--resume runs/<folder>` keeps training that run's policy; `--steps` then counts the extra steps.
 
-Place options: `--prescript 0.4` (40 % of episodes start partway through the hand-written pick-and-place, stopped at a random moment). Record every run in `docs/place-ledger.md`.
+Place, the recipe that works (80 % on the real test): record the hand-written pick-and-place, copy it, then fine-tune with PPO.
+```bash
+uv run python -m so101.imitate --demos 1000      # ~770 successful demos -> demos/place.npz (~7 min)
+uv run python train.py --task place --envs 8 --steps 1e7 --seed 0 --bc demos/place.npz
+```
+The copy is saved as `bc_model.zip` + `bc_vecnormalize.pkl` in the run folder before PPO starts, and its real test is printed. Without `--bc`, `--prescript 0.4` starts 40 % of episodes partway through the hand-written pick-and-place (reward alone; stalled at 12 %). Record every run in `docs/place-ledger.md`.
 
 ### GPU machine (Linux + NVIDIA, e.g. the lab workstation)
 What the GPU does here: it trains the policy network (`--device cuda`) and renders the eval videos without a display (`MUJOCO_GL=egl`).
@@ -50,14 +55,14 @@ sudo apt install libegl1 tmux           # EGL for headless rendering; tmux to ke
 uv sync                                 # on Linux this installs PyTorch with CUDA
 uv run python -c "import torch; print(torch.cuda.is_available())"    # expect True
 echo 'export MUJOCO_GL=egl' >> ~/.bashrc && source ~/.bashrc
-cd lift_and_place && uv run python -m so101.place_checks     # expect seven "ok" lines
+cd lift_and_place && uv run python -m so101.place_checks     # expect eight "ok" lines
 ```
 If `torch.cuda.is_available()` prints False, the driver is missing or too old for the installed PyTorch; update the driver (`nvidia-smi` shows the highest CUDA it supports).
 
 Start a run:
 ```bash
 tmux new -s train                       # a session that keeps running after you disconnect
-uv run python train.py --task place --envs $(nproc) --steps 5e7 --seed 0 --prescript 0.4 --device cuda
+uv run python -m so101.imitate --demos 1000 && uv run python train.py --task place --envs $(nproc) --steps 1e7 --seed 0 --bc demos/place.npz --device cuda
 ```
 - Detach (training keeps running): **Ctrl+b**, then **d**. Log out if you like.
 - Come back later: `tmux attach -t train`

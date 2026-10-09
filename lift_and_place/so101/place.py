@@ -18,8 +18,9 @@ SLOT_TOL = 0.015      # success: vial center within 1.5 cm of the slot center (x
 DEPTH_OK = 0.03       # ... its lower end at least 3 cm below the rack top ...
 UPRIGHT_OK = 0.9      # ... cap up (axis z >= 0.9) ...
 RACK_MOVED = 0.01     # ... and the target slot moved less than 1 cm (no shoving the rack under the vial)
-PLACED = 400.0        # success ends the episode with this one-time reward: 8 per step forever at gamma 0.98
-                      # (train.py). Otherwise holding the vial in the slot (6 per step) would beat letting go.
+PLACED = 1000.0       # success ends the episode with this one-time reward. Holding the vial in the slot pays up to
+                      # 7 per step (~350 forever at gamma 0.98); letting go pays ~4.5 per step for the 5-16 steps
+                      # it takes to settle. At 400, letting go won by only ~20 % and a PPO fine-tune drifted to holding.
 HOVER = 0.03          # the 'down' reward starts 3 cm above the rack top
 SCRIPT_T = 16.0       # head starts stop the hand-written motion at a random moment up to here (s);
                       # scripted_hover is within 1.5 cm of the slot from ~8.2 s and done at 10.4 s, so about half start

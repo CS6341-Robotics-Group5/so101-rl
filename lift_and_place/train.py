@@ -1,7 +1,8 @@
 """Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0
 
 Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). Place: --prescript 0.4 (40 % start
-partway through the hand-written pick-and-place, stopped at a random moment). --resume runs/<folder> continues an
+partway through the hand-written pick-and-place, stopped at a random moment), or --bc demos/place.npz (first copy
+the hand-written pick-and-place, recorded with `python -m so101.imitate`, then improve it with PPO). --resume runs/<folder> continues an
 earlier run's policy; --steps then counts the extra steps.
 
 Ctrl+C stops early: the model is still saved and evaluated. A checkpoint is also saved every 1M steps.
@@ -17,7 +18,7 @@ from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 
-from so101 import checks, lift_checks, place_checks, render, scene
+from so101 import checks, imitate, lift_checks, place_checks, render, scene
 from so101.env import ReachEnv
 from so101.lift import LiftEnv
 from so101.place import PlaceEnv
@@ -55,6 +56,11 @@ PPO_SETTINGS = {
     "lift": dict(n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 3e-4 * progress_left),
 }
 PPO_SETTINGS["place"] = PPO_SETTINGS["lift"]
+# Place after behaviour cloning (--bc): a bigger network (the copy reached 34 % with 256x256, 23 % with 64x64)
+# and a smaller learning rate, so PPO refines the copied motion instead of overwriting it.
+PPO_SETTINGS["place_bc"] = dict(n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 1e-5 * progress_left,
+                                target_kl=0.01,
+                                policy_kwargs=dict(net_arch=[256, 256], features_extractor_class=imitate.NoPrevAction))
 
 
 def make_model(algo, venv, seed, out, task="reach", device="cpu"):
@@ -76,6 +82,7 @@ def main():
     p.add_argument("--pregrasp", type=float, default=0.0, help="lift/place: fraction of episodes starting grasped")
     p.add_argument("--prescript", type=float, default=0.0, help="place: fraction starting partway through the script")
     p.add_argument("--device", default="cpu", help="cpu, cuda, mps or auto: where the network trains (physics is always CPU)")
+    p.add_argument("--bc", help="place: demos file from `python -m so101.imitate`; copy them before PPO")
     p.add_argument("--resume", help="run folder whose model.zip + vecnormalize.pkl to keep training")
     args = p.parse_args()
 
@@ -95,7 +102,15 @@ def main():
         model = algo.load(os.path.join(args.resume, "model.zip"), venv, device=args.device, tensorboard_log=out)
     else:
         venv = VecNormalize(envs, norm_reward=False)
-        model = make_model(args.algo, venv, args.seed, out, args.task, args.device)
+        model = make_model(args.algo, venv, args.seed, out, args.task + ("_bc" if args.bc else ""), args.device)
+        if args.bc:
+            demos = np.load(args.bc)
+            loss_pi, loss_vf = imitate.pretrain(model, venv, demos)
+            print(f"copied {int(demos['episodes'])} demos ({len(demos['obs'])} steps): action error {loss_pi:.4f}")
+            venv.training = False       # keep the demos' observation scaling: with it updating, PPO lost the copy in 1M steps
+            model.save(os.path.join(out, "bc_model.zip"))           # the copy before PPO touches it
+            venv.save(os.path.join(out, "bc_vecnormalize.pkl"))
+            print(f"copied policy alone: {summary(evaluate(model, venv, env_cls, episodes)[0])}")
     ckpt = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
                               save_vecnormalize=True)
     try:

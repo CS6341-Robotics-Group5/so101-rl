@@ -3,7 +3,7 @@ import mujoco
 import numpy as np
 from gymnasium.utils.env_checker import check_env
 
-from so101 import lift, place, scene
+from so101 import imitate, lift, place, scene
 from so101.place import RACK_TOP, SLOT_FLOOR, PlaceEnv
 
 
@@ -142,9 +142,17 @@ def check_scripted_place():
     assert place.is_placed(e.model, e.data, 0, e.slot0), "scripted pick-and-place failed"
 
 
+def check_demo():
+    """The script replayed through policy actions (what train.py --bc copies) still places the vial."""
+    d = imitate.demo(imitate.DEMO_SEEDS + 1)
+    assert d is not None, "sped-up scripted demo failed"
+    obs, actions, _ = d
+    assert len(obs) < 600 and np.abs(actions).max() <= 1, "demo too long or actions out of range"
+
+
 def run_all():
     for check in [check_place_api, check_rack_rests, check_spawns, check_success_detector, check_reward_descent,
-                  check_prescript_start, check_scripted_place]:
+                  check_prescript_start, check_scripted_place, check_demo]:
         check()
         print(f"ok  {check.__name__}")
 

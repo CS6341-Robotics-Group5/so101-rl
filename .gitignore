@@ -10,3 +10,4 @@ lift/detect.jpg
 lift/mask.jpg
 lift/extrinsics.jpg
 MUJOCO_LOG.TXT
+demos/
