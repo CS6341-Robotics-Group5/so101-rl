@@ -211,10 +211,12 @@ def place_reward(tip, vial_pos, vial_axis, rise, grasped, held, slot, depth, via
     return float(reach + grasped + lift + upright + over + on_target + down - np.tanh(vial_speed))
 
 
-def place_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top):
-    """Lift's 30 values + the target slot's top center (3) + slot - vial (3) = 36."""
+def place_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top, progress):
+    """Lift's 30 values + the target slot's top center (3) + slot - vial (3) + the episode's progress, 0 to 1 (1)
+    = 37. Progress tells a policy copied from the hand-written version where in the sequence it is: without it,
+    copies trained the same way scored 0-83 % (they can't tell "hold still here" from "move on"), with it 83-89 %."""
     return np.concatenate([lift_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action),
-                           slot_top, slot_top - vial_pos]).astype(np.float32)
+                           slot_top, slot_top - vial_pos, [progress]]).astype(np.float32)
 
 
 class _StopScript(Exception):
@@ -227,13 +229,14 @@ class PlaceEnv(LiftEnv):
     def __init__(self, render_mode=None, episode_steps=600, pregrasp=0.0, prescript=0.0):
         super().__init__(render_mode, episode_steps, pregrasp)
         self.prescript = prescript        # fraction of episodes that start partway through the scripted motion
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (36,), np.float32)
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (37,), np.float32)
 
     def _obs(self):
         d = self.data
         pos, axis = vial_pose(self.model, d)
         top = np.array([*slot_xy(d, self.slot), RACK_TOP])
-        return place_obs(d.qpos[self.qadr], d.qvel[self.vadr], d.site_xpos[self.tip], pos, axis, self.prev_action, top)
+        return place_obs(d.qpos[self.qadr], d.qvel[self.vadr], d.site_xpos[self.tip], pos, axis, self.prev_action, top,
+                         self.t / self.episode_steps)
 
     def reset(self, seed=None, options=None):
         gym.Env.reset(self, seed=seed)

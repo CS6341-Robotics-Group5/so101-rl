@@ -46,3 +46,25 @@ The policy is first trained to copy the hand-written version (`so101/imitate.py`
 | # | Run folder | Change | Steps, time | Real test | What we learned |
 |---|---|---|---|---|---|
 | 11 | `place_s0_20261009-104220` | `--bc demos/place.npz` (771 demos), 256×256 net, previous action hidden, obs scaling frozen, PLACED 1000, LR 1e-5 + KL limit 0.01 | copy + 10M fine-tune | **Copy alone: 80 % (40/50); 76 % (151/200)** | Copying the hand-written version reaches the spec's bar before any RL. Fine-tune result: (pending) |
+
+Run 11's fine-tune ended at **46 %** (copy 80 %): PPO still erodes the copy, even with the scaling frozen.
+
+### Above 80 %: copies vary, and need a clock
+
+Copies are judged on 100 **validation** scenes (seeds 20000+); the test scenes (10000+) are only for the final number.
+
+| What | Copies (random starts) | Validation | Lesson |
+|---|---|---|---|
+| Run 11's copy (`policy/` at 80 %) | 1 | 70 % | Its 80 % on the 50 test scenes was partly luck (76 % on 200) |
+| 1000 demos | 3 | 70, 62, 16 | Same data, wildly different copies |
+| 3000 demos | 9 | 0–83 (83, 82, 68, 35, 33, 15, 6, 3, 0) | Weak copies stop holding the vial upright, where the demos briefly hold still after the turn |
+| Average of 3 copies' actions | — | 71 | Averaging doesn't fix it |
+| Shorter arm pauses in the demos (0.1 s, 1.2× speed) | 3 | 45, 45, 51 | Consistent but worse; noisy replays fail more without settling time |
+| DAgger: the hand-written version takes over from the copy's own states (`scripted_from_here`) | 3 | 39, 2, 13 | Worse: from those states it moves differently than in the demos (pauses to open, lifts first), so the copy gets conflicting answers. Code removed |
+| Action noise 0.2 / 0.3 in the demos | 6 / 3 | 1–82 / 42–45 | No |
+| Smoothing the copy's actions at run time | — | ±1 | No |
+| **Episode progress (t / 600) as the 37th observation** | 3 | **86, 89, 83** (400 scenes: 86, 84, 77) | The copy needed a clock to tell "hold still" from "move on" |
+
+| # | What | Real test | |
+|---|---|---|---|
+| 12 | Progress observation, 3000 demos (2273 kept), best of 3 copies on 400 validation scenes (`--seed 0`) → `lift_and_place/policy/` | **94 % (47/50)**; 90 % (179/200) | Chosen on validation only. The runner-up (89 % on the first 100 validation scenes) scored 86 % / 84 % |

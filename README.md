@@ -37,12 +37,12 @@ Tasks: `--task reach` (notebook 02), `--task lift` (notebook 03) or `--task plac
 
 Lift options: `--pregrasp 0.3` starts 30 % of episodes with the vial already grasped (without it, runs got stuck at reach-and-touch). `--resume runs/<folder>` keeps training that run's policy; `--steps` then counts the extra steps.
 
-Place, the recipe that works (80 % on the real test): record the hand-written pick-and-place, copy it, then fine-tune with PPO.
+Place, the recipe that works (94 % on the real test, `lift_and_place/policy/`): record the hand-written pick-and-place and copy it (behaviour cloning). Train a few seeds and keep the one that scores best on validation scenes (seeds 20000+), never on the test scenes.
 ```bash
-uv run python -m so101.imitate --demos 1000      # ~770 successful demos -> demos/place.npz (~7 min)
+uv run python -m so101.imitate --demos 3000      # ~2270 successful demos -> demos/place.npz (~20 min)
 uv run python train.py --task place --envs 8 --steps 1e7 --seed 0 --bc demos/place.npz
 ```
-The copy is saved as `bc_model.zip` + `bc_vecnormalize.pkl` in the run folder before PPO starts, and its real test is printed. Without `--bc`, `--prescript 0.4` starts 40 % of episodes partway through the hand-written pick-and-place (reward alone; stalled at 12 %). Record every run in `docs/place-ledger.md`.
+The copy is saved as `bc_model.zip` + `bc_vecnormalize.pkl` in the run folder before PPO starts, and its real test is printed. So far the PPO fine-tune only makes it worse (80 % → 46 %), so the copy is the policy. Without `--bc`, `--prescript 0.4` starts 40 % of episodes partway through the hand-written pick-and-place (reward alone; stalled at 12 %). Record every run in `docs/place-ledger.md`.
 
 ### GPU machine (Linux + NVIDIA, e.g. the lab workstation)
 What the GPU does here: it trains the policy network (`--device cuda`) and renders the eval videos without a display (`MUJOCO_GL=egl`).
@@ -62,7 +62,7 @@ If `torch.cuda.is_available()` prints False, the driver is missing or too old fo
 Start a run:
 ```bash
 tmux new -s train                       # a session that keeps running after you disconnect
-uv run python -m so101.imitate --demos 1000 && uv run python train.py --task place --envs $(nproc) --steps 1e7 --seed 0 --bc demos/place.npz --device cuda
+uv run python -m so101.imitate --demos 3000 && uv run python train.py --task place --envs $(nproc) --steps 1e7 --seed 0 --bc demos/place.npz --device cuda
 ```
 - Detach (training keeps running): **Ctrl+b**, then **d**. Log out if you like.
 - Come back later: `tmux attach -t train`

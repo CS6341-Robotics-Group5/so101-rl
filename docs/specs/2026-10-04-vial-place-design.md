@@ -163,3 +163,8 @@ What changes from lift (more stages, a target, letting go) → the rack on the m
 - **Run 10** (resumed from run 4, `--prescript 0.4`, +30M): 12 %, ties run 4. Reward alone has stalled.
 - **Decision (user): copy the hand-written version first.** `so101/imitate.py` records `scripted_place` as policy actions (targets ramped, pauses ≤ 0.3 s, 1.5× speed, action noise 0.1; ~77 % of scenes kept). `train.py --bc demos/place.npz` copies them into a fresh PPO model (256×256, previous action hidden), saves the copy (`bc_model.zip`), then fine-tunes with PPO (LR 1e-5, KL limit 0.01, observation scaling frozen). `PLACED` 400 → 1000. Check 8: `check_demo`.
 - **Result:** the copy alone scores **80 % (40/50)** on the real test, 76 % on 200 scenes: the spec's bar. PPO fine-tuning so far only erodes it (training success 65 % → ~40 % in the first 0.7M steps); the 10M fine-tune (`place_s0_20261009-104220`) is still running.
+
+## Update 2026-10-10: 94 %
+- Copies trained the same way varied from 0 % to 83 % on validation scenes: the weak ones stopped where the demos hold still, since nothing in the observation told them the time. **The episode's progress (t / episode_steps) is now the 37th observation.** Three copies: 86, 89, 83 % on validation.
+- **Model selection on validation scenes (seeds 20000+)**, never on the test scenes. The best of three on 400 validation scenes → `lift_and_place/policy/`: **94 % (47/50) on the real test, 90 % (179/200).**
+- Tried and dropped: more demos alone, averaging copies, shorter pauses, DAgger with `scripted_from_here`, more demo noise, action smoothing, PPO fine-tuning (80 → 46 %).

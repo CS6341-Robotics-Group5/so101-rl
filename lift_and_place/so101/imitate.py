@@ -7,7 +7,9 @@ up, lower, let go) and PPO rarely stumbled through all of it. The script does it
 Why not record the script directly: it sets joint targets in jumps and waits, and it runs 14 s (the episode is
 10 s). A policy only moves each target by MAX_DELTA per step, and it has no clock, so it can't tell "wait here"
 from "move on" in the same state. So the script's targets become a smooth timeline (a ramp from each target to
-the next, pauses cut to WAIT, played SPEED x faster), and a tracker turns it into policy actions."""
+the next, pauses cut to WAIT, played SPEED x faster), and a tracker turns it into policy actions. Two more inputs
+matter: the policy doesn't see its previous action (NoPrevAction), and it does see the episode's progress (the
+last observation, from PlaceEnv): copies without it scored 0-83 %, with it 83-89 % (validation scenes)."""
 import argparse
 import os
 from multiprocessing import Pool
@@ -113,7 +115,7 @@ def pretrain(model, norm, demos, epochs=100, std=0.1):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--demos", type=int, default=1000, help="scenes to try (about 3/4 succeed)")
+    p.add_argument("--demos", type=int, default=3000, help="scenes to try (about 3/4 succeed)")
     p.add_argument("--out", default="demos/place.npz")
     args = p.parse_args()
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
