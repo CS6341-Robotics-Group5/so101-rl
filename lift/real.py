@@ -3,6 +3,7 @@
   uv run python real.py run --sim --episodes 20            # the whole pipeline against MuJoCo, no hardware
   uv run python real.py run --sim --camera sim             # ... vial found in the rendered C920 image
   uv run python real.py zero --port PORT                   # arm held in the sim's zero pose -> joint offsets
+  uv run python real.py touch --port PORT                  # touch 6 marked spots -> offsets refined to ~1 cm
   uv run mjpython real.py mirror --port PORT               # move the limp arm by hand; the sim copy follows
   uv run python real.py run --sim --vial 20 -6 30          # shadow: a sim arm lifts a vial at a real, measured pose
   uv run python real.py run --sim --camera 0               # shadow, vial pose from the real C920
@@ -42,6 +43,13 @@ LEAD = 0.35                            # an arm-joint target may lead the measur
 GRIP_OPEN = 0.8                        # jaw angle used to let go (as in the scripted grasp)
 MODEL = mujoco.MjModel.from_xml_path(scene.SCENE_XML)
 LO, HI = MODEL.actuator_ctrlrange.T.copy()
+# Self-collision guard. lift-v1 learned to lift by folding the arm back until the wrist camera mount pressed on the
+# upper arm (sim: 24/30 episodes touch, mostly mount vs upper arm, some gripper vs shoulder). On the real arm that
+# snapped the mount off. Targets that bring robot parts within SELF_MARGIN of each other are refused.
+# Sim: self-contact 24/30 -> 0/30 episodes, lifted 20/30 -> 19/30.
+SELF_MARGIN = 0.02
+ROBOT = {MODEL.body(n).id for n in ("base", "shoulder", "upper_arm", "lower_arm", "wrist", "gripper",
+                                     "moving_jaw_so101_v1", "camera_mount")}
 
 
 # ---------- units: LeRobot (degrees; gripper 0-100 % of its range) <-> sim radians ----------
@@ -121,8 +129,13 @@ class RealArm:
         self.robot.connect(calibrate=False)        # torque on: the arm holds where it is
         if not self.robot.is_calibrated:
             raise SystemExit(f"no LeRobot calibration for id '{robot_id}': run lerobot-calibrate first")
+        self.limp = limp
         if limp:
             self.robot.bus.disable_torque()
+        elif not os.path.exists(CAL_JSON):          # placeholder offsets would send the arm somewhere wrong
+            self.robot.bus.disable_torque()
+            self.robot.disconnect()
+            raise SystemExit("no real_cal.json yet: run `real.py zero` (and check signs with `mirror`) first")
         self.cal = load_cal()
 
     def raw(self):
@@ -136,7 +149,8 @@ class RealArm:
         self.robot.send_action({f"{j}.pos": float(v) for j, v in zip(ARM, to_real(target, self.cal))})
 
     def close(self):
-        input("Support the arm, then press Enter to switch the motors off. ")
+        if not self.limp:                           # motors are holding the arm: it drops when they switch off
+            input("Support the arm, then press Enter to switch the motors off. ")
         self.robot.bus.disable_torque()
         self.robot.disconnect()
 
@@ -155,6 +169,21 @@ class Kin:
         return self.d.site_xpos[self.tip].copy(), self.d.site_xmat[self.tip].reshape(3, 3).copy()
 
 
+class SelfGuard:
+    """True when joint angles q would bring two robot parts within SELF_MARGIN (a private model with that margin)."""
+
+    def __init__(self, margin=SELF_MARGIN):
+        self.m = mujoco.MjModel.from_xml_path(scene.SCENE_XML)
+        self.m.geom_margin[[g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] in ROBOT]] = margin
+        self.d = mujoco.MjData(self.m)
+
+    def __call__(self, q):
+        self.d.qpos[:6] = q
+        mujoco.mj_fwdPosition(self.m, self.d)
+        b = self.m.geom_bodyid[self.d.contact.geom[:self.d.ncon]]
+        return any(x in ROBOT and y in ROBOT for x, y in b)
+
+
 def load_policy(folder="policy"):
     norm = VecNormalize.load(os.path.join(HERE, folder, "vecnormalize.pkl"), DummyVecEnv([LiftEnv]))
     norm.training = False
@@ -164,12 +193,20 @@ def load_policy(folder="policy"):
 
 # ---------- motion ----------
 
+TOUCH = SelfGuard(0.0)      # actual contact (no margin): the backstop for slow moves
+
+
 def move(arm, goal, seconds):
-    """Straight line in joint space at 60 Hz (slow moves outside the policy: to PARK / HOME, open the jaw)."""
+    """Straight line in joint space at 60 Hz (slow moves outside the policy: to PARK / HOME, open the jaw).
+    Refused if any point on the way would make the arm touch itself (move it clear by hand, then retry)."""
     start = arm.read()
-    for s in np.linspace(0, 1, max(int(seconds / DT), 1))[1:]:
+    path = [start + s * (np.asarray(goal) - start) for s in np.linspace(0, 1, max(int(seconds / DT), 1))[1:]]
+    if any(TOUCH(q) for q in path):
+        print("move refused: the path would make the arm touch itself. Move it clear by hand.")
+        return
+    for q in path:
         t0 = time.perf_counter()
-        arm.write(start + s * (np.asarray(goal) - start))
+        arm.write(q)
         if arm.realtime:
             time.sleep(max(0, DT - (time.perf_counter() - t0)))
 
@@ -184,7 +221,7 @@ def to_park(arm):
 
 def run_policy(arm, policy, vial, max_delta, floor, truth=None):
     """One episode from HOME. Returns the log (dict of arrays). truth(): ground-truth vial pose (sim baseline)."""
-    kin, tracker = Kin(), VialTracker(*vial)
+    kin, tracker, guard = Kin(), VialTracker(*vial), SelfGuard()
     target = arm.read().copy()
     q_prev, t_prev, prev_action = target.copy(), time.perf_counter(), np.zeros(6)
     log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
@@ -202,6 +239,8 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None):
             new[:5] = np.clip(new[:5], q[:5] - LEAD, q[:5] + LEAD)    # no target far ahead of the arm
             if floor is not None and kin(new)[0][2] < floor:
                 new[:5] = target[:5]                                  # would drive the tip below the floor: hold
+            if guard(new):
+                new[:5] = target[:5]                                  # would fold the arm into itself: hold
             target = new
             arm.write(target)
             prev_action = action
@@ -311,6 +350,53 @@ def cmd_zero(a):
     arm.close()
 
 
+MAT_EDGE = scene.MAT_CENTER[0] - scene.MAT_HALF[0]     # the mat's near edge (x, sim frame): 7.9 cm past the base axis
+TOUCH_SPOTS = [(6, 0), (16, 0), (6, -12), (16, -12), (11, -6), (11, 6)]   # cm from the mat's near edge / centre line
+
+
+def fit_offsets(qs, targets, iters=60):
+    """Corrections to the offsets of the first 4 joints that put the tip on the touched spots (least squares).
+
+    qs: joint angles read while touching; targets: the true tip positions (sim frame). Hand-held zero poses are a
+    few degrees off; spots touched with the tip pin the offsets down to the policy's accuracy needs (~1 cm)."""
+    kin = Kin()
+    res = lambda c: np.concatenate([kin(q + np.r_[c, 0, 0])[0] - t for q, t in zip(qs, targets)])
+    c = np.zeros(4)
+    for _ in range(iters):
+        r = res(c)
+        J = np.column_stack([(res(c + 1e-5 * e) - r) / 1e-5 for e in np.eye(4)])
+        c -= np.linalg.solve(J.T @ J + 1e-6 * np.eye(4), J.T @ r)
+    return c, res(np.zeros(4)).reshape(-1, 3), res(c).reshape(-1, 3)
+
+
+def cmd_touch(a):
+    arm = RealArm(a.port, a.id, limp=True)
+    print("Mark these spots on the mat (cm forward of its near edge, cm left of its centre line; negative = right).\n"
+          "For each: close the jaw, rest the point between the jaw tips on the mark, hold still, press Enter.\n"
+          "Vary the gripper's tilt between spots. The mat must sit where the sim has it (near edge 7.9 cm in front\n"
+          "of the base axis, centred on it).")
+    qs, targets = [], []
+    for fwd, left in TOUCH_SPOTS:
+        input(f"  spot {fwd:+.0f} fwd, {left:+.0f} left: touch it and press Enter ")
+        qs.append(arm.read())
+        targets.append(np.array([MAT_EDGE + fwd / 100, left / 100, scene.MAT_TOP]))
+    arm.close()
+    with open(os.path.join(HERE, "touch_points.json"), "w") as f:      # raw readings: refit later if a spot was off
+        json.dump({"spots_cm": TOUCH_SPOTS, "q": [list(q) for q in qs], "offset_used": load_cal()["offset"]}, f, indent=1)
+    c, before, after = fit_offsets(qs, targets)
+    for (fwd, left), b, f in zip(TOUCH_SPOTS, before, after):
+        print(f"  {fwd:+3.0f},{left:+4.0f}: error {100 * np.linalg.norm(b):4.1f} cm -> {100 * np.linalg.norm(f):4.1f} cm")
+    rms = 100 * np.sqrt((after ** 2).sum(1).mean())
+    print(f"offset corrections (deg) pan/lift/elbow/wrist: {np.degrees(c).round(1)}; remaining error {rms:.1f} cm rms")
+    if rms > 1.5 and not input("That's large (a spot touched wrong?). Save anyway? [y/N] ").lower().startswith("y"):
+        return
+    cal = load_cal()
+    cal["offset"] = list(np.array(cal["offset"]) + np.r_[c, 0])
+    with open(CAL_JSON, "w") as f:
+        json.dump(cal, f, indent=1)
+    print(f"saved to {CAL_JSON}. Check with mirror: touching a spot should read within ~1 cm.")
+
+
 def cmd_mirror(a):
     import mujoco.viewer
     arm = RealArm(a.port, a.id, limp=True)
@@ -336,7 +422,7 @@ def cmd_mirror(a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "zero", "mirror"):
+    for name in ("run", "zero", "touch", "mirror"):
         s = sub.add_parser(name)
         s.add_argument("--port", help="from lerobot-find-port, e.g. /dev/tty.usbmodem5A7A0123451")
         s.add_argument("--id", default="lab_follower", help="the --robot.id used with lerobot-calibrate")
@@ -356,7 +442,7 @@ def main():
     a = p.parse_args()
     if not (a.cmd == "run" and a.sim) and not a.port:
         p.error("--port is needed for the real arm (lerobot-find-port)")
-    {"run": cmd_run, "zero": cmd_zero, "mirror": cmd_mirror}[a.cmd](a)
+    {"run": cmd_run, "zero": cmd_zero, "touch": cmd_touch, "mirror": cmd_mirror}[a.cmd](a)
 
 
 if __name__ == "__main__":

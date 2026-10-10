@@ -11,8 +11,13 @@ Everything for the lift policy lives in this folder. `../lift_and_place/` is the
 | `real.py` | runs a policy on the real arm or on a MuJoCo stand-in: joint calibration, the 60 Hz loop, trial logs |
 | `vision.py` | C920 calibration and vial detection |
 | `tracked.py` | what the real arm knows about the vial (`VialTracker`), plus `TrackedLiftEnv` for training with that view |
-| `real_checks.py` | sim tests for the three files above: `uv run python real_checks.py` (expect four `ok` lines) |
-| `zero_pose.png`, `checkerboard.png`, `aruco.png` | the pose to hold when calibrating; targets to print |
+| `real_checks.py` | sim tests for the three files above: `uv run python real_checks.py` (expect six `ok` lines) |
+| `real_cal.json` | this robot's joint conversion (LeRobot degrees → sim radians), from `real.py zero` + `real.py touch` |
+| `calibration/lab_follower.json` | backup of this robot's LeRobot motor calibration (see "Using another laptop") |
+| `touch_points.json` | raw readings from the last `real.py touch`, so the fit can be redone if a spot was mis-measured |
+| `real_runs/` | logs of every real attempt: `trials.csv` + one `.npz` per episode |
+| `zero_pose.png`, `zero_gripper.png` | the pose to hold when calibrating (whole arm; gripper close-up) |
+| `checkerboard.png`, `aruco.png` | camera calibration targets, for a paper printer at 100 % |
 
 Run everything from this folder (`cd lift`), with the repo's `.venv` (`uv run ...`).
 
@@ -29,84 +34,103 @@ The policy never sees images. Each step it gets 30 numbers: joint angles, joint 
 |---|---|
 | lift-v1 in its training env (true vial pose every step) | 93 |
 | `real.py` loop on a sim arm, true vial pose every step | 84 |
-| `real.py` loop on a sim arm, vial from `VialTracker` (what the real arm gets) | **51** |
-| ... with a perfect camera re-detecting whenever the vial is clear of the gripper | 59–67 |
-| **`policy-tracked/`**: lift-v1 fine-tuned 10M steps with the tracker's view, `real.py` loop + tracker | **63** |
+| `real.py` loop on a sim arm, vial from `VialTracker` (what the real arm gets) | 51 |
+| **`policy-tracked/`**: lift-v1 fine-tuned 10M steps with the tracker's view | **63** |
+| `policy-tracked/` with the self-collision guard (50 poses) | 60 |
 
-The drop comes from the tracker. lift-v1 learned with perfect vial feedback, and it relies on that feedback to recover from slips and nudges. The fix is to fine-tune with the tracker's view (`TrackedLiftEnv`):
-```bash
-caffeinate -i uv run python train.py --task lift-tracked --resume policy --pregrasp 0.3 --envs 8 --steps 1e7
-```
-That run (about 1.5 h on the Mac) is saved in `policy-tracked/`: 51 → 63. Use it on the real arm with `--policy policy-tracked`. A longer run, or one with randomized physics too, is the next step if real trials stall.
+lift-v1 learned with perfect vial feedback and relies on it to recover from slips, so it drops with the tracker; fine-tuning with the tracker's view (`TrackedLiftEnv`, `train.py --task lift-tracked --resume policy`) recovers part of that. Other findings that shape how the real arm is run:
+- **No floor clamp.** While grasping, the policy aims the tip 3–17 cm *below* the mat; pressing into the mat is how the position servos squeeze. Any floor cut success to 60–80 %, so `--floor` is off.
+- **Self-collision guard (always on).** The policy learned to lift by folding the arm until the wrist camera mount pressed on the upper arm (24 of 30 sim episodes). On the real arm that snapped the mount off. Targets that bring two robot parts within 2 cm are now refused (`SELF_MARGIN`); slow moves to HOME/PARK are refused if their path would touch.
+- **Run at full speed.** Slowing the policy down breaks it: `--max-delta 0.025` lifted 5/30 in sim, 0.035 lifted 15/30, the default 0.05 lifted 20/30.
+- **Vial orientation matters.** Vials pointing straight toward or away from the robot (cap 0° or 180°) on the right half of the mat are the most reliable; sideways vials (±90°) less so. See the pose list below.
 
-Two more sim findings:
-- **No floor clamp.** While grasping, the policy aims the tip 3–17 cm *below* the mat; the real tip stops 0.5–1 cm above it. Pressing into the mat is how the position servos squeeze. Any floor cut success to 60–80 %, so `--floor` is off by default. The arm pressing down at full servo effort is expected, not a bug.
-- **Joint lead clamp is free:** each target stays within 0.35 rad of the measured angle (`LEAD`), at no cost in sim.
+## Starting up (robot already calibrated)
 
-## Hardware day
+Do this every session. Calibration lives in `real_cal.json` (in the repo) and in LeRobot's file `~/.cache/huggingface/lerobot/calibration/robots/so_follower/lab_follower.json` (on this laptop).
 
-**0. Before you start.** Print `checkerboard.png` and `aruco.png` at 100 % ("actual size"). Measure them: squares should be 20 mm and the marker 10 cm. If not, change `SQUARE` / `MARKER` in `vision.py`. Write "TOP" on the marker paper's top edge. Tape the checkerboard to something flat.
+1. **Workspace:** mat centered on the base axis, near edge 7.9 cm in front of it, on its foam board ([docs/workspace.md](../docs/workspace.md)). Nothing on the mat except the vial; the rack off.
+2. **Plug in** the arm's power supply first, then its USB. The wrist camera is not used; leave it unplugged.
+3. **Find the port** (it can change between sessions): `uv run lerobot-find-port`, or `ls /dev/tty.usbmodem*`. Last seen: `/dev/tty.usbmodem5A7A0563651`.
+4. **Check the calibration** in 1 minute:
+   ```bash
+   cd lift
+   uv run mjpython real.py mirror --port PORT
+   ```
+   Touch the jaw tips to a marked spot (e.g. 16 cm forward of the mat's near edge, on its center line = 23.9 cm forward of the base axis). The printed tip should read within ~1.5 cm. If it's worse, redo `real.py touch` (below).
+5. **Run** (from `lift/`), one vial pose per command, keeping a hand near the power plug:
+   ```bash
+   uv run python real.py run --port PORT --vial 18 -10 0 --policy policy-tracked
+   ```
+   Answer y/n after every attempt and add a note when it fails. Unlogged attempts are lost data.
 
-**1. Match the workspace to the sim.** Moving the mat is easier than retraining. The *base axis* is the centre of the round rotating base.
-- Mat (30.5 × 45.7 cm, long side left-right): near edge **7.9 cm in front of the base axis**, centred left-right on it.
-- Mat top should be about **1.1 cm above the bottom of the robot base**. Write down the real value.
-- Vial: the sim body is 30 mm wide and 100 mm long, the cap 34 mm wide and 17 mm long. Write down yours.
-- Only one vial, lying on its side on the right half of the mat, within 26 cm of the base axis. Take the rack off the mat.
+**Recalibrate** (`real.py touch`) if the robot was moved or re-clamped, a printed part was replaced, a servo horn came off, or the arm crashed into something. Redo `lerobot-calibrate` + `zero` + `touch` only if a servo was removed or turned off its horn.
 
-**2. Arm.** Plug in the power supply, then USB.
+## One-time calibration
+
+Lessons from the first session are built into these steps.
+
+**1. LeRobot motor calibration.**
 ```bash
 uv run lerobot-find-port
 uv run lerobot-calibrate --robot.type=so101_follower --robot.port=PORT --robot.id=lab_follower
 ```
-For the "middle of range" step, hold the pose in `zero_pose.png` (upper arm straight up, forearm straight forward, wrist in line). Then sweep every joint through its full range.
+The motors go limp: hold the arm. For "middle of range", hold the pose in `zero_pose.png`, then sweep every joint through its full range. Note: LeRobot reports degrees from the middle of the range you sweep (not from the pose you hold), and the gripper as 0–100 %.
 
-**3. Joint conversion.**
-```bash
-uv run python real.py zero --port PORT       # hold zero_pose.png again, press Enter: writes real_cal.json
-uv run mjpython real.py mirror --port PORT   # arm goes limp; move it by hand and watch the sim copy
-```
-In `mirror`:
-- Move one joint at a time. If the sim turns the other way, flip that joint's entry in `"sign"` in `real_cal.json`, then re-run `zero`.
-- Jaw: closed should read about **-0.17**, open about **1.7**. If they're swapped, set `"grip_flip": true`.
-- Close the jaw on a vial by hand and note the jaw angle. The sim stalls at 0.01–0.18. If yours is outside `HOLD_Q` (-0.05 to 0.4) in `tracked.py`, change `HOLD_Q`.
-- Touch the tip to a few spots on the mat and compare the printed forward / left / height with a ruler. That checks the whole frame.
+**2. Zero offsets.** `uv run python real.py zero --port PORT`: hold the zero pose again, press Enter. Match `zero_gripper.png` for the wrist roll: jaws opening up-down, **fixed jaw on the bottom, moving jaw on top, wrist camera pointing to the robot's left**. Getting the roll 90° wrong is easy and shows up in `mirror` as a gripper turned a quarter turn.
 
-**4. Camera.** Mount the C920 and plug it into the laptop. macOS will ask for camera permission the first time.
-```bash
-uv run python vision.py intrinsics --camera 0        # move the checkerboard around: RMS should be < 0.5 px
-uv run python vision.py extrinsics --camera 0 --marker 20 15
-```
-- For extrinsics, the marker lies flat with its centre 20 cm forward and 15 cm left of the base axis, TOP edge facing away from the robot.
-- Open `extrinsics.jpg`: the yellow outline should sit on the mat edges, and the red arrow should point forward from the base axis.
-- If `--camera 0` is the laptop's own webcam, try 1.
-- Take the marker away when you're done. The camera must not move after this.
+**3. Directions.** `uv run mjpython real.py mirror --port PORT`: move one joint at a time; the sim arm must turn the same way. If one doesn't, flip its `"sign"` in `real_cal.json` and redo step 2. Jaw readings should be about −0.17 closed, 1.7 open, and 0.01–0.18 closed on a vial (`HOLD_Q` in `tracked.py`). Ours: −0.16, 1.71, 0.13.
 
-**5. Vial detection.** Put the vial at a spot you measure with a ruler, then:
+**4. Touch calibration (don't skip).** A hand-held zero pose is only good to 10–20° (our first zero had the base twisted 20°), which put the tip 7–10 cm off. `touch` fixes it:
 ```bash
-uv run python vision.py detect --camera 0
+uv run python real.py touch --port PORT
 ```
-- Compare the printed pose with your measurement. Open `detect.jpg` and `mask.jpg`.
-- The thresholds were tuned on sim renders (blue cap, light body). If the vial isn't found, adjust `CAP_LO/CAP_HI` (cap colour) or `BODY_V/BODY_S` in `vision.py`.
-- If the centre is off along the vial, change `CAP_SHIFT`.
+Mark 6 spots on the mat, measured **forward from the mat's near edge** and **left/right from the mat's true center line (22.85 cm from its left edge)**: (6, 0), (16, 0), (6, 12 right), (16, 12 right), (11, 6 right), (11, 6 left). For each, close the jaw, rest the jaw tips on the mark, press Enter. Expect a remaining error around 0.8 cm. It fits the offsets of the first four joints and saves the raw readings to `touch_points.json`. A 1.2 cm mistake in where we measured the center line showed up as a 3.4° base correction, so measure the marks carefully. The fit can't separate wrist from shoulder/elbow errors well when every touch uses a similar wrist angle; if the corrections swing by 10° or more between runs while the error stays about the same, keep the calibration that made the policy work. The previous offsets are in `touch_points.json` as `offset_used`.
 
-**6. Shadow run (the real arm doesn't move).** A sim arm lifts a vial placed where the camera found the real one:
-```bash
-uv run python real.py run --sim --camera 0 --policy policy-tracked
-```
-Check `real_runs/<time>-sim/ep000.mp4`.
+**5. Shadow run** (the real arm doesn't move): `uv run python real.py run --sim --vial 17.9 -6 -90 --policy policy-tracked` runs a sim arm with the vial where you measured it. Use it to check any new vial pose before trying it for real: if the sim can't lift it, the real arm won't.
 
-**7. Real runs.** Keep a hand on the arm's power plug.
+## Running the policy
+
+`--vial FWD LEFT CAP`: the **middle of the vial's body** (the clear tube, not counting the cap), in cm forward of and left of the base axis (right is negative), and the direction the cap points: 0 = away from the robot (vial lying front-to-back, cap far), 180 = toward the robot, 90 = left, −90 = right. Forward from the base axis = forward from the mat's near edge + 7.9.
+
+Poses that lifted 4/4 in sim even with 1 cm / 10° errors in the stated pose (full speed):
+
+| Body center from mat edge | Right of center | Cap | `--vial` |
+|---|---|---|---|
+| 10 | 10 | away | `18 -10 0` |
+| 16 | 6 | toward | `24 -6 180` |
+| 7 | 14 | toward | `15 -14 180` |
+| 13 | 10 | toward | `21 -10 180` |
+| 16 | 10 | away | `24 -10 0` |
+| 10 | 6 | away | `18 -6 0` |
+
+The policy only knows the right half of the mat: 14–26 cm forward of the base axis, 16 cm right to 2 cm left, within 26 cm of the axis. Anywhere else needs retraining.
+
+Each episode: PARK (swung aside so the camera can see the mat) → HOME → 7.5 s of policy → you answer y/n → the jaw opens. Ctrl+C stops the policy and holds the arm. If the arm presses hard into something, pull the power.
+
+## Camera (not set up on the real arm yet)
+
+Code and sim tests are done (`vision.py`, median error 4.8 mm on sim renders). Steps: print `checkerboard.png` and `aruco.png` at 100 %, mount the C920, then
 ```bash
-uv run python real.py run --port PORT --policy policy-tracked --vial 20 -6 30 --max-delta 0.025   # by hand, half speed
-uv run python real.py run --port PORT --policy policy-tracked --camera 0 --episodes 10            # camera, full speed
+uv run python vision.py intrinsics --camera 0          # move the checkerboard around: RMS < 0.5 px
+uv run python vision.py extrinsics --camera 0 --marker 20 15   # marker flat, centre 20 fwd / 15 left of the base axis, TOP edge away
+uv run python vision.py detect --camera 0              # compare with a ruler; tune CAP_* / BODY_* if needed
+uv run python real.py run --sim --camera 0 --policy policy-tracked   # shadow run with the camera
 ```
-- `--vial FWD LEFT CAP`: cm forward / left of the base axis, and the direction the cap points in degrees (0 = away from the robot, 90 = to its left).
-- Each episode: PARK → find the vial → HOME → 7.5 s of policy → hold → you answer y/n → the jaw opens.
-- Ctrl+C stops the policy and holds the arm in place.
-- Logs go to `real_runs/<time>/`: `trials.csv` plus one `.npz` per episode (angles, targets, actions, vial estimate, loop timing). Keep these; they feed the failure loop later.
+Then replace `--vial ...` with `--camera 0` in real runs. If `--camera 0` is the Mac's own webcam, use 1.
+
+## Using another laptop
+
+The repo carries `real_cal.json`. LeRobot's motor calibration lives outside the repo; copy the backup into place:
+```bash
+mkdir -p ~/.cache/huggingface/lerobot/calibration/robots/so_follower
+cp lift/calibration/lab_follower.json ~/.cache/huggingface/lerobot/calibration/robots/so_follower/
+```
+Then follow "Starting up". The port name will differ.
 
 ## Known gaps
 
-- **Dynamics:** lift-v1 never saw randomized physics (friction, servo strength, backlash, delay). `TrackedLiftEnv` only adds the tracker, encoder rounding and detection noise.
-- **Gripper force:** LeRobot caps the real jaw at 50 % torque. The sim jaw's strength wasn't measured.
-- **Slips:** the tracker only notices a slip once the jaw closes on nothing. A vial nudged before the grasp keeps its old estimate.
+- **Pressing gap:** on the real arm the joint readings say the tip goes 1.6–3 cm *below* the mat while grasping (the sim never goes below +0.4 cm). Printed links bend and the foam compresses under full servo force, which a rigid sim doesn't model. It grows with reach; far poses undershoot. Fix in training: randomized stiffness / compliance and a soft mat.
+- **Dynamics:** never randomized (friction, servo strength, backlash, delay).
+- **Gripper force:** LeRobot caps the real jaw at 50 % torque; the sim jaw's strength wasn't measured.
+- **Slips:** the tracker only notices a slip once the jaw closes on nothing.
+- **Wrist camera mount:** broken in the first session; the sim model still has it, so the self-collision guard is slightly more cautious than needed.

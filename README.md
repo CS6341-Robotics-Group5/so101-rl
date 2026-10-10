@@ -9,7 +9,7 @@ Two self-contained projects share one `.venv` (`uv sync` at the repo root). `cd`
 | [`lift/`](lift/README.md) | Grasp-and-lift: the lift-v1 policy (94 % in sim), a fine-tune for the real arm, and the real-robot scripts (LeRobot, C920) | `lift/README.md` |
 | `lift_and_place/` | Pick a vial up and place it in the rack: notebooks 01–04, `PlaceEnv`, place runs (work in progress) | this README |
 
-`docs/` (project context, ledgers, specs) is shared.
+`docs/` (project context, ledgers, specs) is shared. For the physical setup: [docs/workspace.md](docs/workspace.md) (measurements), [docs/real-ledger.md](docs/real-ledger.md) (lab sessions), and [`share/so101_lightbox.py`](share/so101_lightbox.py), a standalone MuJoCo scene of the lightbox with the arm, to give to anyone starting their own sim (`pip install mujoco && python share/so101_lightbox.py`).
 
 ## Setup (macOS / Linux / Windows)
 1. Install git and uv (https://docs.astral.sh/uv/getting-started/installation/):

@@ -27,6 +27,16 @@ def check_units_roundtrip():
         assert np.allclose(real.to_sim(real.to_real(q, cal), cal), q), "LeRobot <-> sim conversion doesn't round-trip"
 
 
+def check_touch_fit():
+    """Offsets off by a few degrees -> touching known spots recovers them."""
+    rng, kin = np.random.default_rng(1), real.Kin()
+    true_c = np.radians([6, -3, 4, 8])
+    qs = [np.r_[rng.uniform([-0.6, -0.3, 0.3, 0.6], [0.6, 0.4, 1.2, 1.4]), 0, 0] for _ in range(6)]
+    targets = [kin(q)[0] for q in qs]
+    c, _, after = real.fit_offsets([q - np.r_[true_c, 0, 0] for q in qs], targets)
+    assert np.allclose(c, true_c, atol=np.radians(0.2)) and np.abs(after).max() < 1e-3, f"fit gave {np.degrees(c)}"
+
+
 def check_vial_detection(n=20):
     errs = []
     for seed in range(10_000, 10_000 + n):
@@ -77,8 +87,26 @@ def check_loop_with_true_vial(n=10):
     assert ok >= 0.6 * n, f"only {ok}/{n} lifted through the real-arm loop"
 
 
+def check_no_self_contact(n=8):
+    """The self-collision guard: the policy no longer folds the arm into itself (the real wrist camera mount broke)."""
+    policy = real.load_policy("policy-tracked")
+    for ep in range(n):
+        arm = real.SimArm(seed=10_000 + ep)
+        m, d, write = arm.m, arm.d, arm.write
+        def checked_write(target, m=m, d=d, write=write):
+            write(target)
+            b = m.geom_bodyid[d.contact.geom[:d.ncon]]
+            assert not any(x in real.ROBOT and y in real.ROBOT for x, y in b), f"arm touched itself (seed {10_000 + ep})"
+        arm.write = checked_write
+        real.move(arm, real.PARK, 1.0)
+        real.move(arm, [*real.HOME[:5], 0.0], 2.0)
+        real.run_policy(arm, policy, lift.vial_pose(m, d), real.MAX_DELTA, None)
+        real.to_park(arm)
+
+
 def run_all():
-    for check in [check_units_roundtrip, check_vial_detection, check_marker_extrinsics, check_loop_with_true_vial]:
+    for check in [check_units_roundtrip, check_touch_fit, check_vial_detection, check_marker_extrinsics, check_loop_with_true_vial,
+                  check_no_self_contact]:
         check()
         print(f"ok  {check.__name__}")
 
