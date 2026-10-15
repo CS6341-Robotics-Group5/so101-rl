@@ -17,6 +17,11 @@ DETECT_POS, DETECT_YAW = 0.005, np.radians(3)   # camera error (vision.py on sim
 HOLD_Q = (-0.05, 0.4)
 HOLD_STILL = 0.01                      # ... jaw moved less than this (rad) since the last step
 HOLD_NEAR = 0.04                       # ... and the tip is within 4 cm of where we think the vial is
+# Real arm (session 2): LeRobot's soft servo gains make the jaw close at half the sim's speed, so it only reaches the
+# vial after the arm starts rising, and the policy reopens before the jaw stalls. The joint readings also put the tip
+# up to 3 cm low while pressing. So: count the vial as held once the jaw closes past 0.25 near it, without waiting for
+# a stall; an empty close still shows (-0.15..-0.17, below -0.13) and unlocks. Holding a vial it settles at +0.07.
+REAL_HOLD_Q, REAL_HOLD_NEAR = (-0.13, 0.25), 0.06
 # Vial centre in the tip's frame while held (sim, 28 grasps): x (along the approach) -13 mm, std 7; z (sideways)
 # -10 mm, std 2. y runs along the vial (the grip point varies, std 7), and the vial's axis lines up with it.
 IN_HAND_X, IN_HAND_Z = -0.013, -0.010
@@ -30,18 +35,21 @@ class VialTracker:
     Re-detecting with the camera whenever the vial is clear of the gripper only got lift-v1 from 51 to 59-67 % in sim
     (an oracle test), so the policy is trained with this view instead (TrackedLiftEnv)."""
 
-    def __init__(self, pos, axis):
-        self.pos, self.axis, self.rel = np.array(pos, float), np.array(axis, float), None
+    def __init__(self, pos, axis, real=False):
+        self.pos, self.axis, self.rel, self.real = np.array(pos, float), np.array(axis, float), None, real
+        self.near = False                       # the tip came near the vial since the jaw was told to close
 
     def update(self, q, q_prev, target, tip, R):
-        held = (target[5] < 0 and HOLD_Q[0] < q[5] < HOLD_Q[1] and abs(q[5] - q_prev[5]) < HOLD_STILL
-                and np.linalg.norm(self.pos - tip) < HOLD_NEAR)
+        (lo, hi), near = (REAL_HOLD_Q, REAL_HOLD_NEAR) if self.real else (HOLD_Q, HOLD_NEAR)
+        self.near = target[5] < 0 and (self.near or np.linalg.norm(self.pos - tip) < near)
+        still = self.real or abs(q[5] - q_prev[5]) < HOLD_STILL
+        held = target[5] < 0 and lo < q[5] < hi and still and self.near
         if self.rel is None and held:
             # vial pose in the tip's frame: centred in the jaws as in sim grasps; only the grip point along the
             # vial (y) and the cap direction come from the estimate
             along, cap = R.T @ (self.pos - tip), R.T @ self.axis
             self.rel = (np.array([IN_HAND_X, along[1], IN_HAND_Z]), np.array([0.0, 1.0 if cap[1] >= 0 else -1.0, 0.0]))
-        elif self.rel is not None and (target[5] > 0.3 or q[5] < HOLD_Q[0]):
+        elif self.rel is not None and (target[5] > 0.3 or q[5] < lo):
             self.rel = None                     # let go, or the jaw closed on nothing (slipped): back on the mat
             self.pos[2], self.axis[2] = scene.MAT_TOP + 0.0158, 0.0
             self.axis /= np.linalg.norm(self.axis)

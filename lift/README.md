@@ -26,7 +26,7 @@ Run everything from this folder (`cd lift`), with the repo's `.venv` (`uv run ..
 The policy never sees images. Each step it gets 30 numbers: joint angles, joint speeds, the tip position, the vial's centre and axis, and its previous action. On the real arm:
 - **Joints:** LeRobot readings, converted to sim radians with `real_cal.json` (from `real.py zero`). Speeds are differences between steps.
 - **Tip:** the real joint angles run through the MuJoCo model.
-- **Vial:** the C920 finds it once, with the arm swung aside (PARK). Then `VialTracker` assumes it stays put until the jaws hold it, and after that it moves with the tip. A grasp is detected when the jaw is told to close but stalls part-way.
+- **Vial:** the C920 finds it once, with the arm swung aside (PARK). Then `VialTracker` assumes it stays put until the jaws hold it, and after that it moves with the tip. A grasp is detected when the jaw is told to close but stalls part-way (sim), or, on the real arm whose jaw is slower, as soon as it closes past 0.25 near the vial (`REAL_HOLD_Q`).
 
 ## Sim results (100 held-out poses)
 
@@ -57,11 +57,12 @@ Do this every session. Calibration lives in `real_cal.json` (in the repo) and in
    uv run mjpython real.py mirror --port PORT
    ```
    Touch the jaw tips to a marked spot (e.g. 16 cm forward of the mat's near edge, on its center line = 23.9 cm forward of the base axis). The printed tip should read within ~1.5 cm. If it's worse, redo `real.py touch` (below).
-5. **Run** (from `lift/`), one vial pose per command, keeping a hand near the power plug:
+5. **Check the camera** hasn't moved: `uv run python vision.py detect --camera 0` with the vial on the mat, then look at `detect.jpg`: the yellow outline must sit on the mat edges. If not, redo the marker step (Camera, below).
+6. **Run** (from `lift/`), keeping a hand near the power plug:
    ```bash
-   uv run python real.py run --port PORT --vial 18 -10 0 --policy policy-tracked
+   uv run python real.py run --port PORT --camera 0 --policy policy-tracked --episodes 10
    ```
-   Answer y/n after every attempt and add a note when it fails. Unlogged attempts are lost data.
+   Put the vial anywhere in the trained area before each attempt (or type a pose with `--vial 18 -10 0` instead of `--camera 0`). After each attempt the prompt suggests lifted or not from the jaw reading; Enter accepts it. Add a note when it fails. Each attempt is recorded to `real_runs/<time>/ep###.mp4`. After a missed grasp the attempt stops (`--retry` lets it try again; on the real arm retries press into the mat).
 
 **Recalibrate** (`real.py touch`) if the robot was moved or re-clamped, a printed part was replaced, a servo horn came off, or the arm crashed into something. Redo `lerobot-calibrate` + `zero` + `touch` only if a servo was removed or turned off its horn.
 
@@ -105,18 +106,27 @@ Poses that lifted 4/4 in sim even with 1 cm / 10° errors in the stated pose (fu
 
 The policy only knows the right half of the mat: 14–26 cm forward of the base axis, 16 cm right to 2 cm left, within 26 cm of the axis. Anywhere else needs retraining.
 
-Each episode: PARK (swung aside so the camera can see the mat) → HOME → 7.5 s of policy → you answer y/n → the jaw opens. Ctrl+C stops the policy and holds the arm. If the arm presses hard into something, pull the power.
+Each episode: PARK (swung aside so the camera can see the mat) → HOME → up to 7.5 s of policy (less after a missed grasp) → you answer y/n → the jaw opens. Ctrl+C stops the policy and holds the arm. If the arm presses hard into something, pull the power.
 
-## Camera (not set up on the real arm yet)
+## Camera
 
-Code and sim tests are done (`vision.py`, median error 4.8 mm on sim renders). Steps: print `checkerboard.png` and `aruco.png` at 100 %, mount the C920, then
-```bash
-uv run python vision.py intrinsics --camera 0          # move the checkerboard around: RMS < 0.5 px
-uv run python vision.py extrinsics --camera 0 --marker 20 15   # marker flat, centre 20 fwd / 15 left of the base axis, TOP edge away
-uv run python vision.py detect --camera 0              # compare with a ruler; tune CAP_* / BODY_* if needed
-uv run python real.py run --sim --camera 0 --policy policy-tracked   # shadow run with the camera
-```
-Then replace `--vial ...` with `--camera 0` in real runs. If `--camera 0` is the Mac's own webcam, use 1.
+Set up in session 2 (`camera.json`, in the repo): C920 in the left wall slot, camera index 0 (the Mac's own camera is 1), 640×480. Detection error about 0.4 cm and 3°. Redo the marker step whenever the camera is moved or bumped; tape it in place.
+
+1. **Lens** (once per camera): tape `checkerboard.png` flat to something stiff. Scale doesn't matter here.
+   ```bash
+   uv run python vision.py intrinsics --camera 0
+   ```
+   Move, then hold still for a second, about 20 times: near and far, all corners of the picture, flat on the mat, propped up at 30–45°, tipped different ways. Aim for RMS < 0.5 px and a focal length around 635 px.
+2. **Camera pose** (whenever the camera moves): lay `aruco.png` flat on the mat, top edge of the marker toward the back wall, and give the centre of the **black square** in cm from the base axis, and its measured side if it didn't print at 10 cm:
+   ```bash
+   uv run python vision.py extrinsics --camera 0 --marker 21.5 12 --size 17.5
+   ```
+   Check `extrinsics.jpg`: the yellow outline must sit on the mat edges and the red arrow point forward from the base. If the outline is shifted, the marker's centre is off: change the numbers until it fits (session 2: measured 20, fit 21.5). If the marker isn't found: glare (shade it), the black square partly out of view, or the printout a quarter turn off.
+3. **Detection:** vial on the mat, nothing else (rulers and hands look like vials):
+   ```bash
+   uv run python vision.py detect --camera 0
+   ```
+   `detect.jpg` shows the result; `mask.jpg` the top-down map it works on.
 
 ## Using another laptop
 
@@ -133,4 +143,5 @@ Then follow "Starting up". The port name will differ.
 - **Dynamics:** never randomized (friction, servo strength, backlash, delay).
 - **Gripper force:** LeRobot caps the real jaw at 50 % torque; the sim jaw's strength wasn't measured.
 - **Slips:** the tracker only notices a slip once the jaw closes on nothing.
+- **Slow real jaw:** about half the sim's closing speed (LeRobot's soft P gain). Handled in deployment (`REAL_HOLD_Q`), not trained for.
 - **Wrist camera mount:** broken in the first session; the sim model still has it, so the self-collision guard is slightly more cautious than needed.

@@ -21,6 +21,9 @@ import argparse
 import csv
 import json
 import os
+import sys
+import termios
+import threading
 import time
 
 import mujoco
@@ -31,7 +34,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from so101 import lift, render, sampler, scene
 from so101.env import ARM, MAX_DELTA, SUBSTEPS
 from so101.lift import PAN_XY, LiftEnv
-from tracked import TICK, VialTracker
+from tracked import REAL_HOLD_Q, TICK, VialTracker
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAL_JSON = os.path.join(HERE, "real_cal.json")
@@ -202,7 +205,14 @@ def move(arm, goal, seconds):
     start = arm.read()
     path = [start + s * (np.asarray(goal) - start) for s in np.linspace(0, 1, max(int(seconds / DT), 1))[1:]]
     if any(TOUCH(q) for q in path):
-        print("move refused: the path would make the arm touch itself. Move it clear by hand.")
+        print("move refused: the path would make the arm touch itself.")
+        if isinstance(arm, RealArm):
+            input("Support the arm, then press Enter: the motors switch off so you can move it. ")
+            arm.robot.bus.disable_torque()
+            input("Move it clear (upright, jaw away from the upper arm), hold it there, then press Enter. ")
+            arm.write(arm.read())                       # hold where it is now, not the old target
+            arm.robot.bus.enable_torque()
+            return move(arm, goal, seconds)
         return
     for q in path:
         t0 = time.perf_counter()
@@ -219,9 +229,12 @@ def to_park(arm):
     move(arm, [*PARK[:5], 0.0], 2.0)
 
 
-def run_policy(arm, policy, vial, max_delta, floor, truth=None):
-    """One episode from HOME. Returns the log (dict of arrays). truth(): ground-truth vial pose (sim baseline)."""
-    kin, tracker, guard = Kin(), VialTracker(*vial), SelfGuard()
+def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
+    """One episode from HOME. Returns the log (dict of arrays). truth(): ground-truth vial pose (sim baseline).
+    one_try: end the episode when the jaw reopens after closing on nothing (a missed grasp); on the real arm the
+    retries pressed into the mat."""
+    closed = False
+    kin, tracker, guard = Kin(), VialTracker(*vial, real=isinstance(arm, RealArm)), SelfGuard()
     target = arm.read().copy()
     q_prev, t_prev, prev_action = target.copy(), time.perf_counter(), np.zeros(6)
     log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
@@ -241,6 +254,10 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None):
                 new[:5] = target[:5]                                  # would drive the tip below the floor: hold
             if guard(new):
                 new[:5] = target[:5]                                  # would fold the arm into itself: hold
+            closed |= q[5] < -0.1                 # the jaw closed on nothing (holding a vial it stops near +0.07)
+            if one_try and closed and new[5] > 0.3:
+                print("  missed the grasp: stopping (one try)")
+                break
             target = new
             arm.write(target)
             prev_action = action
@@ -251,6 +268,42 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None):
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
     return {k: np.array(v) for k, v in log.items()}
+
+
+def holding(log):
+    """Auto-judge for the real arm: at the end the jaw is told to close, has stalled short of closed (a vial between
+    the jaws) and the tip is well above the mat. Session 2: holding ends at +0.07, an empty close at -0.15..-0.17."""
+    q, target = log["q"][-1], log["target"][-1]
+    return bool(target[5] < 0 and -0.05 < q[5] < REAL_HOLD_Q[1] and Kin()(q)[0][2] > scene.MAT_TOP + 0.04)
+
+
+class Recorder:
+    """Records the C920 to an mp4 on a background thread while the policy runs (vision.py frames: 640x480)."""
+
+    def __init__(self, cap, path):
+        import cv2
+        self.cap, self.path, self.frames, self.stop = cap, path, [], threading.Event()
+        self.t0 = time.perf_counter()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while not self.stop.is_set():
+            ok, img = self.cap.read()
+            if ok:
+                self.frames.append(img)
+
+    def close(self):
+        import cv2
+        self.stop.set()
+        self.thread.join()
+        if self.frames:
+            h, w = self.frames[0].shape[:2]
+            fps = len(self.frames) / (time.perf_counter() - self.t0)
+            out = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+            for img in self.frames:
+                out.write(img)
+            out.release()
 
 
 # ---------- where the vial is ----------
@@ -311,14 +364,20 @@ def cmd_run(a):
             print(f"episode {ep}: {describe(*found)}")
             move(arm, [*HOME[:5], 0.0], 2.0)
             truth = (lambda: lift.vial_pose(arm.m, arm.d)) if (a.sim and a.truth) else None
-            log = run_policy(arm, policy, found, a.max_delta, a.floor, truth)
+            rec = Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
+            log = run_policy(arm, policy, found, a.max_delta, a.floor, truth, one_try=not a.retry)
+            if rec:
+                rec.close()
             if a.sim:
                 ok, note = arm.lifted(), ""
                 if arm.frames:
                     import mediapy
                     mediapy.write_video(os.path.join(out, f"ep{ep:03d}.mp4"), arm.frames, fps=30)
             else:
-                ok = input("Lifted and held? [y/n] ").strip().lower().startswith("y")
+                termios.tcflush(sys.stdin, termios.TCIFLUSH)    # drop keys pressed while the policy ran
+                guess = holding(log)
+                ans = input(f"Lifted and held? [{'Y/n' if guess else 'y/N'}] (auto: {'yes' if guess else 'no'}) ")
+                ok = ans.strip().lower().startswith("y") if ans.strip() else guess
                 note = input("Note (Enter to skip): ").strip()
             results.append(ok)
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)
@@ -438,6 +497,7 @@ def main():
                    "3-17 cm below the mat while grasping (pressing is how the position servos squeeze), and any floor "
                    "cut sim success from 93 to 60-80 %%")
     r.add_argument("--truth", action="store_true", help="sim: give the policy the true vial pose every step")
+    r.add_argument("--retry", action="store_true", help="let the policy try again after a missed grasp")
     r.add_argument("--video", action="store_true", help="sim: save a video of every episode, not just the first")
     a = p.parse_args()
     if not (a.cmd == "run" and a.sim) and not a.port:

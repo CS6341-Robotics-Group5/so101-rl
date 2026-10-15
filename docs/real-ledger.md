@@ -48,3 +48,51 @@ Fix: self-collision guard in `real.py`: targets that bring robot parts within 2 
 - Set up the C920 (calibration + detection tuning) and switch to `--camera 0`.
 - Reprint the wrist camera mount if the robot's owner wants it back; redo `touch` afterwards.
 - Training-side: randomize stiffness/compliance and add a soft mat; widen the vial area beyond the right half of the mat.
+
+## Session 2 · 2026-10-14 · grasp fix, camera in the loop
+
+**Setup.** Same as session 1 (port unchanged). Calibration check with `mirror`: 24.4 fwd / 0.0 left / 0.3 above the mat at a 23.9 / 0 spot, so no `touch`. Wrist camera mount not replaced.
+
+### Fixes
+
+| Problem | How it showed up | Fix |
+|---|---|---|
+| Lifts, then lets go and retries | The real jaw closes at about half the sim's speed (LeRobot's soft servo gains), so it reaches the vial after the arm starts rising; the policy reopens before the jaw stalls, and the joint readings put the tip 3 cm low. The tracker never saw a grasp; the policy thought the vial was still on the mat | Real arm only (`tracked.py`, `REAL_HOLD_Q`): count the vial as held once the jaw closes past 0.25 within 6 cm of it, no stall needed. Empty closes (−0.15..−0.17) still unlock. Sim with this rule: 23/24 vs 20/24 on the six poses |
+| "Move it clear by hand" with the motors on | Slow move to PARK refused (self-contact on the path); the arm couldn't be moved | `move()` now offers to switch the motors off, waits, and holds the new position before retrying |
+| Answers logged wrong | An Enter pressed during the run answered "Lifted?" as no; the "y" went into the note | Keys typed during the run are discarded before the prompt. Mislogged attempts corrected (`y` notes) |
+| Camera blocked | macOS camera permission for VS Code | System Settings → Privacy & Security → Camera, then restart VS Code |
+| Lens calibration RMS 1.6 px | Board moving while captured | Only still views are taken (corners move < 3 px); worst fifth dropped |
+| Lens fit wrong at low RMS (fy = 2.1 fx, k3 = 25) | Vial 2 cm off; camera pose nonsense | Fit with square pixels, no k3, no tangential terms. Focal 635 px at 640×480 (53° across) |
+| Marker not found / camera pose wrong | `aruco.png` printed "fit to page" (17.5 cm, not 10); marker partly out of view; marker a quarter turn off (top edge must face the back wall) | `vision.py extrinsics --size 17.5`; check `extrinsics.jpg` |
+| Vial read 1.5–2 cm short | Marker centre measured ~1.5 cm off (the black square isn't centred on the sheet) | Tried marker positions until the yellow mat outline sat on the real mat edges: 21.5 / 12 (not 20 / 12). Camera at (24.9, 37.0, 40.0) cm, matching the wall slot. Detection then 0.4 cm / 3° off |
+| Cap and body detected as separate blobs | The dark band at the cap's thread splits them; only the cap was measured (angle 100° instead of 0°) | Morphological close joins them |
+
+### Results (logged attempts)
+
+| Vial pose from | Pose | Result | Notes |
+|---|---|---|---|
+| typed, before the grasp fix | `18 -6 0` | 0/1 | lifted, let go, retried |
+| typed | `18 -6 0` | 4/4 | |
+| typed | `18 -10 0` | 2/5 | 0/7 in session 1. Two of the misses came with the PARK refusal |
+| camera, wrong marker position | about `18 -6 0` | 1/3 | undershot ~2 cm; the success was with the vial moved toward the robot to compensate |
+| camera, final calibration | `18 -6 0` | 2/3 | readings 17.6–18.0 / −5.8..−6.2 |
+| camera, moved around | various | 2/4 | failed at (20.7, 0, 3°) and sideways (21.7, −3.2, −96°) |
+
+### What we learned
+
+1. **The real jaw is slow.** The tracker's grasp test was tuned on the sim's fast jaw; any rule that waits for the jaw to settle is late on the real arm. Train with a slower jaw (and LeRobot's P gain) next time.
+2. **Holding reads +0.07, an empty close −0.15..−0.17.** That's enough for an automatic success check: it agrees with all 20 logged answers this session.
+3. **Check the camera against the mat, not a ruler.** The mat outline in `extrinsics.jpg` / `detect.jpg` shows a marker placement error at once; a ruler check on the vial mixes in placement errors.
+4. **Retries hurt on the real arm:** after a miss the policy presses into the mat again. Now stopped after the first missed grasp (`--retry` to allow).
+
+### Added after the session
+
+- **One grasp per attempt:** the episode stops when the jaw reopens after closing on nothing. Sim: 20/24 with and without (no cost); it would have stopped all 4 camera-run misses that retried.
+- **Auto-judge:** the y/n prompt defaults to the guess from the final jaw reading and tip height; Enter accepts it.
+- **Video:** with `--camera`, each attempt is recorded to `ep###.mp4` in the run folder (C920, ~15 fps) for reviewing failures.
+
+### Next session
+
+- Many random placements with `--camera 0` (videos on), to map where it fails.
+- Training: slower jaw / soft servo gains, compliance and a soft mat, sideways vials.
+- Place policy: measure the real rack against the sim's; sim test of place with the tracker's view first.

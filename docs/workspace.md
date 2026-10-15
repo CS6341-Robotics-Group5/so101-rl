@@ -19,7 +19,7 @@ The **base axis** is the vertical axis the arm turns about: the center of the ro
 | Black mat | 45.7 left-right × 30.5 front-back × 0.5 | 0.6 thick | EVA foam |
 | Mat position | centered (15.25 from the floor's left edge); near edge 7.9 in front of the base axis | same (7.87) | the mat's true center line is 22.85 from its left edge |
 | Mat height | sits on an extra foam board: top ≈ 1.0 above the robot's underside | 1.1 | without the board it was 0.5 |
-| C920 camera | through a slot in the left wall, 27 in front of the back wall, 40 up, ~45° down at the mat | (23.5, 33.6, 49.0) | real values from NVIDIA's build guide; our sim camera came from NVIDIA's Isaac scene, which disagrees |
+| C920 camera | through a slot in the left wall, 27 in front of the back wall, 40 up, ~45° down at the mat | (23.5, 33.6, 49.0) | real values from NVIDIA's build guide, confirmed by calibration in session 2: (24.9, 37.0, 40.0). Our sim camera came from NVIDIA's Isaac scene, which disagrees |
 
 ## What matters for a policy
 

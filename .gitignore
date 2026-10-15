@@ -12,3 +12,4 @@ lift/extrinsics.jpg
 MUJOCO_LOG.TXT
 demos/
 lift/print/
+lift/real_runs/**/*.mp4

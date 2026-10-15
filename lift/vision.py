@@ -94,6 +94,8 @@ def detect_vial(img, cam, z=LYING_Z):
     cap = cv2.inRange(hsv, CAP_LO, CAP_HI) > 0
     body = (hsv[..., 2] > BODY_V) & (hsv[..., 1] < BODY_S)
     mask = cv2.morphologyEx((cap | body).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    # join cap and body: on the real vial the dark band where the cap screws on splits them into two blobs
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
     debug = top.copy()
     debug[mask > 0] = (0.5 * debug[mask > 0] + (0, 100, 0)).astype(np.uint8)
@@ -117,7 +119,7 @@ def detect_vial(img, cam, z=LYING_Z):
     x, y, _ = TOP @ [*centre, 1]
     axis = TOP[:2, :2] @ d
     axis /= np.linalg.norm(axis)
-    x, y = np.array([x, y]) - CAP_SHIFT * axis
+    x, y = np.array([x, y]) - CAP_SHIFT * axis + cam.get("shift", np.zeros(2))   # measured real-camera offset (m)
     length, width = 4 * np.sqrt(w[1]) * MM * 1000, 4 * np.sqrt(w[0]) * MM * 1000   # ~ extent (mm) of a uniform bar
     cv2.line(debug, tuple(int(a) for a in centre), tuple(int(a) for a in centre + 60 * d), (0, 0, 255), 2)
     cv2.circle(debug, tuple(int(a) for a in centre), 4, (0, 0, 255), -1)
@@ -140,12 +142,12 @@ def find_marker(img):
     return corners[list(ids.ravel()).index(0)].reshape(4, 2)
 
 
-def extrinsics(img, cam, fwd, left):
+def extrinsics(img, cam, fwd, left, size=MARKER):
     """Camera pose from the marker: returns cam with R, t filled in, and the reprojection error (pixels)."""
     px = find_marker(img)
     if px is None:
         return None, None
-    world = marker_corners(fwd, left)
+    world = marker_corners(fwd, left, size=size)
     c = world.mean(0)          # IPPE wants the points at z = 0: solve around the marker centre, then shift back
     # a flat marker has two mirror-image solutions; keep the one with the camera above the mat
     _, rvecs, tvecs, _ = cv2.solvePnPGeneric(world - c, px, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_IPPE)
@@ -208,14 +210,17 @@ def cmd_intrinsics(a):
     cap = open_camera(a.camera)
     obj = np.zeros((BOARD[0] * BOARD[1], 3), np.float32)
     obj[:, :2] = np.indices(BOARD).T.reshape(-1, 2) * SQUARE
-    objs, imgs, last = [], [], 0
-    print(f"Hold the checkerboard in view at different distances and tilts. Collecting {a.frames} views "
-          "(preview: calib.jpg)...")
+    objs, imgs, last, prev = [], [], 0, None
+    print(f"Hold the checkerboard in view at different distances and tilts, pausing still at each. Collecting "
+          f"{a.frames} views (preview: calib.jpg)...")
     while len(imgs) < a.frames:
         img = grab(cap)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         ok, corners = cv2.findChessboardCorners(gray, BOARD)
-        if ok and time.time() - last > 1.0:
+        # only views where the board is held still: a moving board blurs and was the main source of error
+        still = ok and prev is not None and np.abs(corners - prev).max() < 3.0
+        prev = corners if ok else None
+        if still and time.time() - last > 1.0:
             corners = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1),
                                        (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 1e-3))
             objs.append(obj)
@@ -225,8 +230,16 @@ def cmd_intrinsics(a):
         cv2.drawChessboardCorners(img, BOARD, corners, ok)
         cv2.imwrite(os.path.join(HERE, "calib.jpg"), img)
     h, w = gray.shape
-    rms, K, dist, _, _ = cv2.calibrateCamera(objs, imgs, (w, h), None, None)
-    print(f"RMS reprojection error {rms:.2f} px (under 0.5 is good, over 1 means redo it)")
+    # square pixels and a plain lens model: with free fx/fy and k3, few views fit a wrong answer at low RMS
+    # (session 2: fy = 2.1 fx, k3 = 25, vial off by 2 cm)
+    flags = cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_ASPECT_RATIO | cv2.CALIB_FIX_K3 | cv2.CALIB_ZERO_TANGENT_DIST
+    calib = lambda o, i: cv2.calibrateCamera(o, i, (w, h), np.array([[w, 0, w / 2], [0, w, h / 2], [0, 0, 1.0]]), None,
+                                             flags=flags)
+    rms, K, dist, rv, tv = calib(objs, imgs)
+    err = [np.sqrt(np.mean((cv2.projectPoints(o, r, t, K, dist)[0] - c) ** 2) * 2) for o, r, t, c in zip(objs, rv, tv, imgs)]
+    keep = np.argsort(err)[:int(0.8 * len(err))]    # drop the worst fifth (blurred or curled-paper views)
+    rms, K, dist, _, _ = calib([objs[i] for i in keep], [imgs[i] for i in keep])
+    print(f"{w}x{h}, focal {K[0, 0]:.0f} px, kept {len(keep)}/{len(err)} views. RMS reprojection error {rms:.2f} px (under 0.5 is good, over 1 means redo it)")
     cam = load_camera() if os.path.exists(CAMERA_JSON) else {}
     save_camera({**cam, "K": K, "dist": dist.ravel(), "size": [w, h]})
     print(f"saved {CAMERA_JSON}; next: extrinsics")
@@ -234,9 +247,10 @@ def cmd_intrinsics(a):
 
 def cmd_extrinsics(a):
     cam, img = load_camera(), grab(open_camera(a.camera))
-    new, err = extrinsics(img, cam, a.marker[0] / 100, a.marker[1] / 100)
+    new, err = extrinsics(img, cam, a.marker[0] / 100, a.marker[1] / 100, a.size / 100)
     if new is None:
         raise SystemExit("marker not found (aruco.png, id 0): is it flat, lit and fully in view?")
+    new.pop("shift", None)                  # an offset measured against the old pose no longer applies
     save_camera(new)
     cv2.imwrite(os.path.join(HERE, "extrinsics.jpg"), draw_mat(img, new))
     pos = -new["R"].T @ new["t"]
@@ -272,6 +286,8 @@ def main():
         s.add_argument("--camera", type=int, default=0, help="OpenCV camera index (try 0, 1, 2)")
     sub.choices["intrinsics"].add_argument("--frames", type=int, default=20)
     sub.choices["extrinsics"].add_argument("--marker", type=float, nargs=2, required=True, metavar=("FWD_CM", "LEFT_CM"))
+    sub.choices["extrinsics"].add_argument("--size", type=float, default=100 * MARKER,
+                                           help="measured side of the black square, cm (if it printed scaled)")
     a = p.parse_args()
     {"targets": cmd_targets, "intrinsics": cmd_intrinsics, "extrinsics": cmd_extrinsics, "detect": cmd_detect}[a.cmd](a)
 
