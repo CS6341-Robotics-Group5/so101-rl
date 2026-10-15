@@ -68,3 +68,26 @@ Copies are judged on 100 **validation** scenes (seeds 20000+); the test scenes (
 | # | What | Real test | |
 |---|---|---|---|
 | 12 | Progress observation, 3000 demos (2273 kept), best of 3 copies on 400 validation scenes (`--seed 0`) → `lift_and_place/policy/` | **94 % (47/50)**; 90 % (179/200) | Chosen on validation only. The runner-up (89 % on the first 100 validation scenes) scored 86 % / 84 % |
+
+## Toward the real arm: what the real-arm view costs (2026-10-14)
+
+`lift_and_place/tracked_place.py`: `TrackedPlaceEnv` shows the policy what the real arm would know, each error source switchable: 12-bit joints with speeds from differences, the lying vial from one camera detection (5 mm, 3°), the vial from a tracker once gripped, the rack from one detection (3 mm). `uv run python tracked_place.py` runs the table below. All numbers: `policy/` on 200 **validation** scenes (20000–20199), so they're comparable to each other, not to the 94 % test number.
+
+| View | Placed | Tracker error while held |
+|---|---|---|
+| True state (PlaceEnv) | 85 % | |
+| 12-bit joints only | 84.5 % | |
+| Rack detection only | 83 % | |
+| Tracker freezing the offset seen at the grasp, perfect detection | 60.5 % | 10.5 mm |
+| **Tracker with a fixed in-hand model**, perfect detection | **86.5 %** | 5.1 mm |
+| … + vial detection 5 mm / 3° | 71 % | 6.6 mm |
+| Everything (real-arm view) | **67 %** | 6.8 mm |
+
+- **The tracker:** the grasp registers before the jaw settles, and the sim jaw keeps creeping shut (0.11 → 0.05) while the vial is lifted and turned, so the vial shifts ~1 cm in the jaws. Once upright it always sits at the same place in the tip's frame (x −11.4 ± 2.9 mm, z −9.1 ± 1.1 mm; along the jaws within 4 mm of the grip point), nearly lift's in-hand model (−13 / −10). Using that fixed model makes the tracker cost nothing.
+- **Detection noise is the remaining cost.** 2.5 mm / 3° → 75.5 %; 5 mm / 0° → 68 %; 0 / 3° → 80 %; 0 / 6° → 72.5 %. It mostly adds "gripped but never got upright" failures (9 → 28 of 200).
+- **The grip itself is fragile, not the copy:** the hand-written script with only its grasp plan given the noisy pose (every later step true) falls from 81.5 % to 68 %. So the next fix is a grasp that tolerates ~5 mm / 3° in the script (e.g. grip nearer the middle, or re-centre with a short close-open), then new demos. Re-collecting demos with noisy observations alone can't help: the copy can't know the true position either.
+- **Self-collision guard:** real self-contact in 1 of 50 episodes (lift: 24 of 30). Lift's 2 cm guard holds the arm ~300 steps per episode here and drops success 67 → 30 %, all from one harmless pair: the moving jaw near the wrist (never closer than 13.5 mm). Ignoring that pair: 66.5 %, ~6 held steps per episode. Lift's `real.py` guard needs that exception before running place.
+
+### First real attempts (2026-10-15)
+
+`lift_and_place/real_place.py`: 1/7 placed on the real arm. The vial pivots in the jaws during the turn (the real gripper drops to 25 % torque when it squeezes for a while), grasps miss with camera error, and the position at rack height is a cm or two off (calibration fitted on the mat only). Details in `docs/real-ledger.md`, session 3. The real rack (7.9 tall, 45 mm round holes, 7.5 deep) goes into the sim at the next retrain.

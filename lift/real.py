@@ -16,6 +16,19 @@ robot base, x forward, y left, z up (m); the base axis is PAN_XY = 3.9 cm in fro
 
 Every episode: arm to PARK (swung aside, so the camera sees the mat) -> find the vial -> swing to HOME -> 450 policy
 steps at 60 Hz (7.5 s, as in training) -> hold -> open the jaw. Logs go to real_runs/<time>/.
+
+How this fits: camera (vision.py) -> vial pose -> VialTracker (tracked.py) -> policy observation -> joint targets ->
+LeRobot -> servos. This file is the glue. The policy is a small neural network trained with PPO (a reinforcement-
+learning method) in MuJoCo (a physics simulator); it never sees images, only 30 numbers per step. Key ideas:
+- Reproduce the training observation exactly: same units (sim radians), same frame, same 60 Hz step, same input
+  normalisation (VecNormalize). Any mismatch is part of the sim-to-real gap (sim and real behaving differently).
+- Joint calibration: LeRobot reports degrees around the middle of each joint's swept range; the sim measures radians
+  from its own zero pose. real_cal.json holds a per-joint sign and offset that map one onto the other.
+- Forward kinematics (joint angles -> tip pose) through the MuJoCo model gives the tip position, the floor check and
+  the self-collision guard without any extra sensors.
+- Timing: the policy outputs small target changes per step, so running the loop slower or faster than 60 Hz changes
+  how fast the arm moves compared with training. Every loop sleeps out the rest of its 1/60 s.
+SimArm and RealArm share one interface (read / write), so the whole loop can be tested in sim (--sim) first.
 """
 import argparse
 import csv
@@ -38,14 +51,15 @@ from tracked import REAL_HOLD_Q, TICK, VialTracker
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAL_JSON = os.path.join(HERE, "real_cal.json")
-DT = SUBSTEPS / 240                    # one policy step: 1/60 s
+DT = SUBSTEPS / 240                    # one policy step: 1/60 s (sim physics runs at 240 Hz, SUBSTEPS per action)
 STEPS = 450                            # 7.5 s, as in training
 HOME = sampler.HOME                    # training starts within 0.1 rad of this
 PARK = np.array([-1.5, *HOME[1:]])     # HOME swung 86 deg to the side: tip 12 cm up, the camera sees the whole mat
 LEAD = 0.35                            # an arm-joint target may lead the measured angle by at most this (rad)
+# (Position servos push harder the further the target is from where they are; a capped lead caps the force.)
 GRIP_OPEN = 0.8                        # jaw angle used to let go (as in the scripted grasp)
 MODEL = mujoco.MjModel.from_xml_path(scene.SCENE_XML)
-LO, HI = MODEL.actuator_ctrlrange.T.copy()
+LO, HI = MODEL.actuator_ctrlrange.T.copy()   # per-joint target limits from the sim model (rad)
 # Self-collision guard. lift-v1 learned to lift by folding the arm back until the wrist camera mount pressed on the
 # upper arm (sim: 24/30 episodes touch, mostly mount vs upper arm, some gripper vs shoulder). On the real arm that
 # snapped the mount off. Targets that bring robot parts within SELF_MARGIN of each other are refused.
@@ -67,14 +81,16 @@ def load_cal():
 
 
 def to_sim(raw, cal):
+    # raw: LeRobot readings (5 arm joints in degrees + gripper in %) -> q: sim joint angles (rad), as the policy saw
     q = np.empty(6)
     q[:5] = np.array(cal["sign"]) * np.radians(raw[:5]) + cal["offset"]
-    g = raw[5] / 100
+    g = raw[5] / 100                        # gripper: % of its range -> the same fraction of the sim jaw's range
     q[5] = LO[5] + (1 - g if cal["grip_flip"] else g) * (HI[5] - LO[5])
     return q
 
 
 def to_real(q, cal):
+    # the exact inverse of to_sim: sim targets (rad) -> what LeRobot's send_action expects (degrees, %)
     raw = np.empty(6)
     raw[:5] = np.degrees((q[:5] - cal["offset"]) / np.array(cal["sign"]))
     g = (q[5] - LO[5]) / (HI[5] - LO[5])
@@ -101,9 +117,11 @@ class SimArm:
         self.frames, self.renderer = [], mujoco.Renderer(self.m, 480, 640) if video else None
 
     def read(self):
+        # rounded to whole encoder steps, so the sim test sees the same coarse readings as the real servos
         return np.round(self.d.qpos[self.env.qadr] / TICK) * TICK
 
     def write(self, target):
+        # ctrl = position targets for the sim's servos; stepping SUBSTEPS physics steps = 1/60 s of time passing
         self.d.ctrl[:] = target
         mujoco.mj_step(self.m, self.d, nstep=SUBSTEPS)
         if self.renderer and self.d.time * 30 >= len(self.frames):     # 30 fps video from the C920's view
@@ -122,8 +140,11 @@ class SimArm:
 
 
 class RealArm:
-    """The SO-101 through LeRobot (calibrate it first with lerobot-calibrate, same --id)."""
-    realtime = True
+    """The SO-101 through LeRobot (calibrate it first with lerobot-calibrate, same --id).
+
+    LeRobot (Hugging Face's robot library) talks to the servos over USB serial. Each read/write is a bus round trip
+    of a few ms, which is why the 60 Hz loop below measures its own timing."""
+    realtime = True                                 # real time passes on its own: the loop must sleep to keep 60 Hz
 
     def __init__(self, port, robot_id, limp=False):
         from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
@@ -133,7 +154,7 @@ class RealArm:
         if not self.robot.is_calibrated:
             raise SystemExit(f"no LeRobot calibration for id '{robot_id}': run lerobot-calibrate first")
         self.limp = limp
-        if limp:
+        if limp:                                    # torque off: moved by hand (zero / touch / mirror)
             self.robot.bus.disable_torque()
         elif not os.path.exists(CAL_JSON):          # placeholder offsets would send the arm somewhere wrong
             self.robot.bus.disable_torque()
@@ -167,6 +188,7 @@ class Kin:
         self.d, self.tip = mujoco.MjData(MODEL), MODEL.site("gripperframe").id
 
     def __call__(self, q):
+        # no physics step: just place the links at these angles and read where the tip site ends up
         self.d.qpos[:6] = q
         mujoco.mj_kinematics(MODEL, self.d)
         return self.d.site_xpos[self.tip].copy(), self.d.site_xmat[self.tip].reshape(3, 3).copy()
@@ -177,20 +199,25 @@ class SelfGuard:
 
     def __init__(self, margin=SELF_MARGIN):
         self.m = mujoco.MjModel.from_xml_path(scene.SCENE_XML)
+        # a geom margin makes MuJoCo report "contacts" between shapes up to this far apart: a cheap distance test
         self.m.geom_margin[[g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] in ROBOT]] = margin
         self.d = mujoco.MjData(self.m)
 
     def __call__(self, q):
         self.d.qpos[:6] = q
-        mujoco.mj_fwdPosition(self.m, self.d)
+        mujoco.mj_fwdPosition(self.m, self.d)       # kinematics + collision detection only, no time step
         b = self.m.geom_bodyid[self.d.contact.geom[:self.d.ncon]]
         return any(x in ROBOT and y in ROBOT for x, y in b)
 
 
 def load_policy(folder="policy"):
+    """obs (30 numbers) -> action (6 numbers in [-1, 1]: target change per joint, scaled by max_delta below)."""
+    # The network was trained on normalised inputs ((obs - running mean) / std). Those statistics live in
+    # vecnormalize.pkl; without them the network gets numbers on the wrong scale and behaves nonsensically.
     norm = VecNormalize.load(os.path.join(HERE, folder, "vecnormalize.pkl"), DummyVecEnv([LiftEnv]))
-    norm.training = False
+    norm.training = False                           # freeze the statistics: don't keep updating them at deployment
     model = PPO.load(os.path.join(HERE, folder, "model.zip"), device="cpu")
+    # deterministic=True: take the policy's most likely action instead of sampling (sampling helps only in training)
     return lambda obs: np.clip(model.predict(norm.normalize_obs(obs), deterministic=True)[0], -1, 1)
 
 
@@ -204,7 +231,7 @@ def move(arm, goal, seconds):
     Refused if any point on the way would make the arm touch itself (move it clear by hand, then retry)."""
     start = arm.read()
     path = [start + s * (np.asarray(goal) - start) for s in np.linspace(0, 1, max(int(seconds / DT), 1))[1:]]
-    if any(TOUCH(q) for q in path):
+    if any(TOUCH(q) for q in path):                 # checked in sim before the real arm moves at all
         print("move refused: the path would make the arm touch itself.")
         if isinstance(arm, RealArm):
             input("Support the arm, then press Enter: the motors switch off so you can move it. ")
@@ -218,7 +245,7 @@ def move(arm, goal, seconds):
         t0 = time.perf_counter()
         arm.write(q)
         if arm.realtime:
-            time.sleep(max(0, DT - (time.perf_counter() - t0)))
+            time.sleep(max(0, DT - (time.perf_counter() - t0)))    # sleep out the rest of the 1/60 s
 
 
 def to_park(arm):
@@ -235,6 +262,7 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
     retries pressed into the mat."""
     closed = False
     kin, tracker, guard = Kin(), VialTracker(*vial, real=isinstance(arm, RealArm)), SelfGuard()
+    # the policy steers by nudging the previous *target* (not the measured angle), as in training
     target = arm.read().copy()
     q_prev, t_prev, prev_action = target.copy(), time.perf_counter(), np.zeros(6)
     log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
@@ -243,27 +271,34 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
             t0 = time.perf_counter()
             q = arm.read()
             dt = (t0 - t_prev) if arm.realtime else DT
-            qvel, t_prev = (q - q_prev) / max(dt, 1e-3), t0
-            tip, R = kin(q)
+            qvel, t_prev = (q - q_prev) / max(dt, 1e-3), t0     # speed by finite difference (servos give none)
+            tip, R = kin(q)                                     # forward kinematics: where the gripper is
             pos, axis = truth() if truth else tracker.update(q, q_prev, target, tip, R)
             q_prev = q
+            # built by the same function the training env uses, so the 30 numbers match in order and units
             action = policy(lift.lift_obs(q, qvel, tip, pos, axis, prev_action))
-            new = np.clip(target + max_delta * action, LO, HI)
+            new = np.clip(target + max_delta * action, LO, HI)  # at most max_delta rad per step, within joint limits
+            # Safety clamps below run after the policy, on its proposed target. Each one only ever holds or shortens
+            # a move, never invents one.
             new[:5] = np.clip(new[:5], q[:5] - LEAD, q[:5] + LEAD)    # no target far ahead of the arm
-            if floor is not None and kin(new)[0][2] < floor:
+            if floor is not None and kin(new)[0][2] < floor:          # off by default: see --floor help
                 new[:5] = target[:5]                                  # would drive the tip below the floor: hold
             if guard(new):
                 new[:5] = target[:5]                                  # would fold the arm into itself: hold
             closed |= q[5] < -0.1                 # the jaw closed on nothing (holding a vial it stops near +0.07)
+            # one-try rule: after an empty close, the jaw reopening means the policy is about to retry. On the real
+            # arm retries pressed into the mat, so the episode ends here instead (--retry turns this off).
             if one_try and closed and new[5] > 0.3:
                 print("  missed the grasp: stopping (one try)")
                 break
             target = new
             arm.write(target)
-            prev_action = action
+            prev_action = action                  # the last action is part of the next observation
             for k, v in zip(log, (q, target, action, np.concatenate([pos, axis]), dt)):
                 log[k].append(v)
             if arm.realtime:
+                # keep the 60 Hz step of training: a slower loop moves the arm slower per second, and slowing the
+                # arm (smaller --max-delta) broke the policy in sim tests
                 time.sleep(max(0, DT - (time.perf_counter() - t0)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
@@ -273,6 +308,7 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
 def holding(log):
     """Auto-judge for the real arm: at the end the jaw is told to close, has stalled short of closed (a vial between
     the jaws) and the tip is well above the mat. Session 2: holding ends at +0.07, an empty close at -0.15..-0.17."""
+    # The real arm has no way to know the true vial pose, so this is only a suggested answer; the operator confirms.
     q, target = log["q"][-1], log["target"][-1]
     return bool(target[5] < 0 and -0.05 < q[5] < REAL_HOLD_Q[1] and Kin()(q)[0][2] > scene.MAT_TOP + 0.04)
 
@@ -288,6 +324,7 @@ class Recorder:
         self.thread.start()
 
     def _run(self):
+        # a separate thread, so slow camera reads never stretch the 60 Hz control loop
         while not self.stop.is_set():
             ok, img = self.cap.read()
             if ok:
@@ -299,7 +336,7 @@ class Recorder:
         self.thread.join()
         if self.frames:
             h, w = self.frames[0].shape[:2]
-            fps = len(self.frames) / (time.perf_counter() - self.t0)
+            fps = len(self.frames) / (time.perf_counter() - self.t0)   # actual capture rate, so playback is real-time
             out = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
             for img in self.frames:
                 out.write(img)
@@ -313,16 +350,18 @@ def vial_from_args(a, arm, cam_state):
     import cv2
     import vision
     if a.vial:
+        # typed cm from the base axis -> sim metres from the robot base origin (+ PAN_XY); z: lying on the mat
         fwd, left, yaw = a.vial
         return (np.array([fwd / 100 + PAN_XY[0], left / 100 + PAN_XY[1], vision.LYING_Z]),
                 np.array([np.cos(np.radians(yaw)), np.sin(np.radians(yaw)), 0.0]))
     if a.camera is None:
         return lift.vial_pose(arm.m, arm.d)
     if a.camera == "sim":
-        img = cv2.cvtColor(render.render(arm.m, arm.d, "c920"), cv2.COLOR_RGB2BGR)
+        # render what the simulated C920 sees and use its exact camera model: tests detection without hardware
+        img = cv2.cvtColor(render.render(arm.m, arm.d, "c920"), cv2.COLOR_RGB2BGR)   # MuJoCo RGB -> OpenCV BGR
         cam = vision.sim_camera(arm.m, arm.d)
     else:
-        if "cap" not in cam_state:
+        if "cap" not in cam_state:                  # open the camera once and reuse it across episodes
             cam_state["cap"], cam_state["cam"] = vision.open_camera(int(a.camera)), vision.load_camera()
         img, cam = vision.grab(cam_state["cap"]), cam_state["cam"]
     found = vision.detect_vial(img, cam)
@@ -348,6 +387,7 @@ def cmd_run(a):
     writer.writerow(["episode", "vial_fwd_cm", "vial_left_cm", "cap_deg", "success", "note"])
     cam_state, results = {}, []
     shadow = a.sim and (a.vial or a.camera not in (None, "sim"))      # sim arm, vial pose from the real world
+    # (a "shadow" run checks a real vial placement in sim first, before risking the real arm on it)
     arm = None if a.sim else RealArm(a.port, a.id)
     try:
         for ep in range(a.episodes):
@@ -363,6 +403,7 @@ def cmd_run(a):
                 print("no vial found (see vision.py detect); skipping"); continue
             print(f"episode {ep}: {describe(*found)}")
             move(arm, [*HOME[:5], 0.0], 2.0)
+            # --truth: an upper bound for comparison (what the policy does with perfect vial knowledge, sim only)
             truth = (lambda: lift.vial_pose(arm.m, arm.d)) if (a.sim and a.truth) else None
             rec = Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
             log = run_policy(arm, policy, found, a.max_delta, a.floor, truth, one_try=not a.retry)
@@ -375,7 +416,7 @@ def cmd_run(a):
                     mediapy.write_video(os.path.join(out, f"ep{ep:03d}.mp4"), arm.frames, fps=30)
             else:
                 termios.tcflush(sys.stdin, termios.TCIFLUSH)    # drop keys pressed while the policy ran
-                guess = holding(log)
+                guess = holding(log)                            # auto-judge: becomes the default answer (Enter)
                 ans = input(f"Lifted and held? [{'Y/n' if guess else 'y/N'}] (auto: {'yes' if guess else 'no'}) ")
                 ok = ans.strip().lower().startswith("y") if ans.strip() else guess
                 note = input("Note (Enter to skip): ").strip()
@@ -401,6 +442,7 @@ def cmd_zero(a):
           "wrist in line with the forearm, jaw as in the picture), then press Enter. ")
     raw = arm.raw()
     cal = load_cal()
+    # in this pose every sim joint is 0, so solving 0 = sign * radians(raw) + offset gives each offset
     cal["offset"] = list(-np.array(cal["sign"]) * np.radians(raw[:5]))
     with open(CAL_JSON, "w") as f:
         json.dump(cal, f, indent=1)
@@ -419,12 +461,14 @@ def fit_offsets(qs, targets, iters=60):
     qs: joint angles read while touching; targets: the true tip positions (sim frame). Hand-held zero poses are a
     few degrees off; spots touched with the tip pin the offsets down to the policy's accuracy needs (~1 cm)."""
     kin = Kin()
+    # residuals: tip position predicted by forward kinematics (with offset corrections c) minus the true spot
     res = lambda c: np.concatenate([kin(q + np.r_[c, 0, 0])[0] - t for q, t in zip(qs, targets)])
     c = np.zeros(4)
+    # Gauss-Newton: linearise the residuals (numerical Jacobian J), solve for the step that best cancels them
     for _ in range(iters):
         r = res(c)
         J = np.column_stack([(res(c + 1e-5 * e) - r) / 1e-5 for e in np.eye(4)])
-        c -= np.linalg.solve(J.T @ J + 1e-6 * np.eye(4), J.T @ r)
+        c -= np.linalg.solve(J.T @ J + 1e-6 * np.eye(4), J.T @ r)    # tiny damping keeps the solve well-posed
     return c, res(np.zeros(4)).reshape(-1, 3), res(c).reshape(-1, 3)
 
 
@@ -464,9 +508,10 @@ def cmd_mirror(a):
     print("Move the arm by hand. The sim arm should move the same way; if a joint turns the opposite way, flip its "
           "sign in real_cal.json (then re-run zero).\nThe tip position is printed: touch the tip to a point on the "
           "mat to check the frame. Close the viewer to stop.")
+    # passive viewer: we set the sim's joint angles ourselves (no physics), so it mirrors the real arm's pose
     with mujoco.viewer.launch_passive(MODEL, d) as v:
         while v.is_running():
-            q = arm.read()
+            q = arm.read()                          # through the calibration: a wrong sign or offset shows up here
             d.qpos[:6] = q
             mujoco.mj_forward(MODEL, d)
             v.sync()

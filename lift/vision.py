@@ -9,6 +9,18 @@
 The calibration lands in camera.json. Pictures are written to files (opencv here has no windows): open them in VS Code,
 which reloads them when they change. Positions typed by hand are measured from the centre of the rotating base (the
 shoulder-pan axis); the code adds PAN_XY to get the sim frame (origin at the robot base, x forward, y left, z up).
+
+How this fits: camera (here) -> vial pose -> VialTracker (tracked.py) -> policy observation -> joint targets -> LeRobot
+(real.py). The policy needs the vial's centre and axis in metres, in the robot's frame; this file turns one C920
+picture into exactly that. Key ideas:
+- Intrinsics vs extrinsics: intrinsics (K, dist) describe the lens itself (focal length, image centre, distortion)
+  and are found once with a checkerboard. Extrinsics (R, t) say where the camera sits relative to the robot; they
+  come from one ArUco marker (a printed square barcode OpenCV can locate) placed at a known spot on the mat.
+- Reprojection error: project known 3D points through the fitted camera model and measure, in pixels, how far they
+  land from where they were seen. Small = the model fits; it is the main sanity check for both calibrations.
+- Top-down warp (homography, a 3x3 plane-to-plane mapping): since the vial lies on a flat mat, the image can be
+  re-mapped into a bird's-eye map at 1 mm per pixel. Finding the vial there is plain 2D blob analysis, and a pixel
+  converts straight to metres.
 """
 import argparse
 import json
@@ -24,6 +36,7 @@ from so101.lift import PAN_XY
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAMERA_JSON = os.path.join(HERE, "camera.json")
 LYING_Z = scene.MAT_TOP + 0.0158      # centre height of a vial lying on the mat (sim: 2.68 cm above the base)
+# (Warping at the vial's centre height, not the mat's, keeps its axis in place: a 45 deg view shifts higher points.)
 BOARD, SQUARE = (9, 6), 0.020         # checkerboard inner corners, square size (m)
 MARKER = 0.10                         # ArUco side (m), DICT_4X4_50 id 0
 ARUCO = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
@@ -34,6 +47,7 @@ Y0, Y1 = scene.MAT_CENTER[1] - scene.MAT_HALF[1] + 0.015, scene.MAT_CENTER[1] + 
 TOP = np.array([[0, -MM, X1], [-MM, 0, Y1], [0, 0, 1]])   # top-down pixel (u, v, 1) -> world (x, y, 1); far edge at the top
 TOP_SIZE = (round((Y1 - Y0) / MM), round((X1 - X0) / MM))  # (width, height)
 # Colour thresholds (OpenCV HSV: H 0-180). Cap: blue. Body: bright and grey (clear plastic lit by the white box).
+# HSV (hue, saturation, value) separates colour from brightness, so "blue" stays one hue range under uneven light.
 CAP_LO, CAP_HI = (95, 80, 50), (130, 255, 255)
 BODY_V, BODY_S = 110, 60                  # body pixel: value > BODY_V and saturation < BODY_S  # TODO: tune on real frames
 AREA = (800, 9000)                         # vial footprint in top-down pixels (mm^2): ~30 x 117 mm
@@ -44,6 +58,8 @@ CAP_SHIFT = 0.012
 
 
 # ---------- camera model: K, dist (OpenCV) + R, t (world -> camera) ----------
+# A world point X lands at pixel ~ K @ (R @ X + t), then lens distortion (dist) bends it. K: 3x3 focal length and
+# image centre in pixels (intrinsics). R, t: rotation and translation from robot frame to camera frame (extrinsics).
 
 def save_camera(cam):
     with open(CAMERA_JSON, "w") as f:
@@ -60,7 +76,7 @@ def sim_camera(model, data, name="c920", width=640, height=480):
     import mujoco
     mujoco.mj_forward(model, data)
     cam = model.camera(name)
-    f = (height / 2) / np.tan(np.radians(model.cam_fovy[cam.id]) / 2)
+    f = (height / 2) / np.tan(np.radians(model.cam_fovy[cam.id]) / 2)   # focal length in pixels from the vertical FOV
     K = np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]])
     R_cw = data.cam_xmat[cam.id].reshape(3, 3) @ np.diag([1, -1, -1])   # MuJoCo looks down -z with y up; OpenCV: +z, y down
     R = R_cw.T
@@ -69,15 +85,17 @@ def sim_camera(model, data, name="c920", width=640, height=480):
 
 def project(cam, pts):
     """World points (n, 3) -> pixels (n, 2)."""
-    rvec = cv2.Rodrigues(cam["R"])[0]
+    rvec = cv2.Rodrigues(cam["R"])[0]       # OpenCV wants rotations as a 3-vector (axis * angle), not a matrix
     return cv2.projectPoints(np.asarray(pts, float), rvec, cam["t"], cam["K"], cam["dist"])[0].reshape(-1, 2)
 
 
 def topdown(img, cam, z=LYING_Z):
     """Warp the (undistorted) image onto the horizontal plane at height z: a 1 mm/pixel map of the mat."""
-    img = cv2.undistort(img, cam["K"], cam["dist"])
+    img = cv2.undistort(img, cam["K"], cam["dist"])     # straighten lens bending first: a homography maps lines only
     R, t = cam["R"], cam["t"]
+    # For points with fixed z, K @ (R @ X + t) is linear in (x, y, 1): that 3x3 matrix is the plane's homography
     H = cam["K"] @ np.column_stack([R[:, 0], R[:, 1], R[:, 2] * z + t])   # plane (x, y, 1) -> pixel
+    # H @ TOP: top-down pixel -> world -> camera pixel. WARP_INVERSE_MAP: for each output pixel, sample the input there
     return cv2.warpPerspective(img, H @ TOP, TOP_SIZE, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
 
 
@@ -93,10 +111,11 @@ def detect_vial(img, cam, z=LYING_Z):
     hsv = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)
     cap = cv2.inRange(hsv, CAP_LO, CAP_HI) > 0
     body = (hsv[..., 2] > BODY_V) & (hsv[..., 1] < BODY_S)
+    # morphological open (erode then dilate) wipes out specks smaller than 5x5 px (5 mm) of noise
     mask = cv2.morphologyEx((cap | body).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     # join cap and body: on the real vial the dark band where the cap screws on splits them into two blobs
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)     # label each separate blob (0 = background)
     debug = top.copy()
     debug[mask > 0] = (0.5 * debug[mask > 0] + (0, 100, 0)).astype(np.uint8)
     # the blob holding the most cap pixels, within the size range of a vial
@@ -111,12 +130,13 @@ def detect_vial(img, cam, z=LYING_Z):
     v, u = np.nonzero(labels == best)
     pts = np.column_stack([u, v]).astype(float)
     centre = pts.mean(0)
+    # principal axes of the pixel cloud: the eigenvector with the larger eigenvalue points along the vial
     w, vecs = np.linalg.eigh(np.cov((pts - centre).T))
     d = vecs[:, 1]                                            # long axis (pixels)
     cv_, cu_ = np.nonzero(cap & (labels == best))
     if (np.array([cu_.mean(), cv_.mean()]) - centre) @ d < 0:
         d = -d                                                # point it at the cap
-    x, y, _ = TOP @ [*centre, 1]
+    x, y, _ = TOP @ [*centre, 1]                              # top-down pixel -> robot-frame metres
     axis = TOP[:2, :2] @ d
     axis /= np.linalg.norm(axis)
     x, y = np.array([x, y]) - CAP_SHIFT * axis + cam.get("shift", np.zeros(2))   # measured real-camera offset (m)
@@ -148,15 +168,18 @@ def extrinsics(img, cam, fwd, left, size=MARKER):
     if px is None:
         return None, None
     world = marker_corners(fwd, left, size=size)
+    # solvePnP: given 3D points and where they appear in the image, find the camera pose (R, t) that explains it.
+    # IPPE is the fast, accurate variant for points that all lie on one plane, like a marker's four corners.
     c = world.mean(0)          # IPPE wants the points at z = 0: solve around the marker centre, then shift back
     # a flat marker has two mirror-image solutions; keep the one with the camera above the mat
     _, rvecs, tvecs, _ = cv2.solvePnPGeneric(world - c, px, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_IPPE)
     for rvec, tvec in zip(rvecs, tvecs):
         R = cv2.Rodrigues(rvec)[0]
         t = tvec.ravel() - R @ c
-        if (-R.T @ t)[2] > c[2]:
+        if (-R.T @ t)[2] > c[2]:                # -R.T @ t is the camera's position in the robot frame
             break
     cam = {**cam, "R": R, "t": t}
+    # reprojection error: worst pixel distance between the detected corners and the model's prediction of them
     return cam, float(np.abs(project(cam, world) - px).max())
 
 
@@ -208,6 +231,7 @@ def cmd_targets(a):
 
 def cmd_intrinsics(a):
     cap = open_camera(a.camera)
+    # the board's inner corners in its own frame (flat, z = 0, SQUARE apart): the known 3D points of every view
     obj = np.zeros((BOARD[0] * BOARD[1], 3), np.float32)
     obj[:, :2] = np.indices(BOARD).T.reshape(-1, 2) * SQUARE
     objs, imgs, last, prev = [], [], 0, None
@@ -221,6 +245,7 @@ def cmd_intrinsics(a):
         still = ok and prev is not None and np.abs(corners - prev).max() < 3.0
         prev = corners if ok else None
         if still and time.time() - last > 1.0:
+            # refine corner positions to a fraction of a pixel
             corners = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1),
                                        (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 1e-3))
             objs.append(obj)
@@ -235,6 +260,7 @@ def cmd_intrinsics(a):
     flags = cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_ASPECT_RATIO | cv2.CALIB_FIX_K3 | cv2.CALIB_ZERO_TANGENT_DIST
     calib = lambda o, i: cv2.calibrateCamera(o, i, (w, h), np.array([[w, 0, w / 2], [0, w, h / 2], [0, 0, 1.0]]), None,
                                              flags=flags)
+    # one fit finds K and dist shared by all views, plus each view's board pose (rv, tv), minimising reprojection error
     rms, K, dist, rv, tv = calib(objs, imgs)
     err = [np.sqrt(np.mean((cv2.projectPoints(o, r, t, K, dist)[0] - c) ** 2) * 2) for o, r, t, c in zip(objs, rv, tv, imgs)]
     keep = np.argsort(err)[:int(0.8 * len(err))]    # drop the worst fifth (blurred or curled-paper views)
@@ -253,7 +279,7 @@ def cmd_extrinsics(a):
     new.pop("shift", None)                  # an offset measured against the old pose no longer applies
     save_camera(new)
     cv2.imwrite(os.path.join(HERE, "extrinsics.jpg"), draw_mat(img, new))
-    pos = -new["R"].T @ new["t"]
+    pos = -new["R"].T @ new["t"]            # camera centre in the robot frame (should match where it's mounted)
     print(f"camera at x {100 * pos[0]:.1f}, y {100 * pos[1]:.1f}, z {100 * pos[2]:.1f} cm (robot frame); "
           f"marker reprojection error {err:.1f} px.\nCheck extrinsics.jpg: the yellow outline should sit on the mat "
           "edges (if the mat is where the sim puts it) and the red arrow should point forward from the base axis.")

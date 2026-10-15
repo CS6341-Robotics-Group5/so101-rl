@@ -1,0 +1,179 @@
+"""Try the place policy on the real arm. Plain script; reuses lift/'s real-arm code (calibration, safe moves, camera).
+
+    cd lift_and_place
+    uv run python real_place.py --sim --episodes 20                      # whole loop on the sim arm first
+    uv run python real_place.py --port PORT --camera 0 --slot 0           # real arm, vial from the camera
+
+Rack: on the mat, sides square with it, its near edge 11.2 cm in front of the mat's near edge, its right side 8 cm
+left of the centre line (the sim's spot; training moved it +-2 cm / +-1 cm). Slots: 0 near-right, 1 far-right,
+2 near-left, 3 far-left. The vial on the right half of the mat, at least 1 cm from the rack.
+Not ready by the sim numbers (docs/place-ledger.md: 67 % with the real-arm view, the real rack is 6 mm taller).
+
+How this fits: the last step of the pipeline (scene -> PlaceEnv -> scripted demo -> behaviour cloning -> policy/ ->
+tracked_place.py -> here). The same control loop drives either the real arm (real.RealArm) or a sim stand-in
+(PlaceSimArm, --sim) behind one read()/write() interface, so the loop can be tested in sim before touching hardware.
+Key ideas for a newcomer:
+- The policy only ever sees place_obs(...): here it is rebuilt from encoder readings, forward kinematics (joint
+  angles -> tip pose, real.Kin), one camera detection of the vial, and PlaceTracker (vial pose while held).
+- Real-time control loop: 60 steps per second, each step read joints -> build observation -> policy -> new targets.
+- Safety layers wrap the policy's output: joint limits, targets kept close to the measured angles (LEAD), a
+  self-collision guard, and a stop if the grasp misses (one try).
+"""
+import argparse
+import csv
+import os
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.join(HERE, "..", "lift"))     # real.py, vision.py (lift/so101 == lift_and_place/so101)
+import mujoco  # noqa: E402
+import real    # noqa: E402
+
+from so101.env import SUBSTEPS                                    # noqa: E402
+from so101.place import RACK_TOP, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
+from tracked_place import TICK, PlaceTracker, load_policy        # noqa: E402
+
+STEPS = 600                            # 10 s, as in training
+RACK_CORNER = np.array([0.23, 0.08])   # scene.RACK_POS: the rack's near-right corner (robot base frame, m)
+
+
+class PlaceSimArm:
+    """PlaceEnv's scene (vial + rack) behind real.py's arm interface."""
+    realtime = False
+
+    def __init__(self, seed):
+        self.env = PlaceEnv()
+        self.env.reset(seed=seed)
+        self.m, self.d = self.env.model, self.env.data
+
+    def read(self):                    # joint angles rounded to encoder ticks, like the real servos report
+        return np.round(self.d.qpos[self.env.qadr] / TICK) * TICK
+
+    def write(self, target):           # set joint targets and advance physics by one policy step (1/60 s)
+        self.d.ctrl[:] = target
+        mujoco.mj_step(self.m, self.d, nstep=SUBSTEPS)
+
+    def close(self):
+        pass
+
+
+class Guard(real.SelfGuard):
+    """lift's self-collision guard minus the moving jaw near the wrist: harmless (never closer than 13.5 mm) but
+    inside the 2 cm margin for half of every place episode, which held the arm and cut sim success 67 -> 30 %."""
+
+    def __init__(self):
+        super().__init__()
+        self.skip = {self.m.body("moving_jaw_so101_v1").id, self.m.body("wrist").id}
+
+    def __call__(self, q):
+        """True if pose q would bring two robot links within the margin, skipping the jaw-wrist pair. Checked in a
+        private copy of the scene (geom margin 2 cm, so near misses count as contacts) before commanding q."""
+        self.d.qpos[:6] = q
+        mujoco.mj_fwdPosition(self.m, self.d)          # pose the model at q and run collision detection, no time step
+        b = self.m.geom_bodyid[self.d.contact.geom[:self.d.ncon]]   # each contact's geom pair -> body pair
+        return any(x in real.ROBOT and y in real.ROBOT and {x, y} != self.skip for x, y in b)
+
+
+def run_place(arm, policy, vial, slot_top, max_delta, real_arm):
+    """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, 600 steps, and one grasp try."""
+    kin, guard, tracker = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm)
+    target = arm.read().copy()
+    q_prev, t_prev, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
+    log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
+    try:
+        for t in range(STEPS):
+            t0 = time.perf_counter()
+            q = arm.read()
+            dt = (t0 - t_prev) if arm.realtime else real.DT
+            qvel, t_prev = (q - q_prev) / max(dt, 1e-3), t0   # velocity from successive readings (servos give none)
+            tip, R = kin(q)                                    # forward kinematics: where the tip is, from q
+            pos, axis = tracker.update(q, q_prev, target, tip, R)
+            q_prev = q
+            # same 37 inputs as in training; t / STEPS is the clock (episode progress)
+            action = policy(place_obs(q, qvel, tip, pos, axis, prev_action, slot_top, t / STEPS))
+            new = np.clip(target + max_delta * action, real.LO, real.HI)   # as PlaceEnv.step: nudge targets
+            new[:5] = np.clip(new[:5], q[:5] - real.LEAD, q[:5] + real.LEAD)
+            if guard(new):                          # would self-collide: hold the arm joints, still let the jaw move
+                new[:5] = target[:5]
+            closed |= q[5] < -0.1                   # closed on nothing
+            if closed and new[5] > 0.3:             # reopening after an empty close = the policy retrying: stop
+                print("  missed the grasp: stopping (one try)")
+                break
+            target = new
+            arm.write(target)
+            prev_action = action
+            for k, v in zip(log, (q, target, action, np.concatenate([pos, axis]), dt)):
+                log[k].append(v)
+            if arm.realtime:                        # hold the 60 Hz rate the policy was trained at
+                time.sleep(max(0, real.DT - (time.perf_counter() - t0)))
+    except KeyboardInterrupt:
+        print("\nstopped: holding the last target")
+    return {k: np.array(v) for k, v in log.items()}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--sim", action="store_true", help="sim arm in PlaceEnv's scene (true vial pose, random slot)")
+    p.add_argument("--port")
+    p.add_argument("--id", default="lab_follower")
+    p.add_argument("--camera", default="0", help="camera index for the vial")
+    p.add_argument("--slot", type=int, default=0, help="target slot: 0 near-right, 1 far-right, 2 near-left, 3 far-left")
+    p.add_argument("--episodes", type=int, default=1)
+    p.add_argument("--policy", default="policy")
+    p.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
+    a = p.parse_args()
+    policy = load_policy(os.path.join(HERE, a.policy))
+    out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if a.sim else ""))
+    os.makedirs(out)
+    trials = open(os.path.join(out, "trials.csv"), "w", newline="")
+    writer = csv.writer(trials)
+    writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "success", "note"])
+    cam_state, results, arm = {}, [], None if a.sim else real.RealArm(a.port, a.id)
+    try:
+        for ep in range(a.episodes):
+            if a.sim:
+                arm = PlaceSimArm(seed=20_000 + ep)              # validation scenes
+                slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
+                top = np.array([*slot_xy(arm.d, slot), RACK_TOP])
+                real.move(arm, [*real.HOME[:5], 0.0], 1.0)
+            else:
+                real.to_park(arm)
+                input(f"\nEpisode {ep}: vial on the right half, rack on its mark, hands clear, then Enter. ")
+                vial = real.vial_from_args(argparse.Namespace(vial=None, camera=a.camera), arm, cam_state)
+                if vial is None:
+                    print("no vial found; skipping")
+                    continue
+                slot = a.slot
+                # the real rack isn't detected: it sits on a fixed mark, so the slot comes from the known layout
+                top = np.array([*(RACK_CORNER + [[0.03, 0.03], [0.09, 0.03], [0.03, 0.09], [0.09, 0.09]][slot]), RACK_TOP])
+                print(f"episode {ep}: {real.describe(*vial)}, slot {slot}")
+                real.move(arm, [*real.HOME[:5], 0.0], 2.0)
+            rec = real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
+            log = run_place(arm, policy, vial, top, a.max_delta, not a.sim)
+            if rec:
+                rec.close()
+            if a.sim:                                # sim: the env's own success test; real: a human judges
+                ok, note = is_placed(arm.m, arm.d, slot, arm.env.slot0), ""
+            else:
+                real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
+                ok = input("Vial standing in the slot? [y/n] ").strip().lower().startswith("y")
+                note = input("Note (where it went wrong; Enter to skip): ").strip()
+            results.append(ok)
+            np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)
+            fwd, left = 100 * (vial[0][:2] - real.PAN_XY)
+            writer.writerow([ep, slot, f"{fwd:.1f}", f"{left:.1f}", f"{np.degrees(np.arctan2(vial[1][1], vial[1][0])):.0f}",
+                             int(ok), note])
+            trials.flush()
+            print(f"  {'placed' if ok else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
+    finally:
+        if not a.sim and arm is not None:
+            real.to_park(arm)
+            arm.close()
+    print(f"\n{sum(results)}/{len(results)} placed -> {out}")
+
+
+if __name__ == "__main__":
+    main()

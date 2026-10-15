@@ -1,4 +1,18 @@
-"""Builds our lightbox workspace around the Menagerie SO-101. Written by notebooks/01_scene.ipynb."""
+"""Builds our lightbox workspace around the Menagerie SO-101. Written by notebooks/01_scene.ipynb.
+
+How this fits: this is step 1 of the pipeline (scene -> env -> training -> policy). It takes the robot model
+from MuJoCo Menagerie (a library of ready-made robot models) and adds the table, lightbox, mat, camera, vials
+and rack, then saves everything as one XML file that env.py loads.
+
+Key concepts for this file:
+- MjSpec: an editable, in-Python description of a scene. You add things to it, then compile() it into an
+  MjModel (the fixed, read-only physics model) that simulation uses.
+- body / geom / site / joint: a body is a rigid part with a pose; geoms are its collision and visual shapes;
+  a site is a marked point on a body (e.g. the gripper tip); a joint says how a body may move.
+- freejoint: a joint with all 6 degrees of freedom (3 position, 3 rotation), so an object can slide, tumble and
+  be picked up. In qpos (the joint-position array) it takes 7 numbers: xyz + a quaternion.
+- timestep: how many seconds one physics step simulates. Smaller is more accurate but slower.
+"""
 import os
 
 import mujoco
@@ -7,6 +21,7 @@ ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets"
 ROBOT_XML = os.path.join(ASSETS, "so101.xml")
 SCENE_XML = os.path.join(ASSETS, "scene_lightbox.xml")  # generated: edit the notebook, not this file
 
+# Geom shape types. MuJoCo sizes are half-sizes: a BOX's size is its half-widths; a CYL's is (radius, half-length).
 BOX, CYL, PLANE = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_PLANE
 
 # Frame: origin at the robot base, x forward, y left, z up, meters.
@@ -19,6 +34,7 @@ MAT_HALF = (0.1525, 0.2285)   # 12" x 18", long side left-right
 
 def add_workspace(spec):
     """Table, lightbox (floor + 3 walls), black mat, one overhead light."""
+    # worldbody is the fixed root of the scene: geoms added straight to it never move.
     w = spec.worldbody
     w.add_light(pos=[0.25, 0, 0.5], dir=[0, 0, -1], diffuse=[0.8, 0.8, 0.8])
     w.add_geom(name="table", type=PLANE, size=[1, 1, 0.01], rgba=[0.6, 0.5, 0.4, 1])
@@ -37,8 +53,10 @@ def add_workspace(spec):
 def add_camera(spec):
     """External camera, aimed at the middle of the mat."""
     w = spec.worldbody
+    # An empty body used only as an aim point for the camera (it has no geoms, so nothing collides with it).
     w.add_body(name="workspace_center", pos=[*MAT_CENTER, MAT_TOP])
     # Position from NVIDIA's lightbox mount; fovy 52 = C920's 78 deg diagonal at 4:3.  # TODO: confirm with a photo
+    # TARGETBODY mode: the camera stays put but always turns to look at the target body.
     w.add_camera(name="c920", pos=[0.235, 0.336, 0.49], fovy=52,
                  mode=mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODY, targetbody="workspace_center")
 
@@ -52,10 +70,12 @@ VIAL_FRICTION = [1, 5e-3, 1e-3]  # sliding, torsional, rolling  # TODO: measure 
 
 def add_objects(spec):
     """4 vials and the rack, all starting parked off the mat (the task sampler places them)."""
+    # The model's layout is fixed once compiled, so every object must exist up front. Unused ones wait out of
+    # the way, and each episode's reset teleports the ones it needs onto the mat.
     w = spec.worldbody
     for i in range(N_VIALS):
         b = w.add_body(name=f"vial{i}", pos=[PARK_X, -0.15 + 0.1 * i, 0.06])
-        b.add_freejoint(name=f"vial{i}_free")
+        b.add_freejoint(name=f"vial{i}_free")   # lets the vial move freely: fall, roll, be carried
         # condim 6 adds rolling friction: without it a lying vial spins up on its own (a contact artifact).
         b.add_geom(name=f"vial{i}_body", type=CYL, size=[VIAL_R, VIAL_L / 2, 0], condim=6,
                    friction=VIAL_FRICTION, mass=0.016, rgba=[0.85, 0.9, 1, 1])
@@ -64,6 +84,7 @@ def add_objects(spec):
     rack = w.add_body(name="rack", pos=[PARK_X, 0.3, 0.001])
     rack.add_freejoint(name="rack_free")
     # 12 x 12 x 7.3 cm block with a 2x2 grid of 38 mm holes: a base plate + 3 walls each way.
+    # Built from boxes because MuJoCo collides simple shapes fast; a hollow mesh would need splitting anyway.
     H = (0.073 - 0.006) / 2
     geoms = [("plate", [0.06, 0.06, 0.003], [0.06, 0.06, 0.003])]
     for k, (c, t) in enumerate([(0.0055, 0.0055), (0.06, 0.011), (0.1145, 0.0055)]):
@@ -76,6 +97,7 @@ def add_objects(spec):
 
 def build_scene():
     spec = mujoco.MjSpec.from_file(ROBOT_XML)
+    # The policy acts at 60 Hz, but physics runs 4x finer (240 Hz) so contacts stay stable between actions.
     spec.option.timestep = 1 / 240   # 4 substeps = one 60 Hz policy step
     add_workspace(spec)
     add_camera(spec)
@@ -85,7 +107,7 @@ def build_scene():
 
 def save_scene():
     spec = build_scene()
-    spec.compile()
+    spec.compile()   # turns the editable spec into a model; also catches errors before we write the file
     with open(SCENE_XML, "w") as f:
         f.write(spec.to_xml())
     return SCENE_XML
@@ -93,5 +115,7 @@ def save_scene():
 
 def place_free_body(model, data, name, pos, quat=(1, 0, 0, 0)):
     """Teleport a freejoint body (vial / rack) to a pose."""
+    # model holds fixed facts (e.g. where each joint's numbers live in qpos); data holds the changing state.
+    # A freejoint's 7 qpos slots are xyz then a unit quaternion (w, x, y, z); (1, 0, 0, 0) means no rotation.
     adr = model.joint(f"{name}_free").qposadr[0]
     data.qpos[adr:adr + 7] = [*pos, *quat]

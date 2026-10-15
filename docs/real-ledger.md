@@ -96,3 +96,27 @@ Fix: self-collision guard in `real.py`: targets that bring robot parts within 2 
 - Many random placements with `--camera 0` (videos on), to map where it fails.
 - Training: slower jaw / soft servo gains, compliance and a soft mat, sideways vials.
 - Place policy: measure the real rack against the sim's; sim test of place with the tracker's view first.
+
+## Session 3 · 2026-10-15 · camera runs with video, first place attempts
+
+**Setup.** Same port; camera unmoved (mat outline still on the mat edges). Recording didn't slow the loop (19.3 ms).
+
+### Lift with the camera (`lift/real_runs/20261015-144540`)
+
+5/9 (one attempt skipped). Inside the trained area 3/4; 3–6 cm left of centre (trained to 2 cm) 2/3; clearly outside (5.5 left, 18 right) 0/2. Videos: a diagonal vial (37°) had the jaw land on its narrow end and knock it, then one-try stopped the attempt; a vial on the left half got swiped off the mat. The auto-judge matched every answer.
+
+### Place on the real arm (`lift_and_place/real_place.py`, runs in `lift_and_place/real_runs/`)
+
+New runner: reuses `lift/real.py` (calibration, safe moves, camera, recording), the place tracker with the fixed in-hand model and the real jaw's grasp rule, lift's guard minus the moving-jaw/wrist pair, one grasp try. Sim with the same loop: 22/30. Rack: printables 1675961, yellow, on the sim's spot (its near edge 11.2 cm from the mat's near edge, right side 8 cm left of centre); the camera overlay put the expected slot centres within a few mm of the real holes. Slot 0.
+
+**1/7 placed**, and that one after nudging the rack. Three causes:
+
+1. **The vial pivots in the jaws when turned upright** (videos: tilted ~45° or lying across the jaws over the slot; upright in the success). The arm's own estimate had the vial within 3–5 mm of the slot and lowered it fully, so the policy did its job on what it knew. LeRobot caps the gripper at 50 % torque and drops to 25 % after a few seconds of squeezing (`Overload_Torque`), and place grips 3.5 cm from the centre, a long lever for gravity. Try: rubber or silicone on the jaw tips; then a modestly higher overload torque; train with a weaker, slippier grip.
+2. **Grasps miss sometimes:** the script's grip doesn't tolerate a few mm of camera error (sim: 81.5 → 68 % for the script itself, `docs/place-ledger.md`).
+3. **A cm or two off at the rack:** the touch calibration was fitted only with the tip on the mat; at rack height with the wrist turned the small offset errors add up. Measure it once (mirror, vial held in slot 0) and correct, or add raised touch points.
+
+### Next session
+
+- Jaw padding, then place again (3 attempts) to confirm cause 1.
+- Mirror check of the slot offset.
+- Retrained policies (grip, weaker grip, real rack, slow jaw, wider area).
