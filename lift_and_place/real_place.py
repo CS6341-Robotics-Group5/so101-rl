@@ -7,7 +7,7 @@
 Rack: on the mat, sides square with it, its near edge 11.2 cm in front of the mat's near edge, its right side 8 cm
 left of the centre line (the sim's spot; training moved it +-2 cm / +-1 cm). Slots: 0 near-right, 1 far-right,
 2 near-left, 3 far-left. The vial on the right half of the mat, at least 1 cm from the rack.
-Not ready by the sim numbers (docs/place-ledger.md: 67 % with the real-arm view, the real rack is 6 mm taller).
+Sim with the real-arm view (tracked_place.py): place-v2 places 77.5 % (docs/place-ledger.md).
 
 How this fits: the last step of the pipeline (scene -> PlaceEnv -> scripted demo -> behaviour cloning -> policy/ ->
 tracked_place.py -> here). The same control loop drives either the real arm (real.RealArm) or a sim stand-in
@@ -31,13 +31,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(HERE, "..", "lift"))     # real.py, vision.py (lift/so101 == lift_and_place/so101)
 import mujoco  # noqa: E402
 import real    # noqa: E402
+import vision  # noqa: E402
 
 from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.place import RACK_TOP, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
-from tracked_place import TICK, PlaceTracker, load_policy        # noqa: E402
+from tracked_place import TICK, PlaceTracker, label, load_policy        # noqa: E402
 
 STEPS = 600                            # 10 s, as in training
-RACK_CORNER = np.array([0.23, 0.08])   # scene.RACK_POS: the rack's near-right corner (robot base frame, m)
 
 
 class PlaceSimArm:
@@ -114,6 +114,13 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm):
     return {k: np.array(v) for k, v in log.items()}
 
 
+def rack_pose(m, d):
+    """The sim rack's near-right corner (x, y) and turn (rad)."""
+    b = d.body("rack")
+    R = b.xmat.reshape(3, 3)
+    return b.xpos[:2].copy(), float(np.arctan2(R[1, 0], R[0, 0]))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--sim", action="store_true", help="sim arm in PlaceEnv's scene (true vial pose, random slot)")
@@ -130,13 +137,16 @@ def main():
     os.makedirs(out)
     trials = open(os.path.join(out, "trials.csv"), "w", newline="")
     writer = csv.writer(trials)
-    writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "success", "note"])
+    # one row per attempt: the scene (all from the camera on the real arm) + the outcome. fail2sim.py reads this
+    writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
+                     "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
     cam_state, results, arm = {}, [], None if a.sim else real.RealArm(a.port, a.id)
     try:
         for ep in range(a.episodes):
             if a.sim:
                 arm = PlaceSimArm(seed=20_000 + ep)              # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
+                corner, yaw = rack_pose(arm.m, arm.d)
                 top = np.array([*slot_xy(arm.d, slot), RACK_TOP])
                 real.move(arm, [*real.HOME[:5], 0.0], 1.0)
             else:
@@ -147,25 +157,40 @@ def main():
                     print("no vial found; skipping")
                     continue
                 slot = a.slot
-                # the real rack isn't detected: it sits on a fixed mark, so the slot comes from the known layout
-                top = np.array([*(RACK_CORNER + [[0.03, 0.03], [0.09, 0.03], [0.03, 0.09], [0.09, 0.09]][slot]), RACK_TOP])
-                print(f"episode {ep}: {real.describe(*vial)}, slot {slot}")
+                rack = vision.detect_rack(cam_state["frame"], cam_state["cam"])   # same frame the vial came from
+                if rack is None:
+                    print("no rack found; skipping")
+                    continue
+                corner, yaw, _ = rack
+                top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])
+                rf, rl = 100 * (corner - real.PAN_XY)
+                print(f"episode {ep}: {real.describe(*vial)}; rack corner {rf:.1f} fwd {rl:.1f} left, "
+                      f"turned {np.degrees(yaw):.0f} deg; slot {slot}")
                 real.move(arm, [*real.HOME[:5], 0.0], 2.0)
             rec = real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
             log = run_place(arm, policy, vial, top, a.max_delta, not a.sim)
             if rec:
                 rec.close()
-            if a.sim:                                # sim: the env's own success test; real: a human judges
-                ok, note = is_placed(arm.m, arm.d, slot, arm.env.slot0), ""
-            else:
+            if a.sim:                                # sim: the env's own success test
+                ok, note, dist = is_placed(arm.m, arm.d, slot, arm.env.slot0), "", np.nan
+            else:                                    # real: swing aside, then the camera judges; a person confirms
+                real.to_park(arm)
+                dist, _ = vision.detect_placed(vision.grab(cam_state["cap"]), cam_state["cam"], top[:2])
+                guess = dist is not None and dist < vision.PLACED_TOL
+                seen = "no standing vial seen" if dist is None else f"cap {100 * dist:.1f} cm from the slot"
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
-                ok = input("Vial standing in the slot? [y/n] ").strip().lower().startswith("y")
+                ans = input(f"Vial standing in the slot? [{'Y/n' if guess else 'y/N'}] (auto: {seen}) ")
+                ok = ans.strip().lower().startswith("y") if ans.strip() else guess
                 note = input("Note (where it went wrong; Enter to skip): ").strip()
+                dist = np.nan if dist is None else dist
+            what = label(log, ok)
+            print(f"  {what}")
             results.append(ok)
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)
             fwd, left = 100 * (vial[0][:2] - real.PAN_XY)
+            rf, rl = 100 * (corner - real.PAN_XY)
             writer.writerow([ep, slot, f"{fwd:.1f}", f"{left:.1f}", f"{np.degrees(np.arctan2(vial[1][1], vial[1][0])):.0f}",
-                             int(ok), note])
+                             f"{rf:.1f}", f"{rl:.1f}", f"{np.degrees(yaw):.1f}", f"{100 * dist:.1f}", what, int(ok), note])
             trials.flush()
             print(f"  {'placed' if ok else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
     finally:

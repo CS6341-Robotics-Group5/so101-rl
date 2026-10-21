@@ -16,6 +16,7 @@ Key concepts for this file:
 import os
 
 import mujoco
+import numpy as np
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "so101")
 ROBOT_XML = os.path.join(ASSETS, "so101.xml")
@@ -64,6 +65,8 @@ def add_camera(spec):
 VIAL_R, VIAL_L = 0.015, 0.100   # body radius, body length (cap adds 16.6 mm)
 N_VIALS = 4
 PARK_X = -0.25                  # behind the robot, on the table
+GRIP_FORCE = 1.47                # N m: half the STS3215's 2.94, LeRobot's gripper torque limit
+RACK_H, RACK_FLOOR = 0.079, 0.004   # the real rack: 7.9 cm tall, 4 mm floor (7.5 cm deep holes)
 RACK_POS = (0.23, 0.08)         # rack corner when placed on the mat
 VIAL_FRICTION = [1, 5e-3, 1e-3]  # sliding, torsional, rolling  # TODO: measure (Spec 3 randomizes around these)
 
@@ -83,15 +86,24 @@ def add_objects(spec):
                    friction=VIAL_FRICTION, pos=[0, 0, VIAL_L / 2 + 0.0083], mass=0.004, rgba=[0.2, 0.4, 0.9, 1])
     rack = w.add_body(name="rack", pos=[PARK_X, 0.3, 0.001])
     rack.add_freejoint(name="rack_free")
-    # 12 x 12 x 7.3 cm block with a 2x2 grid of 38 mm holes: a base plate + 3 walls each way.
-    # Built from boxes because MuJoCo collides simple shapes fast; a hollow mesh would need splitting anyway.
-    H = (0.073 - 0.006) / 2
-    geoms = [("plate", [0.06, 0.06, 0.003], [0.06, 0.06, 0.003])]
-    for k, (c, t) in enumerate([(0.0055, 0.0055), (0.06, 0.011), (0.1145, 0.0055)]):
-        geoms.append((f"wx{k}", [0.06, t, H], [0.06, c, 0.006 + H]))
-        geoms.append((f"wy{k}", [t, 0.06, H], [c, 0.06, 0.006 + H]))
-    for n, size, pos in geoms:
-        rack.add_geom(name=f"rack_{n}", type=BOX, size=size, pos=pos,
+    # The real rack (printables 1675961, measured 2026-10-15): 12 x 12 x 7.9 cm, a 2x2 grid of round 45 mm holes
+    # 6 cm apart, centres 3 cm from the edges, 4 mm floor. Built from boxes because MuJoCo collides simple shapes
+    # fast: a base plate, 3 walls each way (leaving 45 mm square holes), and a 45-degree block in each hole's corners
+    # (the holes become octagons with 45 mm between opposite flats, close to the round holes).
+    H = (RACK_H - RACK_FLOOR) / 2
+    geoms = [("plate", [0.06, 0.06, RACK_FLOOR / 2], [0.06, 0.06, RACK_FLOOR / 2], None)]
+    for k, (c, t) in enumerate([(0.00375, 0.00375), (0.06, 0.0075), (0.11625, 0.00375)]):
+        geoms.append((f"wx{k}", [0.06, t, H], [0.06, c, RACK_FLOOR + H], None))
+        geoms.append((f"wy{k}", [t, 0.06, H], [c, 0.06, RACK_FLOOR + H], None))
+    r, h = 0.0225, 0.005                    # flat-to-centre distance; the corner block's half depth along the diagonal
+    for i, (cx, cy) in enumerate([(0.03, 0.03), (0.09, 0.03), (0.03, 0.09), (0.09, 0.09)]):
+        for j, (sx, sy) in enumerate([(1, 1), (1, -1), (-1, 1), (-1, -1)]):
+            d = (r + h) / np.sqrt(2)
+            yaw = np.arctan2(sy, sx)
+            geoms.append((f"c{i}{j}", [h, 0.012, H], [cx + sx * d, cy + sy * d, RACK_FLOOR + H],
+                          [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]))
+    for n, size, pos, quat in geoms:
+        rack.add_geom(name=f"rack_{n}", type=BOX, size=size, pos=pos, **({"quat": quat} if quat else {}),
                       mass=0.2 / len(geoms), rgba=[1, 0.85, 0.1, 1])
 
 
@@ -99,6 +111,9 @@ def build_scene():
     spec = mujoco.MjSpec.from_file(ROBOT_XML)
     # The policy acts at 60 Hz, but physics runs 4x finer (240 Hz) so contacts stay stable between actions.
     spec.option.timestep = 1 / 240   # 4 substeps = one 60 Hz policy step
+    # LeRobot caps the real gripper servo at 50 % torque. That cap is also why the real jaw closes at half the
+    # model's speed (sim at 1.47 N m: 0.039 rad/step, real: 0.04), so it is set here for both.
+    spec.actuator("gripper").forcerange = [-GRIP_FORCE, GRIP_FORCE]
     add_workspace(spec)
     add_camera(spec)
     add_objects(spec)

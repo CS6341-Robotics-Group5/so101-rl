@@ -34,10 +34,11 @@ HOLD_NEAR = 0.06                       # place grips 3.5 cm from the centre (lif
 # Real arm (lift/tracked.py, session 2): the jaw closes at half the sim's speed, so don't wait for a stall: held once
 # it closes past 0.25; an empty close reads -0.15..-0.17.
 REAL_HOLD_Q = (-0.13, 0.25)
-# Where the vial sits in the jaws once settled (sim, 100 place episodes, vial upright): centre at x -11.4 mm (std 2.9)
-# along the approach and z -9.1 mm (std 1.1) sideways in the tip's frame, its axis along the jaws (y). Along y it
-# stays within 4 mm of where it was gripped. (lift/tracked.py found -13 / -10 for lift's grasps.)
-IN_HAND_X, IN_HAND_Z = -0.0114, -0.0091
+# Where the vial sits in the jaws once settled (sim, 200 episodes of the place policy, vial upright): centre at
+# x -6.1 mm (std 3.9) along the approach and z -7.0 mm (std 0.9) sideways in the tip's frame, its axis along the jaws
+# (y); along y within ~5 mm of where it was gripped. Re-measured 2026-10-15 for the real rack, the 50 % gripper and the
+# 4 mm sideways grip (before: -11.4 / -9.1; lift/tracked.py found -13 / -10 for lift's grasps).
+IN_HAND_X, IN_HAND_Z = -0.0061, -0.0070
 VAL_SEEDS = 20_000                     # validation scenes (test scenes 10000+ are only for the final number)
 
 
@@ -90,7 +91,7 @@ class TrackedPlaceEnv(PlaceEnv):
         if self.detect:                # simulate one noisy camera detection of the lying vial (position + yaw)
             yaw = np.arctan2(axis[1], axis[0]) + rng.normal(0, self.detect_yaw)
             pos, axis = pos + [*rng.normal(0, self.detect_pos, 2), 0], np.array([np.cos(yaw), np.sin(yaw), 0])
-        self.tracker = PlaceTracker(pos, axis)
+        self.tracker = PlaceTracker(pos, axis, real=True)   # the sim jaw is now as slow as the real one (scene.GRIP_FORCE)
         self.slot_seen = slot_xy(self.data, self.slot) + (rng.normal(0, RACK_POS, 2) if self.rack else 0)
         self.q_prev = self._q()
         self.err = []                  # (tracker - true) position error while held, for the report
@@ -119,6 +120,23 @@ class TrackedPlaceEnv(PlaceEnv):
                          self.t / self.episode_steps)
 
 
+def label(log, placed):
+    """What happened, from the jaw readings alone (no force sensing): placed / missed grasp (closed on nothing
+    before ever holding) / dropped (held, then closed on nothing) / not in slot (let go, but no standing vial there) /
+    never let go."""
+    q, target = log["q"][:, 5], log["target"][:, 5]
+    if placed:
+        return "placed"
+    held = (target < 0) & (q > -0.05) & (q < 0.25)          # told to close, stalled on something
+    empty = q < -0.1                                         # closed on nothing
+    first_held = np.argmax(held) if held.any() else None
+    if first_held is None or (empty.any() and np.argmax(empty) < first_held):
+        return "missed grasp"
+    if empty[first_held:].any():
+        return "dropped"
+    return "not in slot" if (target[first_held:] > 0.3).any() else "never let go"
+
+
 def load_policy(folder="policy"):
     from stable_baselines3 import PPO
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
@@ -131,15 +149,29 @@ def load_policy(folder="policy"):
 
 
 def episode(args):
-    """One episode: (placed, median tracker error while held in mm or nan)."""
-    flags, seed, folder = args
+    """One episode: (placed, median tracker error while held in mm or nan). args = (flags, seed, folder[, scene]);
+    scene replaces parts of the random scene (PlaceEnv.reset)."""
+    return run_episode(*args)[:2]
+
+
+def run_episode(flags, seed, folder, scene=None):
+    """episode() plus what fail2sim needs: (placed, tracker error, label, the scene as set up)."""
     policy, env = load_policy(folder), TrackedPlaceEnv(**flags)
-    obs, _ = env.reset(seed=seed)
-    done = False
+    obs, _ = env.reset(seed=seed, options={"scene": scene})
+    m, d = env.model, env.data
+    pos, axis = vial_pose(m, d)
+    rack = d.body("rack")
+    seen = {"vial_pos": pos, "vial_yaw": float(np.arctan2(axis[1], axis[0])), "rack_pos": rack.xpos[:2].copy(),
+            "rack_yaw": float(np.arctan2(rack.xmat[3], rack.xmat[0])), "slot": env.slot}
+    log, done = {"q": [], "target": []}, False
     while not done:
         obs, _, term, trunc, info = env.step(policy(obs))
+        log["q"].append(d.qpos[env.qadr].copy())
+        log["target"].append(d.ctrl.copy())
         done = term or trunc
-    return info["is_success"], 1000 * np.median(env.err) if env.err else np.nan
+    log = {k: np.array(v) for k, v in log.items()}
+    ok = bool(info["is_success"])
+    return ok, (1000 * np.median(env.err) if env.err else np.nan), label(log, ok), seen
 
 
 def measure(flags, n, folder="policy", workers=8):

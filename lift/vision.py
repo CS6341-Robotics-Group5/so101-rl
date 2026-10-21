@@ -55,6 +55,11 @@ AREA = (800, 9000)                         # vial footprint in top-down pixels (
 # 8 mm because the cap is part of the blob, the rest from the 45 deg view stretching the cap end. Measured in sim
 # (60 poses, spread 6 mm). Check against a ruler on the real vial.
 CAP_SHIFT = 0.012
+# The vial rack (place task): yellow, 12 x 12 x 7.9 cm. Measured in the top-down map at its top face's height.
+RACK_LO, RACK_HI = (15, 80, 80), (40, 255, 255)   # yellow in HSV
+RACK_SIDE, RACK_H, RACK_FLOOR = 0.12, 0.079, 0.004
+PLACED_AREA = 1000                          # mm^2: a standing vial's cap in detect_placed
+PLACED_TOL = 0.025                          # m: cap within this of the slot centre = placed (leans in a 45 mm hole)
 
 
 # ---------- camera model: K, dist (OpenCV) + R, t (world -> camera) ----------
@@ -285,9 +290,84 @@ def cmd_extrinsics(a):
           "edges (if the mat is where the sim puts it) and the red arrow should point forward from the base axis.")
 
 
+def detect_rack(img, cam):
+    """Yellow rack on the mat -> (near-right corner xy, yaw in rad, debug picture), or None.
+
+    Works on the top-down map at the height of the rack's top face, where the top face is drawn true to size. The
+    wall facing the camera smears into the map on the camera's side (+y), so only the clean edges are used: the
+    rows (x) it spans, and the edge farthest from the camera (-y), whose slope gives the yaw.
+    ponytail: within 1 mm / 0.1 deg up to 6 deg of turn (sim renders), 4 mm / 3 deg at 10 deg; bigger turns need a
+    proper rectangle fit (e.g. on the hole centres)."""
+    z = scene.MAT_TOP + RACK_H
+    top = topdown(img, cam, z)
+    mask = cv2.inRange(cv2.cvtColor(top, cv2.COLOR_BGR2HSV), RACK_LO, RACK_HI)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if n < 2:
+        return None
+    best = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+    if stats[best, cv2.CC_STAT_AREA] < 0.5 * (RACK_SIDE / MM) ** 2:     # not even half a top face: not the rack
+        return None
+    blob = labels == best
+    rows = np.where(blob.sum(1) > 0)[0]
+    span = rows.max() - rows.min()
+    mid = rows[(rows > rows.min() + 0.1 * span) & (rows < rows.max() - 0.1 * span)]   # skip the ragged ends
+    far = np.array([[v, np.where(blob[v])[0].max()] for v in mid])      # (row, rightmost column) = the -y edge
+    slope, icpt = np.polyfit(far[:, 0], far[:, 1], 1)                  # column = slope * row + icpt
+    v_mid = (rows.min() + rows.max()) / 2   # the square's row span is symmetric about its centre, turned or not
+    x_mid, y_far, _ = TOP @ [slope * v_mid + icpt, v_mid, 1]               # the far edge, level with the centre
+    yaw = np.arctan(slope)            # rows run along -x and columns along -y, so the edge's turn is atan(slope)
+    c, s_ = np.cos(yaw), np.sin(yaw)
+    centre = np.array([x_mid, y_far + RACK_SIDE / 2 / c])   # half a side in from the far edge, measured along y
+    corner = centre - RACK_SIDE / 2 * np.array([c - s_, s_ + c])            # back to the near-right corner
+    debug = top.copy()
+    debug[blob] = (0.5 * debug[blob] + (0, 0, 120)).astype(np.uint8)
+    return corner, float(yaw), debug
+
+
+def rack_slot(corner, yaw, k):
+    """Centre (x, y) of slot k (0 near-right, 1 far-right, 2 near-left, 3 far-left) of a rack at (corner, yaw)."""
+    off = np.array([[0.03, 0.03], [0.09, 0.03], [0.03, 0.09], [0.09, 0.09]])[k]
+    c, s_ = np.cos(yaw), np.sin(yaw)
+    return np.asarray(corner) + [c * off[0] - s_ * off[1], s_ * off[0] + c * off[1]]
+
+
+def detect_placed(img, cam, slot):
+    """After a place attempt (arm swung aside): (distance in m from slot centre to the cap of a vial standing in the
+    rack, debug picture), or (None, debug) if no standing vial's cap is seen. Looks for the blue cap in the top-down
+    map at the height of a standing vial's cap top, where a standing cap is drawn round and true to size."""
+    z = scene.MAT_TOP + RACK_FLOOR + scene.VIAL_L + 0.0166      # cap top of a vial standing on the slot floor
+    top = topdown(img, cam, z)
+    cap = cv2.morphologyEx(cv2.inRange(cv2.cvtColor(top, cv2.COLOR_BGR2HSV), CAP_LO, CAP_HI),
+                           cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, labels, stats, cents = cv2.connectedComponentsWithStats(cap)
+    debug = top.copy()
+    debug[cap > 0] = (0.5 * debug[cap > 0] + (0, 120, 0)).astype(np.uint8)
+    best = None
+    for i in range(1, n):
+        # a standing cap shows its top and part of its side: >= 1000 mm^2 (sim 1190, real 1321). A lying cap seen
+        # from the side lands elsewhere in this map and smaller (sim 430-790, real failures 250-410)
+        if stats[i, cv2.CC_STAT_AREA] >= PLACED_AREA:
+            d = np.linalg.norm(np.array(TOP @ [*cents[i], 1])[:2] - slot)
+            best = d if best is None or d < best else best
+    return best, debug
+
+
 def cmd_detect(a):
     cam, img = load_camera(), grab(open_camera(a.camera))
     cv2.imwrite(os.path.join(HERE, "frame.jpg"), img)
+    rack = detect_rack(img, cam)
+    if rack:
+        corner, yaw, _ = rack
+        z = scene.MAT_TOP + RACK_H
+        sq = [rack_slot(corner, yaw, k) for k in range(4)]
+        pts = [[*(np.asarray(corner) + [np.cos(yaw) * dx - np.sin(yaw) * dy, np.sin(yaw) * dx + np.cos(yaw) * dy]), z]
+               for dx, dy in ((0, 0), (RACK_SIDE, 0), (RACK_SIDE, RACK_SIDE), (0, RACK_SIDE))]
+        cv2.polylines(img, [project(cam, pts).astype(int)], True, (255, 0, 255), 2)
+        for q in project(cam, [[*p, z] for p in sq]).astype(int):
+            cv2.drawMarker(img, tuple(q), (255, 0, 255), cv2.MARKER_CROSS, 12, 2)
+        f, l = 100 * (np.asarray(corner) - PAN_XY)
+        print(f"rack: near-right corner {f:.1f} cm forward, {l:.1f} cm left of the base axis, turned {np.degrees(yaw):.1f} deg")
     found = detect_vial(img, cam)
     if found is None:
         cv2.imwrite(os.path.join(HERE, "mask.jpg"), topdown(img, cam))

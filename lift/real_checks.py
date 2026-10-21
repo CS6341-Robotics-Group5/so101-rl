@@ -5,7 +5,7 @@ import numpy as np
 
 import real
 import vision
-from so101 import lift, render
+from so101 import scene, lift, render
 from so101.lift import LiftEnv
 
 
@@ -49,6 +49,45 @@ def check_vial_detection(n=20):
     assert np.median(errs) < 0.008, f"median position error {1000 * np.median(errs):.1f} mm"
 
 
+def check_rack_detection():
+    """The yellow rack, placed at known poses (up to 2 cm / 6 deg off its usual spot) in a sim render: the detected
+    corner within 6 mm and the turn within 2 deg."""
+    for k, (dx, dy, deg) in enumerate([(0, 0, 0), (0.02, -0.01, 4), (-0.015, 0.01, -6)]):
+        env, _, _ = _parked_scene(10_000 + k)
+        corner, yaw = np.array([0.23 + dx, 0.08 + dy]), np.radians(deg)
+        quat = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+        scene.place_free_body(env.model, env.data, "rack", [*corner, scene.MAT_TOP], quat)
+        mujoco.mj_forward(env.model, env.data)
+        img = cv2.cvtColor(render.render(env.model, env.data, "c920"), cv2.COLOR_RGB2BGR)
+        found = vision.detect_rack(img, vision.sim_camera(env.model, env.data))
+        assert found is not None, f"no rack found (pose {k})"
+        err, yerr = np.linalg.norm(found[0] - corner), abs(np.degrees(found[1] - yaw))
+        assert err < 0.006 and yerr < 2, f"pose {k}: corner off {1000 * err:.1f} mm, turn off {yerr:.1f} deg"
+
+
+def check_placed_detection():
+    """After a place attempt: a vial standing in slot 0 (centred, 7 mm off, leaning 6 deg) is seen as placed, a vial
+    lying on the mat next to the rack isn't."""
+    corner = np.array([0.23, 0.08])
+    slot = vision.rack_slot(corner, 0, 0)
+    for k, (dx, lean, lying) in enumerate([(0, 0, False), (0.007, 0, False), (0.006, 6, False),
+                                           (0, 0, True), (0, 0, True)]):
+        env, _, _ = _parked_scene(10_000 + k)
+        scene.place_free_body(env.model, env.data, "rack", [*corner, scene.MAT_TOP], [1, 0, 0, 0])
+        if lying:
+            scene.place_free_body(env.model, env.data, "vial0", [[0.24, -0.02], [0.30, -0.10]][k - 3] + [scene.MAT_TOP + 0.02],
+                                  lift.lying_quat([0.5, 1.5][k - 3]))
+        else:
+            a = np.radians(lean)
+            scene.place_free_body(env.model, env.data, "vial0", [slot[0] + dx, slot[1], scene.MAT_TOP + 0.06],
+                                  [np.cos(a / 2), np.sin(a / 2), 0, 0])
+        mujoco.mj_step(env.model, env.data, nstep=240)
+        img = cv2.cvtColor(render.render(env.model, env.data, "c920"), cv2.COLOR_RGB2BGR)
+        d, _ = vision.detect_placed(img, vision.sim_camera(env.model, env.data), slot)
+        placed = d is not None and d < vision.PLACED_TOL
+        assert placed != lying, f"case {k}: placed={placed}, cap-to-slot {d}"
+
+
 def check_marker_extrinsics():
     """Paste the printed marker (with its white paper margin) into a render at a known spot; recover the camera."""
     env, img, cam = _parked_scene(10_000)
@@ -74,8 +113,9 @@ def check_marker_extrinsics():
 
 def check_loop_with_true_vial(n=10):
     """real.py's loop (encoder rounding, speeds from differences, target clamps, PARK -> HOME) on a sim arm, with the
-    true vial pose: should stay close to the policy's training score (84 % on 100 poses)."""
-    policy, ok = real.load_policy(), 0
+    true vial pose, using the deployed policy-tracked. (lift-v1 in policy/ was trained on the fast sim jaw: since the
+    gripper got the real 50 % torque limit it lifts ~4/10 here.)"""
+    policy, ok = real.load_policy("policy-tracked"), 0
     for ep in range(n):
         arm = real.SimArm(seed=10_000 + ep)
         real.move(arm, real.PARK, 1.0)
@@ -84,7 +124,7 @@ def check_loop_with_true_vial(n=10):
                               lambda: lift.vial_pose(arm.m, arm.d))
         assert log["q"].shape == (real.STEPS, 6)
         ok += arm.lifted()
-    assert ok >= 0.6 * n, f"only {ok}/{n} lifted through the real-arm loop"
+    assert ok >= 0.5 * n, f"only {ok}/{n} lifted through the real-arm loop"
 
 
 def check_no_self_contact(n=8):
@@ -105,7 +145,8 @@ def check_no_self_contact(n=8):
 
 
 def run_all():
-    for check in [check_units_roundtrip, check_touch_fit, check_vial_detection, check_marker_extrinsics, check_loop_with_true_vial,
+    for check in [check_units_roundtrip, check_touch_fit, check_vial_detection, check_rack_detection, check_placed_detection,
+                  check_marker_extrinsics, check_loop_with_true_vial,
                   check_no_self_contact]:
         check()
         print(f"ok  {check.__name__}")

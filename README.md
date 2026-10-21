@@ -37,7 +37,7 @@ Tasks: `--task reach` (notebook 02), `--task lift` (notebook 03) or `--task plac
 
 Lift options: `--pregrasp 0.3` starts 30 % of episodes with the vial already grasped (without it, runs got stuck at reach-and-touch). `--resume runs/<folder>` keeps training that run's policy; `--steps` then counts the extra steps.
 
-Place, the recipe that works (94 % on the real test, `lift_and_place/policy/`): record the hand-written pick-and-place and copy it (behaviour cloning). Train a few seeds and keep the one that scores best on validation scenes (seeds 20000+), never on the test scenes.
+Place, the recipe that works (place-v2 in `lift_and_place/policy/`: 94 % on the test scenes, 77.5 % with what the real arm knows): record the hand-written pick-and-place and copy it (behaviour cloning). Train a few seeds and keep the one that scores best on validation scenes (seeds 20000+), never on the test scenes.
 ```bash
 uv run python -m so101.imitate --demos 3000      # ~2270 successful demos -> demos/place.npz (~20 min)
 uv run python train.py --task place --envs 8 --steps 1e7 --seed 0 --bc demos/place.npz

@@ -120,3 +120,21 @@ New runner: reuses `lift/real.py` (calibration, safe moves, camera, recording), 
 - Jaw padding, then place again (3 attempts) to confirm cause 1.
 - Mirror check of the slot offset.
 - Retrained policies (grip, weaker grip, real rack, slow jaw, wider area).
+
+## Between sessions · 2026-10-16/17 · lift retrained for the real gripper
+
+The sim gripper now has LeRobot's 50 % torque limit (`scene.GRIP_FORCE`, shared with place), so the sim jaw closes at the real speed; the trackers use the real arm's grasp rule in sim too (`real.py`, `TrackedLiftEnv`). `policy-tracked` fine-tuned 30M more steps → v2: 61/100 on held-out poses through the real-arm loop (v1 in the same sim: 57/100 on validation). `real_checks.check_loop_with_true_vial` now tests `policy-tracked` (lift-v1 drops to ~4/10 with the slower jaw).
+
+## Session 4 · 2026-10-20 · wrist camera remounted, first automatic place success
+
+**Setup.** Reprinted wrist camera mount installed (the sim model always had one; the self-collision guard keeps a 2 cm margin). Camera unmoved (mat outline still fits).
+
+| Problem | How it showed up | Fix |
+|---|---|---|
+| Jaw only closed halfway | Servo reported fully closed (−0.17) while the jaw stood half open: the moving jaw went back onto the servo's splined horn a few teeth off when the gripper was taken apart for the mount (a blocked jaw would have stalled and read ~halfway) | With the servo holding "closed", unscrewed the jaw, pushed it closed, re-seated it on the spline. The cable socket doesn't matter: both servo sockets are the same bus |
+| Calibration drift after the remount | Mirror: 1.5 cm off; lift grasps closed ~2 cm right of the vial; place-v3 knocked vials away (its grip aims only 4 mm off-centre, so a 1–2 cm sideways error puts the fixed jaw on the vial) | `real.py touch` again. Two failed attempts (2.7 and 2.5 cm rms, corrections up to 35°) were from touching the ±6 cm spots at 15 cm forward instead of 11. Correct touches: 1.2 cm rms, corrections 4–9°, saved |
+| Wrist camera cable on the mat | Video: the cable dragged across the mat near the vial | Tie it along the arm or unplug it (unused) |
+
+**Results.** Rack detected by the camera at 18.2 / 9.2 cm (corner, from the base axis), turned 0.7°: its old mark within ~1 cm. Lift check: 1/2. Place-v3 after the recalibration: **placed with the cap away from the robot, judged automatically (cap 0.6 cm from the slot centre)**: the first fully automatic real attempt (rack from the camera, camera verdict, failure label, scene logged). Cap toward the robot: the jaws came down on the cap's edge (the grip point sits 3.5 cm toward the cap, near the robot) and pushed the vial. Logged place attempts so far: 16 (3 placed).
+
+**Next session.** A batch of ~10 place attempts with mixed vial headings (for the first real failure-guided round); then place-wide with the rack moved.

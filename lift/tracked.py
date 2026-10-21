@@ -92,7 +92,8 @@ class TrackedLiftEnv(LiftEnv):
         rng = self.np_random                # the env's seeded random generator (reproducible episodes)
         # pretend the camera saw it: true pose plus camera-sized noise in x, y and heading (z is known: on the mat)
         yaw = np.arctan2(axis[1], axis[0]) + rng.normal(0, DETECT_YAW)
-        self.tracker = VialTracker(pos + [*rng.normal(0, DETECT_POS, 2), 0], [np.cos(yaw), np.sin(yaw), 0])
+        self.tracker = VialTracker(pos + [*rng.normal(0, DETECT_POS, 2), 0], [np.cos(yaw), np.sin(yaw), 0],
+                                   real=True)   # the sim jaw is as slow as the real one now (scene.GRIP_FORCE)
         self.q_prev = self._q()
         return self._obs(), {}
 

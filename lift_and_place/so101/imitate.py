@@ -54,10 +54,10 @@ class NoPrevAction(BaseFeaturesExtractor):
         return torch.cat([obs[:, :24], obs[:, 30:]], dim=1)
 
 
-def script_timeline(seed):
+def script_timeline(seed, scene=None):
     """scripted_place's targets as (times, targets) knots for linear interpolation."""
     e = PlaceEnv()
-    e.reset(seed=seed)                                # same seed -> same scene as the demo() replay below
+    e.reset(seed=seed, options={"scene": scene})      # same seed (and scene) -> same scene as the demo() replay below
     d = e.data
     runs = [[d.ctrl.copy(), d.time]]                  # each new target and when the script set it
     def rec(dd):                                      # called during the script: log targets whenever they change
@@ -70,11 +70,12 @@ def script_timeline(seed):
     return times[:-1], np.array([c for c, _ in runs])
 
 
-def demo(seed, noise=NOISE):
-    """One recorded episode of scene `seed`: (observations, actions, discounted returns), or None if it failed."""
-    times, targets = script_timeline(seed)
+def demo(seed, noise=NOISE, scene=None):
+    """One recorded episode of scene `seed` (parts replaced by `scene`, see PlaceEnv.reset): (observations, actions,
+    discounted returns), or None if it failed."""
+    times, targets = script_timeline(seed, scene)
     e = PlaceEnv()
-    obs, _ = e.reset(seed=seed)
+    obs, _ = e.reset(seed=seed, options={"scene": scene})
     rng = np.random.default_rng(seed)
     O, A, R = [], [], []
     for k in range(e.episode_steps):
@@ -96,10 +97,12 @@ def demo(seed, noise=NOISE):
     return np.array(O), np.array(A), G
 
 
-def collect(n, workers=8):
-    """Try n scenes in parallel and keep the successful episodes."""
+def collect(n, workers=8, scenes=None, first_seed=DEMO_SEEDS):
+    """Try n scenes in parallel and keep the successful episodes. scenes: a list of n scene dicts (fail2sim.py)
+    to use instead of fully random ones."""
+    jobs = [(first_seed + i, NOISE, scenes[i] if scenes else None) for i in range(n)]
     with Pool(workers) as p:                          # one process per CPU core: each demo is an independent episode
-        demos = [d for d in p.map(demo, range(DEMO_SEEDS, DEMO_SEEDS + n)) if d is not None]
+        demos = [d for d in p.starmap(demo, jobs) if d is not None]
     obs, actions, returns = (np.concatenate(x) for x in zip(*demos))   # flatten episodes into one table of steps
     return {"obs": obs.astype(np.float32), "actions": actions.astype(np.float32),
             "returns": returns.astype(np.float32), "episodes": len(demos), "tried": n}

@@ -18,17 +18,28 @@ import gymnasium as gym
 import mujoco
 import numpy as np
 
-from so101 import scene
+from so101 import sampler, scene
 from so101.env import MAX_DELTA, SUBSTEPS
-from so101.lift import (LIFT_STILL, SETTLE, SMOOTH, LiftEnv, ik, is_airborne, is_grasped, lift_obs, sample_lift,
-                        vial_contacts, vial_low_end, vial_pose)
+from so101.lift import (LIFT_STILL, MAX_R, PAN_XY, SETTLE, SMOOTH, LiftEnv, ik, is_airborne, is_grasped, lift_obs,
+                        lying_quat, vial_contacts, vial_low_end, vial_pose)
 
-RACK_TOP = scene.MAT_TOP + 0.073          # the rack is 7.3 cm tall
-SLOT_FLOOR = scene.MAT_TOP + 0.006        # top of its 6 mm base plate
+RACK_TOP = scene.MAT_TOP + scene.RACK_H    # the rack is 7.9 cm tall (scene.py)
+SLOT_FLOOR = scene.MAT_TOP + scene.RACK_FLOOR   # top of its 4 mm base plate
 SLOTS = np.array([[0.03, 0.03], [0.09, 0.03], [0.03, 0.09], [0.09, 0.09]])   # slot centers, from the rack's corner
-RACK_JITTER = np.array([0.02, 0.01])      # the rack's corner moves up to +-2 cm (x) and +-1 cm (y) between episodes
+# Where scenes come from (sample_place): the vial anywhere on the mat within reach (MAX_R), any heading; the rack
+# anywhere on the mat, turned up to RACK_YAW, with the target slot SLOT_REACH from the pan axis. The hand-written
+# script places 69-77 % with the slot 22-31 cm out but 0-30 % closer in (the arm folds holding the upright vial), so
+# closer slots are left out. RACK_YAW stays inside what vision.detect_rack measures well (6 deg).
+SLOT_REACH = (0.22, 0.31)
+RACK_YAW = np.radians(5)
+VIAL_GAP = 0.02       # the lying vial at least 2 cm clear of the rack
 UP = np.array([0.0, 0.0, 1.0])
 GRIP_ALONG = 0.035    # grip the vial 3.5 cm from its center, toward the cap
+GRIP_LOW = 0.005      # ... this far below its centre line (the jaws wrap more of it)
+GRIP_OPEN = 0.8       # jaw opening while approaching (rad)
+GRIP_SIDE = -0.004    # aim 4 mm toward the moving jaw (along the tip's -z). Only the moving jaw opens, so a camera
+                      # error toward the fixed jaw put that jaw on top of the vial and the grip didn't hold. With the
+                      # 5 mm / 3 deg detection error the script placed 75 % at 0, 83 % here (85 % without error)
 SLOT_TOL = 0.015      # success: vial center within 1.5 cm of the slot center (xy) ...
 DEPTH_OK = 0.03       # ... its lower end at least 3 cm below the rack top ...
 UPRIGHT_OK = 0.9      # ... cap up (axis z >= 0.9) ...
@@ -42,9 +53,9 @@ SCRIPT_T = 16.0       # head starts stop the hand-written motion at a random mom
                       # at or over the slot. At 11.5 (a third), run 7 never learned to stay there: it carried the vial away.
 
 
-def place_rack(model, data, corner):
-    """Put the rack on the mat with its corner at (x, y)."""
-    scene.place_free_body(model, data, "rack", [*corner, scene.MAT_TOP])
+def place_rack(model, data, corner, yaw=0.0):
+    """Put the rack on the mat with its corner at (x, y), turned yaw (rad) about that corner."""
+    scene.place_free_body(model, data, "rack", [*corner, scene.MAT_TOP], [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
 
 
 def slot_xy(data, k):
@@ -131,21 +142,22 @@ def scripted_hover(model, data, k, record=None):
     a = np.array([axis[0], axis[1], 0.0])   # the lying vial's direction (toward the cap), flattened onto the mat
     a /= np.linalg.norm(a)
     down = np.array([0.0, 0.0, -1.0])
-    goal = pos + GRIP_ALONG * a + [0, 0, -0.005]   # grip point: 3.5 cm toward the cap, 5 mm below the vial's centre
+    goal = pos + GRIP_ALONG * a + [0, 0, -GRIP_LOW]   # grip point: 3.5 cm toward the cap, a bit below the vial's centre
     z_turn = RACK_TOP + 0.04 + scene.VIAL_L / 2 + GRIP_ALONG      # tip height that keeps the upright vial clear
     options = []
     for s in (1, -1):                   # two wrist orientations, 180 deg apart: keep the one that can also turn cap-up
         R = np.column_stack([down, s * a, np.cross(down, s * a)])   # tip frame: x points down, jaw y along the vial
-        q, err, d = ik(model, goal, R, [0, -0.5, 0.5, 1.2, 0, 0])   # grasp pose
+        g = goal + GRIP_SIDE * R[:, 2]  # shifted toward the moving jaw: see GRIP_SIDE
+        q, err, d = ik(model, g, R, [0, -0.5, 0.5, 1.2, 0, 0])      # grasp pose
         # upright pose (jaw y = cap direction pointing up), tried from 3 starting guesses since IK can get stuck
         q_turn, err_turn = min((ik_axis(model, np.array([*pos[:2], z_turn]), s * UP, q0)
                                 for q0 in (q, np.zeros(6), [0, -1, 1, 0, 1.5, 0])), key=lambda r: r[1])
         # score: IK errors, and prefer the wrist camera higher up (out of the way)
-        options.append((100 * (err + err_turn) - d.geom("camera_box2").xpos[2], s, R, q, q_turn))
-    _, s, R, qg, q_turn = min(options, key=lambda o: o[0])
+        options.append((100 * (err + err_turn) - d.geom("camera_box2").xpos[2], s, R, q, q_turn, g))
+    _, s, R, qg, q_turn, goal = min(options, key=lambda o: o[0])
     move = lambda h: ik(model, goal + [0, 0, h], R, qg)[0]   # joint angles for the grasp pose raised by h
 
-    data.ctrl[5] = 0.8                  # open, approach from above, close
+    data.ctrl[5] = GRIP_OPEN            # open, approach from above, close
     sim(0.5)
     glide(move(0.06), 1.0)              # 6 cm above the grip point
     for h in np.linspace(0.05, 0, 6):   # descend straight down in 1 cm steps
@@ -188,19 +200,33 @@ def scripted_place(model, data, k, record=None):
     sim(1.0)
 
 
+def rack_frame(points, corner, yaw):
+    """Points (n x 2, world) in the rack's frame: (0, 0) its near-right corner, (0.12, 0.12) the far-left one."""
+    c, s_ = np.cos(yaw), np.sin(yaw)
+    return (np.asarray(points) - corner) @ np.array([[c, -s_], [s_, c]])
+
+
 def sample_place(rng, q_low, q_high):
-    """Place scene: lift's lying vial + a jittered rack + a target slot. Vials touching the rack are resampled."""
+    """Place scene: a lying vial, the rack and a target slot (see SLOT_REACH). Rejection sampling: draw until the
+    vial is reachable, the slot is in range and the vial is clear of the rack."""
     # randomising the scene each episode makes the policy learn the task, not one fixed layout
-    corner = np.array(scene.RACK_POS) + rng.uniform(-RACK_JITTER, RACK_JITTER)
+    lo = np.array(scene.MAT_CENTER) - scene.MAT_HALF
+    hi = np.array(scene.MAT_CENTER) + scene.MAT_HALF
     while True:
-        cfg = sample_lift(rng, q_low, q_high)
-        axis = np.zeros(3)
-        mujoco.mju_rotVecQuat(axis, UP, cfg["vial_quat"])   # the vial's long axis (its local z)
-        pts = cfg["vial_pos"][:2] + np.outer(np.linspace(-0.067, 0.067, 5), axis[:2])   # along the lying vial
-        gap = np.maximum(np.maximum(corner - pts, pts - (corner + 0.12)), 0)          # outside distance to the rack
-        if np.linalg.norm(gap, axis=1).min() >= 0.01:
+        xy = rng.uniform(lo + 0.03, hi - 0.03)
+        heading = rng.uniform(-np.pi, np.pi)
+        corner, yaw, k = rng.uniform(lo + 0.005, hi - 0.125), rng.uniform(-RACK_YAW, RACK_YAW), int(rng.integers(4))
+        c, s_ = np.cos(yaw), np.sin(yaw)
+        slot = corner + np.array([[c, -s_], [s_, c]]) @ SLOTS[k]
+        if np.linalg.norm(xy - PAN_XY) > MAX_R or not SLOT_REACH[0] <= np.linalg.norm(slot - PAN_XY) <= SLOT_REACH[1]:
+            continue
+        pts = rack_frame(xy + np.outer(np.linspace(-0.067, 0.067, 5), [np.cos(heading), np.sin(heading)]), corner, yaw)
+        gap = np.maximum(np.maximum(-pts, pts - 0.12), 0)        # outside distance to the rack, along the vial
+        if np.linalg.norm(gap, axis=1).min() >= VIAL_GAP:
             break
-    return {**cfg, "rack_pos": corner, "slot": int(rng.integers(4))}
+    return {"vial_pos": np.array([*xy, scene.MAT_TOP + 0.02]), "vial_quat": lying_quat(heading),
+            "q_start": np.clip(sampler.HOME + rng.uniform(-0.1, 0.1, 6), q_low, q_high),
+            "rack_pos": corner, "rack_yaw": yaw, "slot": k}
 
 
 def place_reward(tip, vial_pos, vial_axis, rise, grasped, held, slot, depth, vial_speed):
@@ -271,9 +297,12 @@ class PlaceEnv(LiftEnv):
         gym.Env.reset(self, seed=seed)    # seeds self.np_random: the same seed always gives the same scene
         mujoco.mj_resetData(self.model, self.data)
         cfg = sample_place(self.np_random, self.lo, self.hi)
+        # options={"scene": {...}} replaces parts of the random scene: vial_pos, vial_quat, rack_pos, rack_yaw, slot.
+        # This is how a logged real-world failure gets rebuilt in sim (fail2sim.py)
+        cfg = {**cfg, **((options or {}).get("scene") or {})}
         self.data.qpos[self.qadr] = cfg["q_start"]
         self.data.ctrl[:] = cfg["q_start"]
-        place_rack(self.model, self.data, cfg["rack_pos"])
+        place_rack(self.model, self.data, cfg["rack_pos"], cfg.get("rack_yaw", 0.0))
         self.data.qpos[self.vial_adr:self.vial_adr + 7] = [*cfg["vial_pos"], *cfg["vial_quat"]]  # freejoint: xyz+quat
         mujoco.mj_step(self.model, self.data, nstep=SETTLE)     # let the vial and the rack land
         self.z0 = vial_low_end(self.model, self.data)          # resting height: reward's "rise" is from here

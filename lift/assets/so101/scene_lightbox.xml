@@ -182,13 +182,29 @@
     </body>
     <body name="rack" pos="-0.25 0.3 0.001">
       <joint name="rack_free" type="free"/>
-      <geom name="rack_plate" size="0.06 0.06 0.003" pos="0.06 0.06 0.003" type="box" rgba="1 0.85 0.1 1" mass="0.0285714"/>
-      <geom name="rack_wx0" size="0.06 0.0055 0.0335" pos="0.06 0.0055 0.0395" type="box" rgba="1 0.85 0.1 1" mass="0.0285714"/>
-      <geom name="rack_wy0" size="0.0055 0.06 0.0335" pos="0.0055 0.06 0.0395" type="box" rgba="1 0.85 0.1 1" mass="0.0285714"/>
-      <geom name="rack_wx1" size="0.06 0.011 0.0335" pos="0.06 0.06 0.0395" type="box" rgba="1 0.85 0.1 1" mass="0.0285714"/>
-      <geom name="rack_wy1" size="0.011 0.06 0.0335" pos="0.06 0.06 0.0395" type="box" rgba="1 0.85 0.1 1" mass="0.0285714"/>
-      <geom name="rack_wx2" size="0.06 0.0055 0.0335" pos="0.06 0.1145 0.0395" type="box" rgba="1 0.85 0.1 1" mass="0.0285714"/>
-      <geom name="rack_wy2" size="0.0055 0.06 0.0335" pos="0.1145 0.06 0.0395" type="box" rgba="1 0.85 0.1 1" mass="0.0285714"/>
+      <geom name="rack_plate" size="0.06 0.06 0.002" pos="0.06 0.06 0.002" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_wx0" size="0.06 0.00375 0.0375" pos="0.06 0.00375 0.0415" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_wy0" size="0.00375 0.06 0.0375" pos="0.00375 0.06 0.0415" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_wx1" size="0.06 0.0075 0.0375" pos="0.06 0.06 0.0415" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_wy1" size="0.0075 0.06 0.0375" pos="0.06 0.06 0.0415" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_wx2" size="0.06 0.00375 0.0375" pos="0.06 0.11625 0.0415" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_wy2" size="0.00375 0.06 0.0375" pos="0.11625 0.06 0.0415" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c00" size="0.005 0.012 0.0375" pos="0.0494454 0.0494454 0.0415" quat="0.92388 0 0 0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c01" size="0.005 0.012 0.0375" pos="0.0494454 0.0105546 0.0415" quat="0.92388 0 0 -0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c02" size="0.005 0.012 0.0375" pos="0.0105546 0.0494454 0.0415" quat="0.382683 0 0 0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c03" size="0.005 0.012 0.0375" pos="0.0105546 0.0105546 0.0415" quat="0.382683 0 0 -0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c10" size="0.005 0.012 0.0375" pos="0.109445 0.0494454 0.0415" quat="0.92388 0 0 0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c11" size="0.005 0.012 0.0375" pos="0.109445 0.0105546 0.0415" quat="0.92388 0 0 -0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c12" size="0.005 0.012 0.0375" pos="0.0705546 0.0494454 0.0415" quat="0.382683 0 0 0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c13" size="0.005 0.012 0.0375" pos="0.0705546 0.0105546 0.0415" quat="0.382683 0 0 -0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c20" size="0.005 0.012 0.0375" pos="0.0494454 0.109445 0.0415" quat="0.92388 0 0 0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c21" size="0.005 0.012 0.0375" pos="0.0494454 0.0705546 0.0415" quat="0.92388 0 0 -0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c22" size="0.005 0.012 0.0375" pos="0.0105546 0.109445 0.0415" quat="0.382683 0 0 0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c23" size="0.005 0.012 0.0375" pos="0.0105546 0.0705546 0.0415" quat="0.382683 0 0 -0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c30" size="0.005 0.012 0.0375" pos="0.109445 0.109445 0.0415" quat="0.92388 0 0 0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c31" size="0.005 0.012 0.0375" pos="0.109445 0.0705546 0.0415" quat="0.92388 0 0 -0.382683" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c32" size="0.005 0.012 0.0375" pos="0.0705546 0.109445 0.0415" quat="0.382683 0 0 0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
+      <geom name="rack_c33" size="0.005 0.012 0.0375" pos="0.0705546 0.0705546 0.0415" quat="0.382683 0 0 -0.92388" type="box" rgba="1 0.85 0.1 1" mass="0.00869565"/>
     </body>
   </worldbody>
 
@@ -198,6 +214,6 @@
     <general name="elbow_flex" class="sts3215" joint="elbow_flex" ctrlrange="-1.69 1.69"/>
     <general name="wrist_flex" class="sts3215" joint="wrist_flex" ctrlrange="-1.65806 1.65806"/>
     <general name="wrist_roll" class="sts3215" joint="wrist_roll" ctrlrange="-2.74385 2.84121"/>
-    <general name="gripper" class="sts3215" joint="gripper" ctrlrange="-0.17453 1.74533"/>
+    <general name="gripper" class="sts3215" joint="gripper" ctrlrange="-0.17453 1.74533" forcerange="-1.47 1.47"/>
   </actuator>
 </mujoco>

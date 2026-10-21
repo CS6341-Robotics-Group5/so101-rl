@@ -91,3 +91,60 @@ Copies are judged on 100 **validation** scenes (seeds 20000+); the test scenes (
 ### First real attempts (2026-10-15)
 
 `lift_and_place/real_place.py`: 1/7 placed on the real arm. The vial pivots in the jaws during the turn (the real gripper drops to 25 % torque when it squeezes for a while), grasps miss with camera error, and the position at rack height is a cm or two off (calibration fitted on the mat only). Details in `docs/real-ledger.md`, session 3. The real rack (7.9 tall, 45 mm round holes, 7.5 deep) goes into the sim at the next retrain.
+
+## place-v2: retrained for the real setup (2026-10-15)
+
+Scene changes (`lift_and_place/so101/scene.py`): the measured rack (12 × 12 × 7.9 cm, octagonal 45 mm holes standing in for the round ones, 4 mm floor) and the gripper at LeRobot's 50 % torque (±1.47 N·m). The torque cap is also why the real jaw is slow: in sim it closes at 0.039 rad/step, the real arm 0.04.
+
+Things tried on the hand-written script (200 validation scenes; "noisy" = its grasp plan sees a 5 mm / 3° detection error, later steps the truth):
+
+| Change | True | Noisy | |
+|---|---|---|---|
+| Old scene | 81.5 % | 68 % | |
+| Real rack + 50 % gripper | 86.5 % | 75 % | wider holes help |
+| Gripper 25 % / friction down to 0.3 sliding, 1e-5 torsional | 84–88 % | | the sim vial barely pivots in any of them (~14° max): the real pivot isn't a friction setting |
+| Open wider (1.2) / grip lower or higher | 78–88 % | 64–75 % | no |
+| **Aim 4 mm toward the moving jaw** (`GRIP_SIDE`) | **85 %** | **83 %** | only the moving jaw opens; an error toward the fixed jaw put it on top of the vial. The wrong direction: 52 % noisy |
+
+Which error hurts (before the fix): yaw 5° −11 points, across 5 mm −8, along 5 mm −5. Failed noisy grasps had twice the sideways error of successful ones, and the vial was left behind right after the grasp.
+
+Demos: 1980/3000 kept (76 % before: the replay's 0.3 s pauses are short for the slower jaw). Three copies, judged on 400 validation scenes in the real-arm view (true view in brackets): seed 0 60.8 % (72.8), **seed 1 74.8 % (83.8)**, seed 2 65.2 % (75.0). The tracker's in-hand model was re-measured for the new grip (x −6.1, z −7.0 mm; before −11.4 / −9.1) and uses the real arm's grasp rule now that the sim jaw is as slow: seed 1 then 75.0 % (tracker alone 81.2 %).
+
+| # | What | Test, true view | Test, real-arm view |
+|---|---|---|---|
+| 13 | place-v2: seed 1 → `lift_and_place/policy/` | **94 % (47/50)**; 89 % (178/200) | 78 % (39/50); **77.5 % (155/200)** |
+
+place-v1 in the new scene: 0 %. `real_place.py --sim` with place-v2: 24/30.
+
+## The failure-guided loop, first round in sim (2026-10-17/19)
+
+New: `vision.detect_rack` (yellow top face, clean far edges; ≤1 mm / 0.1° up to 6° of turn in sim; on a real frame it found the rack 1 cm off its mark), `vision.detect_placed` (a standing vial's cap near the slot: blob ≥ 1000 mm² at cap-top height; real success 1321, failures ≤ 410), failure labels from the jaw (`tracked_place.label`: placed / missed grasp / dropped / not in slot / never let go), `PlaceEnv.reset(options={"scene": ...})`, `fail2sim.py` (logs → rebuilt failure scenes → variations within ~1 cm / 10°), `loop.py` (one round: extra demos → 3 copies → judged on validation). `real_place.py` now detects the rack, judges each attempt from the camera after parking, and logs the scene and label per attempt.
+
+Proposal conditions in sim, from 200 logged sim attempts of place-v2 in the real-arm view (139 placed; 33 not in slot, 27 dropped, 1 missed grasp). Scenes rebuilt around the 61 failures: place-v2 places 55 % there vs 69.5 % on random scenes, so failures cluster.
+
+| Extra 1500 demo scenes from | Kept | Copies, random validation (400) | Copies, near failures (200) | Mean |
+|---|---|---|---|---|
+| B: variations of the 61 sim failures | 752 | 70.0 / 76.5 / 72.8 % | 53.0 / 62.5 / 61.0 % | **73.1 / 58.8 %** |
+| A: random scenes (matched compute) | 977 | 63.7 / 67.5 / 72.0 % | 49.5 / 56.0 / 52.5 % | 67.7 / 52.7 % |
+| place-v2 (no extra) | | 75.0 % | 58.0 % | |
+
+- B beats A by ~5–6 points on both sets with fewer demos kept, so it's *where* the data is, not how much. One round, copies vary by seed: promising, not proof.
+- **The teacher caps it:** the hand-written script succeeds in only half of the failure scenes (752/1500), so behaviour cloning learns little exactly where it's needed. Improving the script there (or RL fine-tuning on those scenes) lifts the cap.
+
+| # | What | Test, true view | Test, real-arm view |
+|---|---|---|---|
+| 14 | place-v3: condition B's best copy → `lift_and_place/policy/` | 90 % (45/50); 89.5 % (179/200) | 84 % (42/50); **78.5 % (157/200)** |
+
+## Anywhere on the mat: place-wide (2026-10-19)
+
+The hand-written script with the vial and rack anywhere reachable (200 scenes): by the target slot's distance from the base axis 0 % (< 14 cm), 19–30 % (14–18), 42–47 % (18–22), 64–69 % (22–26), 77 % (26–31). Holding the upright vial close in, the arm folds. `place.sample_place` now samples: vial anywhere on the mat within reach (`MAX_R`), any heading; rack anywhere on the mat, turned ±5° (`RACK_YAW`, inside `detect_rack`'s range), target slot 22–31 cm out (`SLOT_REACH`), vial ≥ 2 cm clear of the rack. The old ±2 / ±1 cm rack range is gone; old validation numbers aren't comparable with new ones.
+
+Also found: the 4 mm sideways grip (`GRIP_SIDE`) isn't free: in the old check's fixed scene the script went 9/10 → 5/10 (perfect information), while camera-noise scenes gained +8 points on average. `check_scripted_place` now asks for ≥ 6/10 random scenes instead of one fixed scene.
+
+5000 demo scenes → 2366 kept. Copies on 400 wide validation scenes, true / real-arm view: seed 0 53.5 / 35.8 %, **seed 1 76.5 / 62.7 %**, seed 2 49.2 / 33.5 %; place-v3 26.2 / 23.5 %.
+
+| # | What | Wide test, true view | Wide test, real-arm view | Old narrow setup, real-arm |
+|---|---|---|---|---|
+| 15 | place-wide: seed 1 → `lift_and_place/policy-wide/` | 60 % (30/50); 64 % (128/200) | 56 % (28/50); **54 % (108/200)** | 71 % (place-v3: 77 %) |
+
+`policy/` stays place-v3 for the rack on its mark. Next for wide: improve the script where it fails (close-in slots, the scenes it drops) so the teacher stops capping the copy; then the failure-guided loop on wide scenes.

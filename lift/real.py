@@ -261,7 +261,7 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
     one_try: end the episode when the jaw reopens after closing on nothing (a missed grasp); on the real arm the
     retries pressed into the mat."""
     closed = False
-    kin, tracker, guard = Kin(), VialTracker(*vial, real=isinstance(arm, RealArm)), SelfGuard()
+    kin, tracker, guard = Kin(), VialTracker(*vial, real=True), SelfGuard()
     # the policy steers by nudging the previous *target* (not the measured angle), as in training
     target = arm.read().copy()
     q_prev, t_prev, prev_action = target.copy(), time.perf_counter(), np.zeros(6)
