@@ -77,8 +77,10 @@ class Guard(real.SelfGuard):
         return any(x in real.ROBOT and y in real.ROBOT and {x, y} != self.skip for x, y in b)
 
 
-def run_place(arm, policy, vial, slot_top, max_delta, real_arm):
-    """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, 600 steps, and one grasp try."""
+def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0):
+    """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, 600 steps, and one grasp try.
+    tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
+    not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial)."""
     kin, guard, tracker = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm)
     target = arm.read().copy()
     q_prev, t_prev, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
@@ -90,6 +92,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm):
             dt = (t0 - t_prev) if arm.realtime else real.DT
             qvel, t_prev = (q - q_prev) / max(dt, 1e-3), t0   # velocity from successive readings (servos give none)
             tip, R = kin(q)                                    # forward kinematics: where the tip is, from q
+            tip = tip + [0, 0, tip_dz]
             pos, axis = tracker.update(q, q_prev, target, tip, R)
             q_prev = q
             # same 37 inputs as in training; t / STEPS is the clock (episode progress)
@@ -131,6 +134,7 @@ def main():
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--policy", default="policy")
     p.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
+    p.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
     a = p.parse_args()
     policy = load_policy(os.path.join(HERE, a.policy))
     out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if a.sim else ""))
@@ -168,7 +172,7 @@ def main():
                       f"turned {np.degrees(yaw):.0f} deg; slot {slot}")
                 real.move(arm, [*real.HOME[:5], 0.0], 2.0)
             rec = real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
-            log = run_place(arm, policy, vial, top, a.max_delta, not a.sim)
+            log = run_place(arm, policy, vial, top, a.max_delta, not a.sim, a.tip_dz / 100)
             if rec:
                 rec.close()
             if a.sim:                                # sim: the env's own success test

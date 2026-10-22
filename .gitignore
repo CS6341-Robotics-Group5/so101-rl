@@ -15,3 +15,4 @@ lift/print/
 lift/real_runs/**/*.mp4
 lift_and_place/real_runs/*-sim/
 lift_and_place/real_runs/**/*.mp4
+docs/
