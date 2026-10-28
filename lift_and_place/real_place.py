@@ -102,7 +102,9 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             if guard(new):                          # would self-collide: hold the arm joints, still let the jaw move
                 new[:5] = target[:5]
             closed |= q[5] < -0.1                   # closed on nothing
-            if pause_release and target[5] < 0 and new[5] > 0.3:   # about to let go: hold so a person can measure
+            # about to let go (the jaw target leaves 'closed'; it moves <= MAX_DELTA a step, so test the crossing of 0,
+            # not a jump past 0.3): hold so a person can measure
+            if pause_release and target[5] < 0 <= new[5]:
                 arm.write(target)
                 if on_pause:                        # e.g. save a camera picture of the held tube
                     on_pause(len(log["q"]))
