@@ -138,3 +138,25 @@ The sim gripper now has LeRobot's 50 % torque limit (`scene.GRIP_FORCE`, shared 
 **Results.** Rack detected by the camera at 18.2 / 9.2 cm (corner, from the base axis), turned 0.7°: its old mark within ~1 cm. Lift check: 1/2. Place-v3 after the recalibration: **placed with the cap away from the robot, judged automatically (cap 0.6 cm from the slot centre)**: the first fully automatic real attempt (rack from the camera, camera verdict, failure label, scene logged). Cap toward the robot: the jaws came down on the cap's edge (the grip point sits 3.5 cm toward the cap, near the robot) and pushed the vial. Logged place attempts so far: 16 (3 placed).
 
 **Next session.** A batch of ~10 place attempts with mixed vial headings (for the first real failure-guided round); then place-wide with the rack moved.
+
+## Session 5 · 2026-10-22 · every place attempt missed: camera and arm disagree
+
+Wrist camera mount removed before the session. Place-v3: 0/6. The logs showed the policy closing where it did on 10-20 (in its own view), so the error was in the real world: with the jaws on a tube, the arm read 26.5 / −2.4 cm while the camera put it at 24.7 / −8.1. Mirror checks with the gripper pointing down can't see a wrist-flex error that shows up as height when the gripper is horizontal; added `real_place.py --tip-dz` (cm added to the tip height the policy sees), left at 0. The servos also lost power once (barrel jack replug fixed it). The failure labeller reads every real missed grasp as "dropped": the slow jaw passes through the "holding" range while it closes.
+
+## Session 6 · 2026-10-27 · servo calibration overwritten, gripper cable fault, first success with an arm-measured rack
+
+| Problem | How it showed up | Fix |
+|---|---|---|
+| Someone recalibrated the arm with LeRobot | "no LeRobot calibration for id 'lab_follower'": every servo's homing offset and range differed from our file (wrist roll by ~84°, gripper range 2046–2898 instead of 2013–3511) | Wrote our 10-08 calibration back into the servos; their values saved in `lift/servo_cal_found_20261027.json` |
+| Arm drifted since 10-20 | Touch calibration: errors 1.1–3.5 cm before the fit | Redone: corrections 4–6°, 1.4 cm rms (saved) |
+| Camera frame off by 3–8 cm vs the arm | Arm on the tube vs camera: 8 cm sideways; rack corner 3 cm | Extrinsics redone with the marker's centre **measured by the arm** (mirror), so the camera is calibrated to the arm's frame: reprojection 0.5 px. Afterwards 1–4 cm disagreement remained |
+| All servos silent mid-run | "no status packet", then no motor at any baud; LEDs on | **The gripper servo or its cable shorted the shared data line**: with it unplugged, motors 1–5 answered. Reseated / replaced, then all six worked |
+| Release misses the slot by ~2–3 cm | Policy's own estimate: tube within 0.5 cm of the slot at release | `real_place.py --rack FWD LEFT` (rack corner from the arm instead of the camera; turn still from the camera), then shifted 2 cm left: **placed** (1/2; the other was a cap-toward missed grasp) |
+
+## Session 7 · 2026-10-28 · release aim scatters ~3 cm between grasps
+
+Rack and servo calibration unchanged since 10-27. Added `real_place.py --pause-release`: the arm holds just before letting go so a person can measure the tube against the hole (a camera frame is saved at the pause). With `--rack 19.3 10.1`: one placed, two missed by about 3 cm right and 3 cm toward the robot, from nearly the same start. Shifting the target by that (`--rack 22.3 13.1`) overshot: the camera saw the tube standing 6.7 cm from the target, likely in the neighbouring hole. **The aim error varies grasp to grasp by ~3 cm (the hole allows ±7 mm), so no fixed offset fixes it.** Likely cause: the tube seats differently in the jaws each grasp and the tracker assumes one fixed in-hand offset.
+
+**Place totals:** 38 logged attempts, 5 placed (10-27/28: 16 attempts, 2 placed).
+
+**Next (home).** Camera check of the held tube before lowering: detect the upright tube's blue cap from above (as `detect_placed` does for a placed tube) and correct the tracker's in-hand offset, so the policy re-aims (sim-test with simulated detection first). Sim-replay each real failure to separate policy failures (kept for condition C) from sim-to-real-gap failures. Fix `loop.py` (base demos file, narrow vs wide judging) and the labeller. Then condition C. Extension idea: [mimicgen.md](mimicgen.md).

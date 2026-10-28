@@ -77,7 +77,7 @@ class Guard(real.SelfGuard):
         return any(x in real.ROBOT and y in real.ROBOT and {x, y} != self.skip for x, y in b)
 
 
-def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0):
+def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None):
     """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, 600 steps, and one grasp try.
     tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
     not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial)."""
@@ -102,6 +102,13 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0):
             if guard(new):                          # would self-collide: hold the arm joints, still let the jaw move
                 new[:5] = target[:5]
             closed |= q[5] < -0.1                   # closed on nothing
+            if pause_release and target[5] < 0 and new[5] > 0.3:   # about to let go: hold so a person can measure
+                arm.write(target)
+                if on_pause:                        # e.g. save a camera picture of the held tube
+                    on_pause(len(log["q"]))
+                real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
+                input("  holding before release: note how far the tube is from the hole's centre, then Enter lets go ")
+                pause_release = False
             if closed and new[5] > 0.3:             # reopening after an empty close = the policy retrying: stop
                 print("  missed the grasp: stopping (one try)")
                 break
@@ -134,6 +141,9 @@ def main():
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--policy", default="policy")
     p.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
+    p.add_argument("--rack", type=float, nargs=2, metavar=("FWD_CM", "LEFT_CM"),
+                   help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
+    p.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     p.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
     a = p.parse_args()
     policy = load_policy(os.path.join(HERE, a.policy))
@@ -166,13 +176,19 @@ def main():
                     print("no rack found; skipping")
                     continue
                 corner, yaw, _ = rack
+                if a.rack:                          # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
+                    corner = np.array(a.rack) / 100 + real.PAN_XY
                 top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])
                 rf, rl = 100 * (corner - real.PAN_XY)
                 print(f"episode {ep}: {real.describe(*vial)}; rack corner {rf:.1f} fwd {rl:.1f} left, "
                       f"turned {np.degrees(yaw):.0f} deg; slot {slot}")
                 real.move(arm, [*real.HOME[:5], 0.0], 2.0)
             rec = real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
-            log = run_place(arm, policy, vial, top, a.max_delta, not a.sim, a.tip_dz / 100)
+            snap = None
+            if rec:                                 # at the pause: the held tube as the camera sees it (the recorder's
+                snap = lambda k, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
+                    os.path.join(out, f"ep{ep:03d}_pause_step{k}.jpg"), rec.frames[-1])
+            log = run_place(arm, policy, vial, top, a.max_delta, not a.sim, a.tip_dz / 100, a.pause_release, snap)
             if rec:
                 rec.close()
             if a.sim:                                # sim: the env's own success test

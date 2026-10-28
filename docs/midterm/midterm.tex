@@ -1,0 +1,89 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{graphicx}
+\usepackage{url}
+
+\begin{document}
+
+\title{Failure-Guided Sim2Real2Sim: Sim-to-Real Pick-and-Place on the SO-101}
+\author{\IEEEauthorblockN{Yusuf Shaikh}\IEEEauthorblockA{CS6341 Robotics, Group 5}}
+\maketitle
+
+\section{Sim-to-Real Pick-and-Place on the SO-101}
+
+\textbf{Task.} The SO-101 arm picks up a 50\,mL tube lying on the mat at an arbitrary position and heading, and stands
+it upright in a slot of a 4-hole rack (12$\times$12$\times$7.9\,cm, 45\,mm holes). The only sensors are the servo
+encoders and one fixed overhead webcam; there is no force or tactile sensing.
+
+\textbf{Simulation and policies.} We built a MuJoCo~\cite{todorov2012mujoco} model of the arm, mat, tube and the real
+rack. The gripper's force limit matches the 50\,\% torque cap LeRobot~\cite{cadene2024lerobot} sets on the real servo, which
+also makes the simulated jaw close at the real speed. A \emph{lift} policy is trained with PPO~\cite{schulman2017ppo}.
+The \emph{place} policy copies a hand-written pick-and-place script by behaviour cloning, from 2{,}732 successful
+demonstrations; its 37 inputs are joint angles and speeds, the tip pose, the tube pose, the target slot and the episode's
+progress.
+
+\textbf{What the real arm knows.} In sim the policy sees the true tube pose; the real arm does not. Before each attempt
+the webcam finds the tube and rack with classical vision: an ArUco marker~\cite{garrido2014aruco} fixes the camera's
+pose, the image is warped to a top-down view, and colour masks give the tube (4--5\,mm, $<$3$^\circ$ error) and the
+rack. While the tube is held, a tracker moves its estimate with the tip, computed from the 12-bit encoders.
+Every policy is scored in simulation through this same pipeline (the ``real-arm view'').
+On the arm, a self-collision guard, a joint lead limit and a one-try stop wrap the policy.
+
+\textbf{Automatic failure detection.} After each real attempt the arm swings aside and the webcam checks for a standing
+blue cap within 2.5\,cm of the slot. Failures are labelled from the jaw readings alone (missed grasp, dropped, not in
+slot, never let go). The scene as the camera saw it and the outcome are logged.
+
+\textbf{Failure-guided loop.} Each logged failure is rebuilt as a sim scene and jittered (tube $\pm$1\,cm and
+$\pm$10$^\circ$, rack $\pm$5\,mm and $\pm$2$^\circ$). The script then records new demonstrations there, the policy is
+retrained, and the best of three copies is chosen on validation scenes. Inspired by
+Fail2Progress~\cite{fail2progress}, we compare three sources for the extra scenes at matched compute (1{,}500 scenes):
+(A) uniform random, (B) the policy's own sim failures, (C) real failures.
+
+\begin{table}[t]
+\caption{Place policy, \% placed in sim, real-arm view unless noted. Validation picks the copy; test scenes are held out.}
+\label{tab:place}
+\centering
+\begin{tabular}{lcccc}
+\hline
+ & Random & Near & Test & Test \\
+ & val. & failures & (true) & (real view) \\
+\hline
+place-v2 (base) & 75.0 & 58.0 & 89.0 & 77.5 \\
+A: + random scenes$^*$ & 67.7 & 52.7 & -- & -- \\
+B: + sim failures$^*$ & 73.1 & 58.8 & -- & -- \\
+place-v3 (best of B) & \textbf{76.5} & \textbf{62.5} & \textbf{89.5} & \textbf{78.5} \\
+\hline
+\multicolumn{5}{l}{$^*$mean of three copies}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{real_place.jpg}
+\caption{First fully automatic real pick-and-place (place-v3): rack and tube located by the webcam, success judged by the
+webcam (cap 0.6\,cm from the slot centre).}
+\label{fig:realplace}
+\end{figure}
+
+\textbf{Results so far.} In simulation, one round of condition B beat condition A on both validation sets
+(Table~\ref{tab:place}); its best copy, place-v3, places 78.5\,\% of held-out scenes in the real-arm view. The lift
+policy lifts 61/100 held-out scenes in the real-arm view. On the real arm we have logged 52 lift attempts (19 lifted)
+and 22 place attempts (3 placed), including the first fully automatic success (Fig.~\ref{fig:realplace}). The main
+real failure modes are: (1) with the cap toward the robot, the jaws land on the cap's edge and push the tube away; (2)
+calibration drift after hardware changes, where a 1.5--2\,cm offset between where the camera sees the tube and where
+the arm believes its tip is makes grasps miss.
+
+\textbf{Next steps.} (1) Check that the camera and the arm agree, by touching a detected tube with the arm, at the start
+of every session, and recalibrate if they differ by more than 1\,cm. (2) Collect a batch of real attempts with mixed tube headings and run round C. Then compare A, B
+and C on the same real scenes, which is the project's main experiment. (3) Fix the failure labeller for the slow real
+jaw, which currently reads some missed grasps as drops. (4) Improve the grip, with higher-friction jaw tips and a grip
+point less sensitive to camera error, and extend to rack positions anywhere on the mat.
+
+\begin{thebibliography}{5}
+\bibitem{todorov2012mujoco} E. Todorov, T. Erez, and Y. Tassa, ``MuJoCo: A physics engine for model-based control,'' in \emph{Proc. IEEE/RSJ Int. Conf. Intelligent Robots and Systems (IROS)}, 2012, pp. 5026--5033.
+\bibitem{cadene2024lerobot} R. Cadene \emph{et al.}, ``LeRobot: State-of-the-art machine learning for real-world robotics in PyTorch,'' \url{https://github.com/huggingface/lerobot}, 2024.
+\bibitem{schulman2017ppo} J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, ``Proximal policy optimization algorithms,'' \emph{arXiv preprint arXiv:1707.06347}, 2017.
+\bibitem{garrido2014aruco} S. Garrido-Jurado, R. Mu\~noz-Salinas, F. J. Madrid-Cuevas, and M. J. Mar\'in-Jim\'enez, ``Automatic generation and detection of highly reliable fiducial markers under occlusion,'' \emph{Pattern Recognition}, vol. 47, no. 6, pp. 2280--2292, 2014.
+\bibitem{fail2progress} Y. Huang, N. Alvina, M. D. Shanthi, and T. Hermans, ``Fail2Progress: Learning from real-world robot failures with Stein variational inference,'' in \emph{Proc. Conf. Robot Learning (CoRL)}, PMLR vol. 305, 2025, pp. 5581--5605.
+\end{thebibliography}
+
+\end{document}
