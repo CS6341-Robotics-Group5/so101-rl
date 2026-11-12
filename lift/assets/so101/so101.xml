@@ -200,7 +200,8 @@
                 <!-- Frame gripperframe -->
                 <site group="3" name="gripperframe" pos="0.012 -0.000218 -0.098127" quat="1 0 1 0"/>
                 <!-- Camera mount -->
-                <body name="camera_mount">
+                <!-- ours: turned 180 deg about the gripper's long axis, the lab follower's holder sits on the other side -->
+                <body name="camera_mount" quat="0 0 0 1">
                   <camera name="wrist_cam" mode="fixed" pos="-0.00296 0.05436 -0.05310"
                     quat="0.958280 -0.285792 -0.001556 0.004547" fovy="61"/>
                   <geom type="mesh" mass="0.012" class="visual" pos="0 -0.000218 0.00095" quat="0 1 0 0"
