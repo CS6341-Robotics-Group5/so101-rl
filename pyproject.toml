@@ -12,5 +12,5 @@ dependencies = [
     "tensorboard",
     "jupyter",
     "ipykernel",
-    "lerobot[feetech]>=0.4.4",
+    "lerobot[feetech,viz,dataset]>=0.4.4",
 ]

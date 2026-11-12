@@ -160,3 +160,27 @@ Rack and servo calibration unchanged since 10-27. Added `real_place.py --pause-r
 **Place totals:** 38 logged attempts, 5 placed (10-27/28: 16 attempts, 2 placed).
 
 **Next (home).** Camera check of the held tube before lowering: detect the upright tube's blue cap from above (as `detect_placed` does for a placed tube) and correct the tracker's in-hand offset, so the policy re-aims (sim-test with simulated detection first). Sim-replay each real failure to separate policy failures (kept for condition C) from sim-to-real-gap failures. Fix `loop.py` (base demos file, narrow vs wide judging) and the labeller. Then condition C. Extension idea: [mimicgen.md](mimicgen.md).
+
+## Session 8 · 2026-11-10 · new leader and follower arms, 30 teleoperated demos
+
+New direction: one recorded demo handed to language models (`oneshot/llm_control.py`), with SmolVLA fine-tuned on
+the same 30 demos as the trained comparison. Both new arms came preassembled with servo ids 1–6 at 1 Mbaud, so
+`lerobot-setup-motors` was skipped. Leader: 5 V servos, id `lab_leader`. Follower: 12 V servos on a 12 V supply,
+id `lab_follower2` (the old arm's `lab_follower` calibration is untouched). Calibration files backed up in
+`lift/calibration/`. Added LeRobot's `viz` and `dataset` extras.
+
+| Problem | How it showed up | Fix |
+|---|---|---|
+| Leader gripper range 2046–2048 | Trigger not moved during calibration | Re-ran with the trigger squeezed: 2041–3242 |
+| "Input voltage error" on leader id 6 | After calibration, while disconnecting | All servos read 4.9–5.0 V afterwards (limit 4.0): a momentary dip; reseat the barrel plug / gripper cable if it returns |
+| Record loop at 14–20 Hz instead of 30 | Warning at the start of recording | Live viewer is heavy on the laptop: record with `--display_data=false` if it persists |
+
+**Data.** `~/.cache/huggingface/lerobot/yusuf/so101_place_20261110_133722`: 30 episodes, 15–33 s, 30 fps, front
+(webcam, index 0) and wrist (index 1) cameras at 640×480, task "Pick up the tube and place it upright in the
+rack". Rack fixed, always the hole nearest the robot; tube position and heading varied (mostly between the rack and
+the robot). All 30 end with the tube standing in the slot; each has one grasp and one release. Forward kinematics
+with the old arm's `real_cal.json` puts the grasps at 0.6–1.2 cm tip height and every release at about
+29 / 8.5 / 10–16 cm, so the old offsets are roughly right for the new arm.
+
+**Next.** Tape the setup (base, rack, webcam) and 10 test spots with cap arrows; run `llm_control.py` with the
+chosen models on those spots; fine-tune SmolVLA on a GPU (Jetson Thor or Colab) and test it on the same spots.

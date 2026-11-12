@@ -16,3 +16,9 @@ lift/real_runs/**/*.mp4
 lift_and_place/real_runs/*-sim/
 lift_and_place/real_runs/**/*.mp4
 docs/
+lift_and_place/outputs/
+.env
+!oneshot/runs/
+oneshot/runs/**/*.mp4
+oneshot/runs/**/*.jpg
+.DS_Store
