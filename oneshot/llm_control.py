@@ -299,6 +299,8 @@ def dls(q, target, axis):
 
 def go(arm, goal, seconds):
     """Checked joint-space move: refuses paths through the floor or into the arm itself. Returns an error or None."""
+    if not np.all(np.isfinite(goal)):          # the model's JSON can carry NaN/Infinity, which pass every < check
+        return "refused: not a number"
     start = arm.read()
     path = [start + s * (goal - start) for s in np.linspace(0, 1, 10)]
     if min(100 * KIN(q)[0][2] for q in path) < FLOOR:
