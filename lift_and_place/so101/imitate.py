@@ -39,7 +39,7 @@ WAIT = 0.3            # pauses (gripper closing, settling) cut to at most 0.3 s
 NOISE = 0.1           # jiggle the executed action, record the clean one: the copy also learns to correct mistakes
 GAMMA = 0.98          # PPO's discount, for the value targets
 DEMO_SEEDS = 100_000  # demo scenes start here: never training (0+) or test (10000+) scenes
-DT = SUBSTEPS / 240
+DT = SUBSTEPS / 240   # seconds per policy step (physics runs at 240 Hz)
 
 
 class NoPrevAction(BaseFeaturesExtractor):
@@ -47,24 +47,28 @@ class NoPrevAction(BaseFeaturesExtractor):
     copy that sees the previous action learns "repeat it" instead of where the vial is ("copycat"): 7/50 with
     it, vs 17/50 when it was noisy enough to be unreliable."""
 
+    # Lives inside the saved policy (SB3 pickles the features extractor class), so its name must not change.
+
     def __init__(self, observation_space):
         super().__init__(observation_space, observation_space.shape[0] - 6)   # 37 inputs -> 31 features
 
     def forward(self, obs):           # SB3 runs this before the policy's MLP; obs is a (batch, 37) tensor
-        return torch.cat([obs[:, :24], obs[:, 30:]], dim=1)
+        return torch.cat([obs[:, :24], obs[:, 30:]], dim=1)   # keep 0-23 and 30-36, drop 24-29
 
 
 def script_timeline(seed, scene=None):
-    """scripted_place's targets as (times, targets) knots for linear interpolation."""
-    e = PlaceEnv()
-    e.reset(seed=seed, options={"scene": scene})      # same seed (and scene) -> same scene as the demo() replay below
-    d = e.data
-    runs = [[d.ctrl.copy(), d.time]]                  # each new target and when the script set it
-    def rec(dd):                                      # called during the script: log targets whenever they change
-        if np.any(dd.ctrl != runs[-1][0]):
-            runs.append([dd.ctrl.copy(), dd.time])
-    scripted_place(e.model, d, e.slot, record=rec)
-    starts = [t for _, t in runs] + [d.time]
+    """scripted_place's targets as (times, targets) knots for linear interpolation.
+
+    A knot is one (time, value) point; np.interp draws straight lines between them."""
+    env = PlaceEnv()
+    env.reset(seed=seed, options={"scene": scene})    # same seed (and scene) -> same scene as the demo() replay below
+    data = env.data
+    runs = [[data.ctrl.copy(), data.time]]            # each new target and when the script set it
+    def record_change(sim_data):                      # called during the script: log targets whenever they change
+        if np.any(sim_data.ctrl != runs[-1][0]):
+            runs.append([sim_data.ctrl.copy(), sim_data.time])
+    scripted_place(env.model, data, env.slot, record=record_change)
+    starts = [start for _, start in runs] + [data.time]
     # rebuild the time axis with every gap between target changes capped at WAIT (shortens long pauses)
     times = np.concatenate([[0.0], np.cumsum(np.minimum(np.diff(starts), WAIT))])
     return times[:-1], np.array([c for c, _ in runs])
@@ -74,38 +78,38 @@ def demo(seed, noise=NOISE, scene=None):
     """One recorded episode of scene `seed` (parts replaced by `scene`, see PlaceEnv.reset): (observations, actions,
     discounted returns), or None if it failed."""
     times, targets = script_timeline(seed, scene)
-    e = PlaceEnv()
-    obs, _ = e.reset(seed=seed, options={"scene": scene})
+    env = PlaceEnv()
+    obs, _ = env.reset(seed=seed, options={"scene": scene})
     rng = np.random.default_rng(seed)
-    O, A, R = [], [], []
-    for k in range(e.episode_steps):
-        t = (k + 1) * DT * SPEED                      # where on the (sped-up) script timeline the next step lands
-        target = np.array([np.interp(t, times, targets[:, j]) for j in range(6)])
+    observations, actions, rewards = [], [], []
+    for step in range(env.episode_steps):
+        script_time = (step + 1) * DT * SPEED         # where on the (sped-up) script timeline the next step lands
+        target = np.array([np.interp(script_time, times, targets[:, joint]) for joint in range(6)])   # 6 targets, rad
         # the tracker: the action that moves the current targets toward the timeline's (env scales it by MAX_DELTA)
-        a = np.clip((target - e.data.ctrl) / MAX_DELTA, -1, 1)
-        O.append(obs)                                 # one training pair: what the policy would see ...
-        A.append(a)                                   # ... and the clean action the expert chose for it
-        obs, r, done, truncated, info = e.step(np.clip(a + noise * rng.standard_normal(6), -1, 1))
-        R.append(r)
+        action = np.clip((target - env.data.ctrl) / MAX_DELTA, -1, 1)
+        observations.append(obs)                      # one training pair: what the policy would see ...
+        actions.append(action)                        # ... and the clean action the expert chose for it
+        obs, reward, done, truncated, info = env.step(np.clip(action + noise * rng.standard_normal(6), -1, 1))
+        rewards.append(reward)
         if done or truncated:
             break
     if not info["is_success"]:                        # only copy episodes that worked
         return None
-    G = np.zeros(len(R))
-    for i in reversed(range(len(R))):                 # discounted return, computed backwards from the last step
-        G[i] = R[i] + GAMMA * (G[i + 1] if i + 1 < len(R) else 0.0)
-    return np.array(O), np.array(A), G
+    returns = np.zeros(len(rewards))
+    for i in reversed(range(len(rewards))):           # discounted return, computed backwards from the last step
+        returns[i] = rewards[i] + GAMMA * (returns[i + 1] if i + 1 < len(rewards) else 0.0)
+    return np.array(observations), np.array(actions), returns
 
 
-def collect(n, workers=8, scenes=None, first_seed=DEMO_SEEDS):
-    """Try n scenes in parallel and keep the successful episodes. scenes: a list of n scene dicts (fail2sim.py)
-    to use instead of fully random ones."""
-    jobs = [(first_seed + i, NOISE, scenes[i] if scenes else None) for i in range(n)]
-    with Pool(workers) as p:                          # one process per CPU core: each demo is an independent episode
-        demos = [d for d in p.starmap(demo, jobs) if d is not None]
+def collect(n_scenes, workers=8, scenes=None, first_seed=DEMO_SEEDS):
+    """Try n_scenes scenes in parallel and keep the successful episodes. scenes: a list of n_scenes scene dicts
+    (fail2sim.py) to use instead of fully random ones. Returns a dict of arrays, one row per step."""
+    jobs = [(first_seed + i, NOISE, scenes[i] if scenes else None) for i in range(n_scenes)]   # demo() arguments
+    with Pool(workers) as pool:                       # one process per CPU core: each demo is an independent episode
+        demos = [episode for episode in pool.starmap(demo, jobs) if episode is not None]
     obs, actions, returns = (np.concatenate(x) for x in zip(*demos))   # flatten episodes into one table of steps
     return {"obs": obs.astype(np.float32), "actions": actions.astype(np.float32),
-            "returns": returns.astype(np.float32), "episodes": len(demos), "tried": n}
+            "returns": returns.astype(np.float32), "episodes": len(demos), "tried": n_scenes}
 
 
 def pretrain(model, norm, demos, epochs=100, std=0.1):
@@ -115,24 +119,25 @@ def pretrain(model, norm, demos, epochs=100, std=0.1):
 
     What it optimizes: mean squared error between the actor's mean action and the demo action (the BC loss),
     plus a tiny-weighted MSE between the critic's value and the demo's discounted return. No reward, no rollouts."""
-    O = demos["obs"]
+    raw_obs = demos["obs"]
     # VecNormalize scales each input to ~zero mean, unit variance; set its statistics from the demo data
-    norm.obs_rms.mean, norm.obs_rms.var, norm.obs_rms.count = O.mean(0), O.var(0), len(O)
-    pol = model.policy
-    o = torch.tensor(norm.normalize_obs(O), dtype=torch.float32)
-    a, g = torch.tensor(demos["actions"]), torch.tensor(demos["returns"])
-    opt = torch.optim.Adam(pol.parameters(), lr=1e-3)
-    for epoch in range(epochs):
-        for b in torch.randperm(len(o)).split(512):   # shuffled minibatches of 512 steps
+    norm.obs_rms.mean, norm.obs_rms.var, norm.obs_rms.count = raw_obs.mean(0), raw_obs.var(0), len(raw_obs)
+    policy = model.policy
+    obs = torch.tensor(norm.normalize_obs(raw_obs), dtype=torch.float32)   # the network sees normalized inputs
+    actions, returns = torch.tensor(demos["actions"]), torch.tensor(demos["returns"])
+    optimizer = torch.optim.Adam(policy.parameters(), lr=1e-3)
+    for epoch in range(epochs):         # an epoch = one pass over every recorded step
+        for batch in torch.randperm(len(obs)).split(512):   # shuffled minibatches of 512 steps
             # run the PPO network by hand: features -> shared MLP -> actor head (action) and critic head (value)
-            latent_pi, latent_vf = pol.mlp_extractor(pol.extract_features(o[b]))
-            loss_pi = ((pol.action_net(latent_pi) - a[b]) ** 2).mean()
-            loss_vf = ((pol.value_net(latent_vf).squeeze(-1) - g[b]) ** 2).mean()
-            opt.zero_grad()
+            # (extract_features applies NoPrevAction, so the previous action never reaches the network)
+            latent_pi, latent_vf = policy.mlp_extractor(policy.extract_features(obs[batch]))
+            loss_pi = ((policy.action_net(latent_pi) - actions[batch]) ** 2).mean()
+            loss_vf = ((policy.value_net(latent_vf).squeeze(-1) - returns[batch]) ** 2).mean()
+            optimizer.zero_grad()       # clear last batch's gradients, backprop this loss, take one Adam step
             (loss_pi + 1e-4 * loss_vf).backward()   # returns are ~100x the actions: keep the actor in charge
-            opt.step()
+            optimizer.step()
     with torch.no_grad():             # PPO's policy is a Gaussian around action_net's output; this sets its width
-        pol.log_std.fill_(np.log(std))
+        policy.log_std.fill_(np.log(std))
     return loss_pi.item(), loss_vf.item()
 
 

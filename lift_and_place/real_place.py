@@ -7,7 +7,7 @@
 Rack: on the mat, sides square with it, its near edge 11.2 cm in front of the mat's near edge, its right side 8 cm
 left of the centre line (the sim's spot; training moved it +-2 cm / +-1 cm). Slots: 0 near-right, 1 far-right,
 2 near-left, 3 far-left. The vial on the right half of the mat, at least 1 cm from the rack.
-Sim with the real-arm view (tracked_place.py): place-v2 places 77.5 % (docs/place-ledger.md).
+Sim with the real-arm view (tracked_place.py): place-v2 places 77.5 % (docs/1-real2sim2real/place-ledger.md).
 
 How this fits: the last step of the pipeline (scene -> PlaceEnv -> scripted demo -> behaviour cloning -> policy/ ->
 tracked_place.py -> here). The same control loop drives either the real arm (real.RealArm) or a sim stand-in
@@ -42,12 +42,12 @@ STEPS = 600                            # 10 s, as in training
 
 class PlaceSimArm:
     """PlaceEnv's scene (vial + rack) behind real.py's arm interface."""
-    realtime = False
+    realtime = False                   # run as fast as possible: no need to wait 1/60 s per step in sim
 
     def __init__(self, seed):
         self.env = PlaceEnv()
         self.env.reset(seed=seed)
-        self.m, self.d = self.env.model, self.env.data
+        self.m, self.d = self.env.model, self.env.data   # MuJoCo model (fixed description) and data (current state)
 
     def read(self):                    # joint angles rounded to encoder ticks, like the real servos report
         return np.round(self.d.qpos[self.env.qadr] / TICK) * TICK
@@ -68,98 +68,106 @@ class Guard(real.SelfGuard):
         super().__init__()
         self.skip = {self.m.body("moving_jaw_so101_v1").id, self.m.body("wrist").id}
 
-    def __call__(self, q):
-        """True if pose q would bring two robot links within the margin, skipping the jaw-wrist pair. Checked in a
-        private copy of the scene (geom margin 2 cm, so near misses count as contacts) before commanding q."""
-        self.d.qpos[:6] = q
+    def __call__(self, joint_angles):
+        """True if pose joint_angles would bring two robot links within the margin, skipping the jaw-wrist pair.
+        Checked in a private copy of the scene (geom margin 2 cm, so near misses count as contacts) before
+        commanding it."""
+        self.d.qpos[:6] = joint_angles
         mujoco.mj_fwdPosition(self.m, self.d)          # pose the model at q and run collision detection, no time step
-        b = self.m.geom_bodyid[self.d.contact.geom[:self.d.ncon]]   # each contact's geom pair -> body pair
-        return any(x in real.ROBOT and y in real.ROBOT and {x, y} != self.skip for x, y in b)
+        body_pairs = self.m.geom_bodyid[self.d.contact.geom[:self.d.ncon]]   # each contact's geom pair -> body pair
+        return any(body_a in real.ROBOT and body_b in real.ROBOT and {body_a, body_b} != self.skip
+                   for body_a, body_b in body_pairs)
 
 
 def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None):
     """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, 600 steps, and one grasp try.
     tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
-    not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial)."""
+    not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial).
+    Returns the per-step log (joint angles, targets, actions, vial estimate, loop time) as arrays."""
     kin, guard, tracker = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm)
     target = arm.read().copy()
-    q_prev, t_prev, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
+    prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
     try:
-        for t in range(STEPS):
-            t0 = time.perf_counter()
-            q = arm.read()
-            dt = (t0 - t_prev) if arm.realtime else real.DT
-            qvel, t_prev = (q - q_prev) / max(dt, 1e-3), t0   # velocity from successive readings (servos give none)
-            tip, R = kin(q)                                    # forward kinematics: where the tip is, from q
+        for step in range(STEPS):
+            step_start = time.perf_counter()
+            joint_angles = arm.read()
+            dt = (step_start - prev_time) if arm.realtime else real.DT   # seconds since the last reading
+            # velocity from successive readings (servos give none)
+            joint_vel, prev_time = (joint_angles - prev_joint_angles) / max(dt, 1e-3), step_start
+            tip, tip_rotation = kin(joint_angles)              # forward kinematics: where the tip is, from q
             tip = tip + [0, 0, tip_dz]
-            pos, axis = tracker.update(q, q_prev, target, tip, R)
-            q_prev = q
+            pos, axis = tracker.update(joint_angles, prev_joint_angles, target, tip, tip_rotation)
+            prev_joint_angles = joint_angles
             # same 37 inputs as in training; t / STEPS is the clock (episode progress)
-            action = policy(place_obs(q, qvel, tip, pos, axis, prev_action, slot_top, t / STEPS))
-            new = np.clip(target + max_delta * action, real.LO, real.HI)   # as PlaceEnv.step: nudge targets
-            new[:5] = np.clip(new[:5], q[:5] - real.LEAD, q[:5] + real.LEAD)
-            if guard(new):                          # would self-collide: hold the arm joints, still let the jaw move
-                new[:5] = target[:5]
-            closed |= q[5] < -0.1                   # closed on nothing
+            action = policy(place_obs(joint_angles, joint_vel, tip, pos, axis, prev_action, slot_top, step / STEPS))
+            # the action (each in -1..1) moves each joint's target by up to max_delta rad, inside the joint limits
+            new_target = np.clip(target + max_delta * action, real.LO, real.HI)   # as PlaceEnv.step: nudge targets
+            # keep each arm target within LEAD rad of the measured angle (targets may not run far ahead of the joint)
+            new_target[:5] = np.clip(new_target[:5], joint_angles[:5] - real.LEAD, joint_angles[:5] + real.LEAD)
+            if guard(new_target):                   # would self-collide: hold the arm joints, still let the jaw move
+                new_target[:5] = target[:5]
+            closed |= joint_angles[5] < -0.1        # closed on nothing
             # about to let go (the jaw target leaves 'closed'; it moves <= MAX_DELTA a step, so test the crossing of 0,
             # not a jump past 0.3): hold so a person can measure
-            if pause_release and target[5] < 0 <= new[5]:
+            if pause_release and target[5] < 0 <= new_target[5]:
                 arm.write(target)
                 if on_pause:                        # e.g. save a camera picture of the held tube
                     on_pause(len(log["q"]))
-                real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
+                real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)   # drop keys pressed earlier
                 input("  holding before release: note how far the tube is from the hole's centre, then Enter lets go ")
                 pause_release = False
-            if closed and new[5] > 0.3:             # reopening after an empty close = the policy retrying: stop
+            if closed and new_target[5] > 0.3:      # reopening after an empty close = the policy retrying: stop
                 print("  missed the grasp: stopping (one try)")
                 break
-            target = new
+            target = new_target
             arm.write(target)
             prev_action = action
-            for k, v in zip(log, (q, target, action, np.concatenate([pos, axis]), dt)):
-                log[k].append(v)
+            for key, value in zip(log, (joint_angles, target, action, np.concatenate([pos, axis]), dt)):
+                log[key].append(value)
             if arm.realtime:                        # hold the 60 Hz rate the policy was trained at
-                time.sleep(max(0, real.DT - (time.perf_counter() - t0)))
+                time.sleep(max(0, real.DT - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
     return {k: np.array(v) for k, v in log.items()}
 
 
-def rack_pose(m, d):
+def rack_pose(model, data):
     """The sim rack's near-right corner (x, y) and turn (rad)."""
-    b = d.body("rack")
-    R = b.xmat.reshape(3, 3)
-    return b.xpos[:2].copy(), float(np.arctan2(R[1, 0], R[0, 0]))
+    rack_body = data.body("rack")
+    rotation = rack_body.xmat.reshape(3, 3)
+    # yaw (turn about the vertical axis) from the rotation matrix's first column
+    return rack_body.xpos[:2].copy(), float(np.arctan2(rotation[1, 0], rotation[0, 0]))
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--sim", action="store_true", help="sim arm in PlaceEnv's scene (true vial pose, random slot)")
-    p.add_argument("--port")
-    p.add_argument("--id", default="lab_follower")
-    p.add_argument("--camera", default="0", help="camera index for the vial")
-    p.add_argument("--slot", type=int, default=0, help="target slot: 0 near-right, 1 far-right, 2 near-left, 3 far-left")
-    p.add_argument("--episodes", type=int, default=1)
-    p.add_argument("--policy", default="policy")
-    p.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
-    p.add_argument("--rack", type=float, nargs=2, metavar=("FWD_CM", "LEFT_CM"),
-                   help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
-    p.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
-    p.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
-    a = p.parse_args()
-    policy = load_policy(os.path.join(HERE, a.policy))
-    out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if a.sim else ""))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--sim", action="store_true", help="sim arm in PlaceEnv's scene (true vial pose, random slot)")
+    parser.add_argument("--port")
+    parser.add_argument("--id", default="lab_follower")
+    parser.add_argument("--camera", default="0", help="camera index for the vial")
+    parser.add_argument("--slot", type=int, default=0, help="target slot: 0 near-right, 1 far-right, 2 near-left, 3 far-left")
+    parser.add_argument("--episodes", type=int, default=1)
+    parser.add_argument("--policy", default="policy")
+    parser.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
+    parser.add_argument("--rack", type=float, nargs=2, metavar=("FWD_CM", "LEFT_CM"),
+                        help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
+    parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
+    parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
+    args = parser.parse_args()
+    policy = load_policy(os.path.join(HERE, args.policy))
+    out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if args.sim else ""))
     os.makedirs(out)
     trials = open(os.path.join(out, "trials.csv"), "w", newline="")
     writer = csv.writer(trials)
     # one row per attempt: the scene (all from the camera on the real arm) + the outcome. fail2sim.py reads this
     writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
                      "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
-    cam_state, results, arm = {}, [], None if a.sim else real.RealArm(a.port, a.id)
+    # cam_state: filled by real.vial_from_args: the open camera (cap), its calibration (cam), the last frame
+    cam_state, results, arm = {}, [], None if args.sim else real.RealArm(args.port, args.id)
     try:
-        for ep in range(a.episodes):
-            if a.sim:
+        for ep in range(args.episodes):
+            if args.sim:
                 arm = PlaceSimArm(seed=20_000 + ep)              # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
                 corner, yaw = rack_pose(arm.m, arm.d)
@@ -168,55 +176,59 @@ def main():
             else:
                 real.to_park(arm)
                 input(f"\nEpisode {ep}: vial on the right half, rack on its mark, hands clear, then Enter. ")
-                vial = real.vial_from_args(argparse.Namespace(vial=None, camera=a.camera), arm, cam_state)
+                vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
                 if vial is None:
                     print("no vial found; skipping")
                     continue
-                slot = a.slot
+                slot = args.slot
                 rack = vision.detect_rack(cam_state["frame"], cam_state["cam"])   # same frame the vial came from
                 if rack is None:
                     print("no rack found; skipping")
                     continue
                 corner, yaw, _ = rack
-                if a.rack:                          # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
-                    corner = np.array(a.rack) / 100 + real.PAN_XY
-                top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])
-                rf, rl = 100 * (corner - real.PAN_XY)
-                print(f"episode {ep}: {real.describe(*vial)}; rack corner {rf:.1f} fwd {rl:.1f} left, "
+                if args.rack:                       # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
+                    corner = np.array(args.rack) / 100 + real.PAN_XY
+                top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])   # the target slot's top centre
+                # PAN_XY: the shoulder-pan axis, so these read as cm forward / left of the arm's base
+                rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
+                print(f"episode {ep}: {real.describe(*vial)}; rack corner {rack_fwd:.1f} fwd {rack_left:.1f} left, "
                       f"turned {np.degrees(yaw):.0f} deg; slot {slot}")
                 real.move(arm, [*real.HOME[:5], 0.0], 2.0)
             rec = real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
             snap = None
             if rec:                                 # at the pause: the held tube as the camera sees it (the recorder's
-                snap = lambda k, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
-                    os.path.join(out, f"ep{ep:03d}_pause_step{k}.jpg"), rec.frames[-1])
-            log = run_place(arm, policy, vial, top, a.max_delta, not a.sim, a.tip_dz / 100, a.pause_release, snap)
+                snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
+                    os.path.join(out, f"ep{ep:03d}_pause_step{step}.jpg"), rec.frames[-1])
+            log = run_place(arm, policy, vial, top, args.max_delta, not args.sim, args.tip_dz / 100, args.pause_release,
+                            snap)
             if rec:
                 rec.close()
-            if a.sim:                                # sim: the env's own success test
-                ok, note, dist = is_placed(arm.m, arm.d, slot, arm.env.slot0), "", np.nan
+            if args.sim:                             # sim: the env's own success test
+                placed, note, dist = is_placed(arm.m, arm.d, slot, arm.env.slot0), "", np.nan
             else:                                    # real: swing aside, then the camera judges; a person confirms
                 real.to_park(arm)
                 dist, _ = vision.detect_placed(vision.grab(cam_state["cap"]), cam_state["cam"], top[:2])
                 guess = dist is not None and dist < vision.PLACED_TOL
                 seen = "no standing vial seen" if dist is None else f"cap {100 * dist:.1f} cm from the slot"
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
-                ans = input(f"Vial standing in the slot? [{'Y/n' if guess else 'y/N'}] (auto: {seen}) ")
-                ok = ans.strip().lower().startswith("y") if ans.strip() else guess
+                answer = input(f"Vial standing in the slot? [{'Y/n' if guess else 'y/N'}] (auto: {seen}) ")
+                placed = answer.strip().lower().startswith("y") if answer.strip() else guess   # Enter keeps the guess
                 note = input("Note (where it went wrong; Enter to skip): ").strip()
                 dist = np.nan if dist is None else dist
-            what = label(log, ok)
+            what = label(log, placed)
             print(f"  {what}")
-            results.append(ok)
+            results.append(placed)
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)
-            fwd, left = 100 * (vial[0][:2] - real.PAN_XY)
-            rf, rl = 100 * (corner - real.PAN_XY)
-            writer.writerow([ep, slot, f"{fwd:.1f}", f"{left:.1f}", f"{np.degrees(np.arctan2(vial[1][1], vial[1][0])):.0f}",
-                             f"{rf:.1f}", f"{rl:.1f}", f"{np.degrees(yaw):.1f}", f"{100 * dist:.1f}", what, int(ok), note])
-            trials.flush()
-            print(f"  {'placed' if ok else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
+            vial_fwd, vial_left = 100 * (vial[0][:2] - real.PAN_XY)
+            rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
+            writer.writerow([ep, slot, f"{vial_fwd:.1f}", f"{vial_left:.1f}",
+                             f"{np.degrees(np.arctan2(vial[1][1], vial[1][0])):.0f}",   # cap direction (deg)
+                             f"{rack_fwd:.1f}", f"{rack_left:.1f}", f"{np.degrees(yaw):.1f}", f"{100 * dist:.1f}",
+                             what, int(placed), note])
+            trials.flush()                           # write each row now, so a crash keeps the finished trials
+            print(f"  {'placed' if placed else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
     finally:
-        if not a.sim and arm is not None:
+        if not args.sim and arm is not None:
             real.to_park(arm)
             arm.close()
     print(f"\n{sum(results)}/{len(results)} placed -> {out}")

@@ -27,18 +27,23 @@ ACTION_COST = 0.001
 
 
 def reach_reward(tip, target, action):
+    """Reward for one reach step. tip and target are xyz in metres; action is the 6 numbers in [-1, 1]."""
     # Reward is the learning signal RL maximizes. Here: closer is better (negative distance), and a small
     # penalty on big actions discourages wild, energy-wasting moves.
     return -np.linalg.norm(tip - target) - ACTION_COST * np.sum(action ** 2)
 
 
 def reach_obs(qpos, qvel, tip, target, prev_action):
+    """Pack what the policy sees into one float32 vector (27 numbers)."""
     # The observation is everything the policy gets to see. target - tip is redundant but handy: it hands the
     # network the direction to move directly. prev_action helps it act smoothly. 6+6+3+3+3+6 = 27 numbers.
     return np.concatenate([qpos, qvel, tip, target, target - tip, prev_action]).astype(np.float32)
 
 
 class ReachEnv(gym.Env):
+    """Move the gripper tip to a random target point. The base class LiftEnv builds on."""
+
+    # rgb_array: render() returns an image array (no window). render_fps is the playback rate for videos.
     metadata = {"render_modes": ["rgb_array"], "render_fps": 60}
 
     def __init__(self, render_mode=None, episode_steps=300):   # 300 steps at 60 Hz = a 5 s episode
@@ -46,8 +51,8 @@ class ReachEnv(gym.Env):
         self.data = mujoco.MjData(self.model)
         # qpos and qvel are flat arrays for the whole scene (vials too). Look up where each arm joint lives.
         # They need separate indexes: a freejoint uses 7 qpos slots (quaternion) but only 6 qvel slots.
-        self.qadr = np.array([self.model.joint(j).qposadr[0] for j in ARM])
-        self.vadr = np.array([self.model.joint(j).dofadr[0] for j in ARM])
+        self.qadr = np.array([self.model.joint(joint_name).qposadr[0] for joint_name in ARM])
+        self.vadr = np.array([self.model.joint(joint_name).dofadr[0] for joint_name in ARM])
         self.lo, self.hi = self.model.actuator_ctrlrange.T.copy()   # allowed range of each servo target
         self.tip = self.model.site("gripperframe").id   # a site = a named point; this one sits between the jaws
         self.render_mode, self.episode_steps = render_mode, episode_steps
@@ -57,31 +62,38 @@ class ReachEnv(gym.Env):
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, (27,), np.float32)
         self._renderer = None
 
-    def _fk(self, q):
+    def _fk(self, joint_angles):
+        """Forward kinematics: 6 joint angles (rad) -> tip xyz (m). Used by the sampler to pick reachable targets."""
         # Forward kinematics (joint angles -> tip position) without simulating any time passing.
-        self.data.qpos[self.qadr] = q
+        # Note: this overwrites the arm's qpos; reset() sets the real start pose right after.
+        self.data.qpos[self.qadr] = joint_angles
         mujoco.mj_kinematics(self.model, self.data)
         return self.data.site_xpos[self.tip].copy()
 
     def _obs(self):
-        d = self.data
-        return reach_obs(d.qpos[self.qadr], d.qvel[self.vadr], d.site_xpos[self.tip],
+        """Current observation, read from the sim state."""
+        data = self.data
+        # site_xpos[i] = world xyz of site i, refreshed by every mj_step / mj_forward.
+        return reach_obs(data.qpos[self.qadr], data.qvel[self.vadr], data.site_xpos[self.tip],
                          self.target, self.prev_action)
 
     def reset(self, seed=None, options=None):
+        """Start a new episode: new random target and start pose. Returns (observation, info)."""
         # super().reset seeds self.np_random. All randomness comes from it, so the same seed gives the same episode.
         super().reset(seed=seed)
         mujoco.mj_resetData(self.model, self.data)   # vials + rack back to their parked spots
-        cfg = sampler.sample_reach(self.np_random, self._fk, self.lo, self.hi)
-        self.target = cfg["target"]
-        self.data.qpos[self.qadr] = cfg["q_start"]
-        self.data.ctrl[:] = cfg["q_start"]   # servo targets = current pose, so the arm doesn't lurch at the start
+        scene_config = sampler.sample_reach(self.np_random, self._fk, self.lo, self.hi)
+        self.target = scene_config["target"]
+        self.data.qpos[self.qadr] = scene_config["q_start"]
+        # Servo targets = current pose, so the arm doesn't lurch at the start.
+        self.data.ctrl[:] = scene_config["q_start"]
         mujoco.mj_forward(self.model, self.data)   # recompute derived values (e.g. site positions) for the new qpos
         self.prev_action = np.zeros(6)
-        self.t = 0
+        self.t = 0   # steps taken so far this episode
         return self._obs(), {}
 
     def step(self, action):
+        """Apply one action (6 numbers in [-1, 1]) and advance 1/60 s."""
         action = np.clip(action, -1, 1)
         # Actions are deltas: each step moves the servo targets by at most MAX_DELTA rad. This keeps motion
         # smooth and safe (the same rule carries over to the real arm) and makes exploring easier.
@@ -89,12 +101,13 @@ class ReachEnv(gym.Env):
         mujoco.mj_step(self.model, self.data, nstep=SUBSTEPS)   # advance physics 4 x 1/240 s
         self.prev_action = action
         self.t += 1
-        tip = self.data.site_xpos[self.tip]
+        tip = self.data.site_xpos[self.tip]   # self.tip is the site id; this is its world xyz now
         reward = reach_reward(tip, self.target, action)
         truncated = self.t >= self.episode_steps   # time limit, not a task ending
         return self._obs(), reward, False, truncated, {"distance": float(np.linalg.norm(tip - self.target))}
 
     def render(self):
+        """One 640x480 RGB frame from the c920 camera."""
         # Offscreen rendering: draws a camera image into an array, no window needed.
         if self._renderer is None:
             self._renderer = mujoco.Renderer(self.model, 480, 640)
@@ -102,6 +115,7 @@ class ReachEnv(gym.Env):
         return self._renderer.render()
 
     def close(self):
+        """Free the renderer's graphics resources."""
         if self._renderer is not None:
             self._renderer.close()
             self._renderer = None

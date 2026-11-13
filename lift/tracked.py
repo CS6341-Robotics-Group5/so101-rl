@@ -50,31 +50,38 @@ class VialTracker:
     (an oracle test), so the policy is trained with this view instead (TrackedLiftEnv)."""
 
     def __init__(self, pos, axis, real=False):
+        """pos: vial centre (m, sim/world frame). axis: unit vector pointing to the cap. real: use the real-arm
+        grasp thresholds (REAL_HOLD_*), which TrackedLiftEnv also uses since the sim jaw was slowed to match."""
+        # self.rel: None while the vial is on the mat; while held, (centre, axis) in the tip's own frame
         self.pos, self.axis, self.rel, self.real = np.array(pos, float), np.array(axis, float), None, real
         self.near = False                       # the tip came near the vial since the jaw was told to close
 
-    def update(self, q, q_prev, target, tip, R):
-        """Called once per control step. q / q_prev: joint angles now and last step; target: the joint command just
-        sent (target[5] < 0 means "close the jaw"); tip, R: gripper tip position and 3x3 rotation (world frame).
-        Returns the (pos, axis) to put in the policy's observation."""
-        (lo, hi), near = (REAL_HOLD_Q, REAL_HOLD_NEAR) if self.real else (HOLD_Q, HOLD_NEAR)
+    def update(self, joint_angles, prev_joint_angles, target, tip, tip_rotation):
+        """Called once per control step. joint_angles / prev_joint_angles: joint angles now and last step (rad);
+        target: the joint command just sent (target[5] < 0 means "close the jaw"); tip, tip_rotation: gripper tip
+        position and 3x3 rotation matrix (world frame). Returns the (pos, axis) to put in the policy's observation."""
+        # pick the grasp-test thresholds: the real arm's slower jaw needs looser ones (see REAL_HOLD_Q above)
+        (hold_lo, hold_hi), near_radius = (REAL_HOLD_Q, REAL_HOLD_NEAR) if self.real else (HOLD_Q, HOLD_NEAR)
         # "near" latches while the jaw is commanded closed, so the tip may drift away (arm rising) and still count
-        self.near = target[5] < 0 and (self.near or np.linalg.norm(self.pos - tip) < near)
-        still = self.real or abs(q[5] - q_prev[5]) < HOLD_STILL   # real jaw: no stall wait (it is too slow, see above)
+        self.near = target[5] < 0 and (self.near or np.linalg.norm(self.pos - tip) < near_radius)
+        # real jaw: no stall wait (it is too slow, see above)
+        still = self.real or abs(joint_angles[5] - prev_joint_angles[5]) < HOLD_STILL
         # grasp test: told to close, stopped inside the "something is between the jaws" band, near the vial
-        held = target[5] < 0 and lo < q[5] < hi and still and self.near
+        held = target[5] < 0 and hold_lo < joint_angles[5] < hold_hi and still and self.near
         if self.rel is None and held:
             # vial pose in the tip's frame: centred in the jaws as in sim grasps; only the grip point along the
             # vial (y) and the cap direction come from the estimate
             # (R.T rotates a world vector into the tip's own frame; R rotates it back, used below every step)
-            along, cap = R.T @ (self.pos - tip), R.T @ self.axis
+            # (here R is tip_rotation; for a rotation matrix the transpose is its inverse)
+            along, cap = tip_rotation.T @ (self.pos - tip), tip_rotation.T @ self.axis
             self.rel = (np.array([IN_HAND_X, along[1], IN_HAND_Z]), np.array([0.0, 1.0 if cap[1] >= 0 else -1.0, 0.0]))
-        elif self.rel is not None and (target[5] > 0.3 or q[5] < lo):
+        elif self.rel is not None and (target[5] > 0.3 or joint_angles[5] < hold_lo):
             self.rel = None                     # let go, or the jaw closed on nothing (slipped): back on the mat
             self.pos[2], self.axis[2] = scene.MAT_TOP + 0.0158, 0.0   # assume it fell flat where it was last tracked
             self.axis /= np.linalg.norm(self.axis)
         if self.rel is not None:                # held: the vial rides along with the tip (rigid attachment)
-            self.pos, self.axis = tip + R @ self.rel[0], R @ self.rel[1]
+            # tip-frame offset -> world frame: rotate by the tip's orientation, then add the tip's position
+            self.pos, self.axis = tip + tip_rotation @ self.rel[0], tip_rotation @ self.rel[1]
         return self.pos.copy(), self.axis.copy()
 
 
@@ -86,6 +93,7 @@ class TrackedLiftEnv(LiftEnv):
     the cheapest way to shrink the sim-to-real gap."""
 
     def reset(self, seed=None, options=None):
+        """Reset the sim, then start a VialTracker from a noisy copy of the true vial pose (a simulated detection)."""
         self.tracker = None
         super().reset(seed=seed, options=options)
         pos, axis = lift.vial_pose(self.model, self.data)
@@ -94,20 +102,22 @@ class TrackedLiftEnv(LiftEnv):
         yaw = np.arctan2(axis[1], axis[0]) + rng.normal(0, DETECT_YAW)
         self.tracker = VialTracker(pos + [*rng.normal(0, DETECT_POS, 2), 0], [np.cos(yaw), np.sin(yaw), 0],
                                    real=True)   # the sim jaw is as slow as the real one now (scene.GRIP_FORCE)
-        self.q_prev = self._q()
+        self.q_prev = self._q()             # previous reading, for the finite-difference joint speed in _obs
         return self._obs(), {}
 
     def _q(self):
+        """Joint angles as a real servo would report them (rad)."""
         # true sim angles rounded to whole encoder steps, like a real servo reading
         return np.round(self.data.qpos[self.qadr] / TICK) * TICK
 
     def _obs(self):
+        """The 30-number observation, built from encoder-rounded angles and the tracked (not true) vial pose."""
         if self.tracker is None:            # inside LiftEnv.reset; replaced before reset returns
             return super()._obs()
-        d, q = self.data, self._q()
-        tip, R = d.site_xpos[self.tip].copy(), d.site_xmat[self.tip].reshape(3, 3)
-        pos, axis = self.tracker.update(q, self.q_prev, d.ctrl, tip, R)
+        data, joint_angles = self.data, self._q()
+        tip, tip_rotation = data.site_xpos[self.tip].copy(), data.site_xmat[self.tip].reshape(3, 3)
+        pos, axis = self.tracker.update(joint_angles, self.q_prev, data.ctrl, tip, tip_rotation)
         # speed from the last two readings (the real servos give no usable speed); SUBSTEPS/240 s = one 60 Hz step
-        qvel = (q - self.q_prev) / (SUBSTEPS / 240)
-        self.q_prev = q
-        return lift.lift_obs(q, qvel, tip, pos, axis, self.prev_action)
+        joint_velocities = (joint_angles - self.q_prev) / (SUBSTEPS / 240)
+        self.q_prev = joint_angles
+        return lift.lift_obs(joint_angles, joint_velocities, tip, pos, axis, self.prev_action)

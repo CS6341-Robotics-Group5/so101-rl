@@ -34,11 +34,11 @@ SETTLE = 60           # physics steps (0.25 s) to let the vial land after reset
 def lying_quat(yaw):
     """Quaternion for a vial lying on its side: tip the cylinder 90 deg about y, then turn it by yaw."""
     # Quaternion (w, x, y, z) for turning angle a about a unit axis: (cos(a/2), sin(a/2) * axis).
-    q_tip = np.array([np.cos(np.pi / 4), 0, np.sin(np.pi / 4), 0])
-    q_yaw = np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
-    q = np.zeros(4)
-    mujoco.mju_mulQuat(q, q_yaw, q_tip)   # combine the two turns: q_tip first, then q_yaw
-    return q
+    tip_over_quat = np.array([np.cos(np.pi / 4), 0, np.sin(np.pi / 4), 0])   # 90 deg (pi/2 rad) about y
+    yaw_quat = np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])            # yaw rad about z (vertical)
+    quat = np.zeros(4)
+    mujoco.mju_mulQuat(quat, yaw_quat, tip_over_quat)   # combine the two turns: tip over first, then yaw
+    return quat
 
 
 def vial_pose(model, data):
@@ -53,40 +53,53 @@ def vial_low_end(model, data):
     """Height of the vial's lower end (body bottom or cap top, along its axis). Lifts are measured here:
     standing the vial on end raises its center ~5 cm while its lower end stays on the mat."""
     pos, axis = vial_pose(model, data)
+    # Cap end: centre + half the body + the 16.6 mm cap. Other end: centre - half the body. [2] is the z (height).
     return min(pos[2] + axis[2] * (scene.VIAL_L / 2 + 0.0166), pos[2] - axis[2] * scene.VIAL_L / 2)
 
 
-def ik(model, pos, R, q0, iters=200):
-    """Arm joint angles that put the tip at pos with orientation R (damped least squares on the 5 arm joints).
+def ik(model, pos, rotation, start_joint_angles, iters=200):
+    """Arm joint angles that put the tip at pos with orientation rotation (damped least squares on the 5 arm joints).
 
+    pos: goal xyz (m). rotation: goal 3x3 rotation matrix (columns = the tip frame's x, y, z axes in the world).
+    start_joint_angles: 6 angles (rad) to start the search from. iters: fixed number of refinement steps.
+    Returns (joint angles, final position error in m, the scratch MjData posed at the answer).
     Works on its own MjData, so the simulation being controlled is never touched."""
     # Iterative IK: measure the tip's error, use the Jacobian (how the tip moves per small joint change)
     # to compute a joint step that shrinks the error, repeat.
-    d = mujoco.MjData(model)
+    ik_data = mujoco.MjData(model)   # a private scratch state
     tip = model.site("gripperframe").id
-    q = np.array(q0, dtype=float)
-    jp, jr = np.zeros((3, model.nv)), np.zeros((3, model.nv))   # position / rotation Jacobians, one column per DoF
+    joint_angles = np.array(start_joint_angles, dtype=float)
+    # nv = number of degrees of freedom in the whole scene (arm + every free body), so the Jacobians are wide.
+    # Position / rotation Jacobians, one column per DoF.
+    jac_pos, jac_rot = np.zeros((3, model.nv)), np.zeros((3, model.nv))
     for _ in range(iters):
-        d.qpos[:6] = q
-        mujoco.mj_kinematics(model, d)   # joint angles -> body and site poses (no physics, no time passes)
-        mujoco.mj_comPos(model, d)       # extra quantities mj_jacSite needs
-        err_p = pos - d.site_xpos[tip]
-        Rc = d.site_xmat[tip].reshape(3, 3)
-        err_r = 0.5 * sum(np.cross(Rc[:, i], R[:, i]) for i in range(3))   # rotation error as one 3-vector
-        mujoco.mj_jacSite(model, d, jp, jr, tip)
-        J = np.vstack([jp[:, :5], jr[:, :5]])   # keep the 5 arm joints; the gripper doesn't move the tip
+        ik_data.qpos[:6] = joint_angles   # the arm's 6 joints come first in qpos
+        mujoco.mj_kinematics(model, ik_data)   # joint angles -> body and site poses (no physics, no time passes)
+        mujoco.mj_comPos(model, ik_data)       # extra quantities mj_jacSite needs
+        pos_error = pos - ik_data.site_xpos[tip]
+        current_rotation = ik_data.site_xmat[tip].reshape(3, 3)   # site_xmat is stored flat (9 numbers)
+        # rotation error as one 3-vector
+        rot_error = 0.5 * sum(np.cross(current_rotation[:, i], rotation[:, i]) for i in range(3))
+        mujoco.mj_jacSite(model, ik_data, jac_pos, jac_rot, tip)   # fills jac_pos and jac_rot in place
+        # Keep the 5 arm joints; the gripper doesn't move the tip. Result: 6 rows (xyz + rotation) x 5 joints.
+        jacobian = np.vstack([jac_pos[:, :5], jac_rot[:, :5]])
         # Damped least squares: the small 1e-4 term keeps the step from blowing up near awkward poses.
-        dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), np.concatenate([err_p, 0.5 * err_r]))
-        q[:5] = np.clip(q[:5] + dq, model.jnt_range[:5, 0], model.jnt_range[:5, 1])
-    return q, float(np.linalg.norm(err_p)), d
+        # Rotation error is weighted by 0.5 so position matters more.
+        joint_step = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6),
+                                                  np.concatenate([pos_error, 0.5 * rot_error]))
+        # jnt_range holds each joint's [min, max] in rad; never step outside them.
+        joint_angles[:5] = np.clip(joint_angles[:5] + joint_step, model.jnt_range[:5, 0], model.jnt_range[:5, 1])
+    return joint_angles, float(np.linalg.norm(pos_error)), ik_data
 
 
 def vial_contacts(model, data):
     """Ids of the bodies the vial is touching right now."""
     # data.contact lists touching geom pairs (only the first ncon entries are valid); map each geom to its body.
     vial = model.body("vial0").id
-    b = model.geom_bodyid[data.contact.geom[:data.ncon]]          # (ncon, 2) body ids of each contact pair
-    return set(np.where(b[:, 0] == vial, b[:, 1], np.where(b[:, 1] == vial, b[:, 0], -1))) - {-1}
+    pair_bodies = model.geom_bodyid[data.contact.geom[:data.ncon]]          # (ncon, 2) body ids of each contact pair
+    # For each pair: if one side is the vial, keep the other side; otherwise mark -1, then drop the -1s.
+    return set(np.where(pair_bodies[:, 0] == vial, pair_bodies[:, 1],
+                        np.where(pair_bodies[:, 1] == vial, pair_bodies[:, 0], -1))) - {-1}
 
 
 def is_grasped(model, data):
@@ -101,29 +114,32 @@ def is_airborne(model, data):
     Without this, a vial tipped onto its cap or pivoted on one end would look "lifted" by its center height."""
     gripper = model.body("gripper").id
     # The "hand" = the gripper body plus its children and grandchildren in the body tree.
-    hand = {b for b in range(model.nbody) if b == gripper or model.body_parentid[b] == gripper
-            or model.body_parentid[model.body_parentid[b]] == gripper}
+    hand = {body for body in range(model.nbody) if body == gripper or model.body_parentid[body] == gripper
+            or model.body_parentid[model.body_parentid[body]] == gripper}
     return vial_contacts(model, data) <= hand   # set subset: every contact is with the hand
 
 
 def grasp_pose(model, data):
-    """Where the tip goes to grasp the resting vial: goal position, orientation R, and joint angles q.
+    """Where the tip goes to grasp the resting vial: goal position, orientation (3x3 rotation), and joint angles.
 
     Pointing down with the jaws across the vial; of the two wrist orientations (180 deg apart) it picks
     the reachable one, then the one that keeps the wrist camera high."""
     pos, axis = vial_pose(model, data)
-    a = np.array([axis[0], axis[1], 0.0])   # the vial's axis flattened onto the table
-    a /= np.linalg.norm(a)
+    flat_axis = np.array([axis[0], axis[1], 0.0])   # the vial's axis flattened onto the table
+    flat_axis /= np.linalg.norm(flat_axis)   # back to unit length
     down = np.array([0.0, 0.0, -1.0])
     goal = pos + [0, 0, -0.005]             # tip slightly below the vial's center
     options = []
-    for s in (1, -1):
-        # Columns of R are the tip frame's x, y, z axes in world coordinates: x points down, y along the vial.
-        R = np.column_stack([down, s * a, np.cross(down, s * a)])
-        q, err, d = ik(model, goal, R, [0, -0.5, 0.5, 1.2, 0, 0])
-        options.append((100 * err - d.geom("camera_box2").xpos[2], R, q))   # IK error first, then camera height
-    _, R, q = min(options, key=lambda o: o[0])
-    return goal, R, q
+    for sign in (1, -1):   # the two wrist orientations, 180 deg apart
+        # Columns of rotation are the tip frame's x, y, z axes in world coordinates: x points down, y along the vial.
+        # z = x cross y completes a right-handed frame.
+        rotation = np.column_stack([down, sign * flat_axis, np.cross(down, sign * flat_axis)])
+        joint_angles, ik_error, ik_data = ik(model, goal, rotation, [0, -0.5, 0.5, 1.2, 0, 0])
+        # Score: lower is better. IK error first (x100: 1 mm of error outweighs 10 cm of camera height),
+        # then camera height.
+        options.append((100 * ik_error - ik_data.geom("camera_box2").xpos[2], rotation, joint_angles))
+    _, rotation, joint_angles = min(options, key=lambda option: option[0])
+    return goal, rotation, joint_angles
 
 
 def scripted_grasp(model, data, record=None):
@@ -133,40 +149,46 @@ def scripted_grasp(model, data, record=None):
     record(data) is called every 8 physics steps (e.g. to grab video frames)."""
     # Setting ctrl only sets servo targets; sim() then runs physics so the arm actually gets there.
     def sim(seconds):
-        for i in range(int(seconds * 240)):   # 240 physics steps per simulated second
-            mujoco.mj_step(model, data)
-            if record and i % 8 == 0:
+        """Run physics for this many simulated seconds, recording every 8th step if asked."""
+        for step_index in range(int(seconds * 240)):   # 240 physics steps per simulated second
+            mujoco.mj_step(model, data)   # advance physics by one timestep (1/240 s)
+            if record and step_index % 8 == 0:
                 record(data)
-    z0 = vial_pose(model, data)[0][2]
-    goal, R, qg = grasp_pose(model, data)
-    move = lambda h: ik(model, goal + [0, 0, h], R, qg)[0][:5]
+    start_height = vial_pose(model, data)[0][2]   # vial centre's z before the grasp
+    goal, rotation, grasp_joint_angles = grasp_pose(model, data)
+    # move(height): the 5 arm joint angles that put the tip height metres above the grasp goal (same orientation).
+    move = lambda height: ik(model, goal + [0, 0, height], rotation, grasp_joint_angles)[0][:5]
+    # ctrl[0:5] = arm servo targets (rad); ctrl[5] = gripper target (rad): bigger = more open.
     data.ctrl[5] = 0.8                       # open the jaw
     sim(0.5)
     data.ctrl[:5] = move(0.06)               # 6 cm above the vial
     sim(1.0)
-    for h in np.linspace(0.05, 0, 6):        # straight down
-        data.ctrl[:5] = move(h)
+    for height in np.linspace(0.05, 0, 6):   # straight down
+        data.ctrl[:5] = move(height)
         sim(0.15)
     sim(0.3)
-    data.ctrl[5] = -0.17                     # close
+    data.ctrl[5] = -0.17                     # close (aim past the vial, so the servo keeps squeezing)
     sim(0.7)
-    for h in np.linspace(0.01, 0.08, 8):     # straight up
-        data.ctrl[:5] = move(h)
+    for height in np.linspace(0.01, 0.08, 8):   # straight up
+        data.ctrl[:5] = move(height)
         sim(0.15)
     sim(2.0)                                 # hold
-    return vial_pose(model, data)[0][2] - z0, is_grasped(model, data)
+    return vial_pose(model, data)[0][2] - start_height, is_grasped(model, data)
 
 
-def sample_lift(rng, q_low, q_high):
-    """Lift scene: a lying vial somewhere a top-down grasp can reach + a start pose near HOME."""
+def sample_lift(rng, joint_low, joint_high):
+    """Lift scene: a lying vial somewhere a top-down grasp can reach + a start pose near HOME.
+
+    rng is the env's seeded random generator; joint_low / joint_high are the servo-target limits (rad).
+    Returns a dict with "vial_pos" (xyz, m), "vial_quat" (w, x, y, z) and "q_start" (6 joint angles, rad)."""
     # Rejection sampling: draw spots in the spawn rectangle until one is within reach of the arm.
     while True:
-        xy = rng.uniform([SPAWN_X[0], SPAWN_Y[0]], [SPAWN_X[1], SPAWN_Y[1]])
-        if np.linalg.norm(xy - PAN_XY) <= MAX_R:
+        vial_xy = rng.uniform([SPAWN_X[0], SPAWN_Y[0]], [SPAWN_X[1], SPAWN_Y[1]])
+        if np.linalg.norm(vial_xy - PAN_XY) <= MAX_R:
             break
-    q_start = np.clip(sampler.HOME + rng.uniform(-0.1, 0.1, 6), q_low, q_high)
+    q_start = np.clip(sampler.HOME + rng.uniform(-0.1, 0.1, 6), joint_low, joint_high)
     # Spawned 2 cm above the mat with a random yaw; reset() lets it drop and settle.
-    return {"vial_pos": np.array([*xy, scene.MAT_TOP + 0.02]),
+    return {"vial_pos": np.array([*vial_xy, scene.MAT_TOP + 0.02]),
             "vial_quat": lying_quat(rng.uniform(-np.pi, np.pi)), "q_start": q_start}
 
 
@@ -184,6 +206,7 @@ def lift_reward(tip, vial_pos, rise, grasped, airborne, vial_speed):
 
 
 def lift_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action):
+    """Pack what the policy sees into one float32 vector (30 numbers). Only things a real camera/encoder could give."""
     # 6 joints + 6 velocities + tip, vial position, vial axis, vial-minus-tip (3 each) + last action (6) = 30.
     return np.concatenate([qpos, qvel, tip, vial_pos, vial_axis, vial_pos - tip, prev_action]).astype(np.float32)
 
@@ -200,17 +223,21 @@ class LiftEnv(ReachEnv):
         self.vial_adr = self.model.joint("vial0_free").qposadr[0]
 
     def _obs(self):
-        d = self.data
-        pos, axis = vial_pose(self.model, d)
-        return lift_obs(d.qpos[self.qadr], d.qvel[self.vadr], d.site_xpos[self.tip], pos, axis, self.prev_action)
+        """Current observation: arm state, tip, vial pose, last action."""
+        data = self.data
+        vial_pos, vial_axis = vial_pose(self.model, data)
+        return lift_obs(data.qpos[self.qadr], data.qvel[self.vadr], data.site_xpos[self.tip], vial_pos, vial_axis,
+                        self.prev_action)
 
     def reset(self, seed=None, options=None):
+        """New episode: arm near HOME, vial dropped at a random reachable spot (sometimes already grasped)."""
         gym.Env.reset(self, seed=seed)   # seed np_random only; skip ReachEnv.reset, which would pick a reach target
         mujoco.mj_resetData(self.model, self.data)
-        cfg = sample_lift(self.np_random, self.lo, self.hi)
-        self.data.qpos[self.qadr] = cfg["q_start"]
-        self.data.ctrl[:] = cfg["q_start"]
-        self.data.qpos[self.vial_adr:self.vial_adr + 7] = [*cfg["vial_pos"], *cfg["vial_quat"]]
+        scene_config = sample_lift(self.np_random, self.lo, self.hi)
+        self.data.qpos[self.qadr] = scene_config["q_start"]
+        self.data.ctrl[:] = scene_config["q_start"]
+        # The vial's freejoint: 7 qpos slots = xyz + quaternion.
+        self.data.qpos[self.vial_adr:self.vial_adr + 7] = [*scene_config["vial_pos"], *scene_config["vial_quat"]]
         mujoco.mj_step(self.model, self.data, nstep=SETTLE)     # let the vial land
         self.z0 = vial_low_end(self.model, self.data)   # resting height: lift is measured from here
         if self.np_random.random() < self.pregrasp:
@@ -221,13 +248,15 @@ class LiftEnv(ReachEnv):
 
     def _start_grasped(self):
         """Put the open jaws around the vial, then close them for 0.7 s: the episode starts holding it."""
-        q = grasp_pose(self.model, self.data)[2]
-        self.data.qpos[:5] = self.data.ctrl[:5] = q[:5]   # teleport the arm there and hold it with the servos
+        joint_angles = grasp_pose(self.model, self.data)[2]
+        # Teleport the arm there and hold it with the servos.
+        self.data.qpos[:5] = self.data.ctrl[:5] = joint_angles[:5]
         self.data.qpos[5], self.data.ctrl[5] = 0.8, -0.17     # jaw open, told to close
         self.data.qvel[:] = 0
         mujoco.mj_step(self.model, self.data, nstep=168)   # 168 / 240 = 0.7 s of physics
 
     def step(self, action):
+        """Apply one action, advance 1/60 s, and score it. Returns (obs, reward, terminated, truncated, info)."""
         # Same action rule as ReachEnv: actions nudge the servo targets by at most MAX_DELTA rad.
         action = np.clip(action, -1, 1)
         self.data.ctrl[:] = np.clip(self.data.ctrl + MAX_DELTA * action, self.lo, self.hi)
@@ -235,12 +264,12 @@ class LiftEnv(ReachEnv):
         jerk = float(np.sum((action - self.prev_action) ** 2))     # how much the action changed since last step
         self.prev_action = action
         self.t += 1
-        pos, _ = vial_pose(self.model, self.data)
+        vial_pos, _ = vial_pose(self.model, self.data)
         grasped = is_grasped(self.model, self.data)
         airborne = is_airborne(self.model, self.data)
-        lift = vial_low_end(self.model, self.data) - self.z0
+        lift = vial_low_end(self.model, self.data) - self.z0   # metres above the resting height
         speed = float(np.linalg.norm(self.data.joint("vial0_free").qvel[:3]))   # first 3 of 6 = linear velocity
-        reward = lift_reward(self.data.site_xpos[self.tip], pos, lift, grasped, airborne, speed) - SMOOTH * jerk
+        reward = lift_reward(self.data.site_xpos[self.tip], vial_pos, lift, grasped, airborne, speed) - SMOOTH * jerk
         success = grasped and airborne and lift >= LIFT_OK and speed < LIFT_STILL
         # "is_success" is the key name SB3 looks for to log a success rate.
         info = {"is_success": bool(success), "lift": float(lift), "grasped": grasped}

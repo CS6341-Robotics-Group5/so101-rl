@@ -33,30 +33,35 @@ from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 from so101 import checks, lift_checks, render, scene
 from so101.env import ReachEnv
 from so101.lift import LiftEnv
+from robust import RobustLiftEnv
 from tracked import TrackedLiftEnv
 
-TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50), "lift-tracked": (TrackedLiftEnv, 50)}   # env class, evaluation episodes
+TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50), "lift-tracked": (TrackedLiftEnv, 50),
+         "lift-robust": (RobustLiftEnv, 50)}   # env class, evaluation episodes; lift-robust: robust.py
 
 
-def evaluate(model, norm, env_cls, episodes):
+def evaluate(model, obs_normalizer, env_cls, episodes):
+    """Run the trained policy for `episodes` fresh episodes. Returns each episode's final info dict and the first
+    episode's video frames. obs_normalizer: the VecNormalize wrapper whose statistics the policy was trained with."""
     env = env_cls()
     # The policy was trained on normalized observations, so it must see them normalized the same way here.
     # deterministic=True: take the policy's best action instead of sampling (sampling is only for exploring).
-    policy = lambda obs: model.predict(norm.normalize_obs(obs), deterministic=True)[0]
+    policy = lambda obs: model.predict(obs_normalizer.normalize_obs(obs), deterministic=True)[0]
     infos, frames = [], None
-    for ep in range(episodes):
-        f, info = render.rollout(env, policy, seed=10_000 + ep)   # seeds never used in training
-        frames = frames or f   # keep only the first episode's video
+    for episode in range(episodes):
+        episode_frames, info = render.rollout(env, policy, seed=10_000 + episode)   # seeds never used in training
+        frames = frames or episode_frames   # keep only the first episode's video
         infos.append(info)
     return infos, frames
 
 
 def summary(infos):
+    """One line of results: success rate and lift height (lift tasks), or tip-to-target distance (reach)."""
     if "is_success" in infos[0]:
-        return (f"success {100 * np.mean([i['is_success'] for i in infos]):.0f} %, "
-                f"mean final lift {100 * np.mean([i['lift'] for i in infos]):.1f} cm")
-    d = np.array([i["distance"] for i in infos])
-    return f"final distance: mean {100 * d.mean():.2f} cm, max {100 * d.max():.2f} cm"
+        return (f"success {100 * np.mean([info['is_success'] for info in infos]):.0f} %, "
+                f"mean final lift {100 * np.mean([info['lift'] for info in infos]):.1f} cm")
+    distances = np.array([info["distance"] for info in infos])
+    return f"final distance: mean {100 * distances.mean():.2f} cm, max {100 * distances.max():.2f} cm"
 
 
 # Lift: smaller updates as training goes on. The learning rate falls linearly from 3e-4 to 0, and bigger
@@ -70,9 +75,12 @@ PPO_SETTINGS = {
     "lift": dict(n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 3e-4 * progress_left),
 }
 PPO_SETTINGS["lift-tracked"] = PPO_SETTINGS["lift"]
+# (No "lift-robust" entry: that task is meant to be run with --resume, which loads the saved model and its
+# settings instead of calling make_model.)
 
 
 def make_model(algo, venv, seed, out, task="reach"):
+    """A fresh, untrained PPO (or SAC) model on the vectorized envs; TensorBoard logs go to `out`."""
     if algo == "ppo":
         # MlpPolicy: a plain fully connected neural network maps observation -> action.
         # gamma (discount factor): how much future reward counts vs. reward now. 0.98 looks ~50 steps (~1 s) ahead.
@@ -84,15 +92,16 @@ def make_model(algo, venv, seed, out, task="reach"):
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--task", choices=TASKS, default="reach")
-    p.add_argument("--algo", choices=["ppo", "sac"], default="ppo")
-    p.add_argument("--envs", type=int, default=8)
-    p.add_argument("--steps", type=float, default=3e6)   # total env steps across all parallel copies
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--pregrasp", type=float, default=0.0, help="lift: fraction of episodes starting grasped")
-    p.add_argument("--resume", help="run folder whose model.zip + vecnormalize.pkl to keep training")
-    args = p.parse_args()
+    """Parse flags, build the envs and model, train, save, then evaluate on held-out seeds."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--task", choices=TASKS, default="reach")
+    parser.add_argument("--algo", choices=["ppo", "sac"], default="ppo")
+    parser.add_argument("--envs", type=int, default=8)
+    parser.add_argument("--steps", type=float, default=3e6)   # total env steps across all parallel copies
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--pregrasp", type=float, default=0.0, help="lift: fraction of episodes starting grasped")
+    parser.add_argument("--resume", help="run folder whose model.zip + vecnormalize.pkl to keep training")
+    args = parser.parse_args()
 
     scene.save_scene()      # regenerate the XML so it can never be stale
     checks.run_all()        # quick sanity checks first, so a broken env fails in seconds, not hours into training
@@ -113,10 +122,11 @@ def main():
         venv = VecNormalize(envs, norm_reward=False)
         model = make_model(args.algo, venv, args.seed, out, args.task)
     # The save interval counts vector steps (one step of all envs at once), hence 1M / n_envs.
-    ckpt = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
-                              save_vecnormalize=True)
+    checkpoint_callback = CheckpointCallback(max(1_000_000 // args.envs, 1), os.path.join(out, "checkpoints"),
+                                             save_vecnormalize=True)
     try:
-        model.learn(int(args.steps), callback=ckpt, reset_num_timesteps=not args.resume)   # resume: LR schedule carries on
+        # resume: LR schedule carries on
+        model.learn(int(args.steps), callback=checkpoint_callback, reset_num_timesteps=not args.resume)
     except KeyboardInterrupt:
         print(f"stopped early at {model.num_timesteps} steps; saving")
     model.save(os.path.join(out, "model.zip"))

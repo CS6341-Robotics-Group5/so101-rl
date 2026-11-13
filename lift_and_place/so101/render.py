@@ -16,9 +16,10 @@ mediapy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())  # bundled ffmpeg: no system
 
 def render(model, data, camera=-1, height=480, width=640):
     """One RGB image. camera=-1 is the free camera; or pass a name like "c920"."""
-    with mujoco.Renderer(model, height, width) as r:
-        r.update_scene(data, camera=camera)   # copy the current state (data) into the renderer's scene
-        return r.render()
+    # "with" frees the renderer's graphics memory when done. Returns a (height, width, 3) uint8 array.
+    with mujoco.Renderer(model, height, width) as renderer:
+        renderer.update_scene(data, camera=camera)   # copy the current state (data) into the renderer's scene
+        return renderer.render()
 
 
 def rollout(env, policy=None, seed=0):
@@ -28,7 +29,7 @@ def rollout(env, policy=None, seed=0):
     while not done:
         # A policy maps an observation to an action. Random actions are a baseline: what does "no skill" look like?
         action = env.action_space.sample() if policy is None else policy(obs)
-        obs, _, term, trunc, info = env.step(action)
+        obs, _, terminated, truncated, info = env.step(action)   # the reward (2nd value) is not needed here
         frames.append(env.render())
-        done = term or trunc
+        done = terminated or truncated
     return frames, info
