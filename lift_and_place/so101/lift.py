@@ -1,4 +1,4 @@
-"""Vial grasp-and-lift. Written by notebooks/03_lift.ipynb.
+"""Vial grasp-and-lift.
 
 How this fits: the main task, step 2 of the pipeline (scene -> env -> training -> policy). LiftEnv reuses
 ReachEnv's setup and action rule but changes the reset (a vial lying on the mat), the observation (where the vial

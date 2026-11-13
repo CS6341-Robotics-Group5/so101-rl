@@ -1,4 +1,4 @@
-"""SO-101 reach environment. Written by notebooks/02_reach.ipynb.
+"""SO-101 reach environment.
 
 How this fits: step 2 of the pipeline (scene -> env -> training -> policy). It wraps the MuJoCo scene from
 scene.py in a Gymnasium environment, the standard interface RL libraries expect. The task here is the warm-up:

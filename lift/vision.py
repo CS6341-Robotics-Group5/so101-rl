@@ -1,4 +1,4 @@
-"""C920 -> vial pose on the mat, in the robot's frame. Plain script (not written by a notebook).
+"""C920 -> vial pose on the mat, in the robot's frame.
 
   uv run python vision.py targets                         # checkerboard.png + aruco.png: print at 100 % scale
   uv run python vision.py intrinsics --camera 0           # move the checkerboard around in view: lens calibration

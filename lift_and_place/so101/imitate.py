@@ -1,5 +1,5 @@
 """Behaviour cloning from the hand-written pick-and-place: record it as (observation, action) pairs, train the
-policy to copy it, then let PPO improve on it (train.py --bc). Written by notebooks/04_place.ipynb.
+policy to copy it, then let PPO improve on it (train.py --bc).
 
 Runs 1-10 learned from reward alone and stalled at ~10 %: the task is a long chain (grip, lift, turn, carry, line
 up, lower, let go) and PPO rarely stumbled through all of it. The script does it 19/20 times.

@@ -1,4 +1,4 @@
-"""Place-task checks: `python -m so101.place_checks`. Written by notebooks/04_place.ipynb."""
+"""Place-task checks: `python -m so101.place_checks`."""
 import mujoco
 import numpy as np
 from gymnasium.utils.env_checker import check_env

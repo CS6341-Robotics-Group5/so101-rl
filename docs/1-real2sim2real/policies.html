@@ -181,7 +181,6 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
 <section>
   <h2>How to read the code</h2>
   <p class="lead">Read <code>lift_and_place/</code> for the sim and the policies, and <code>lift/</code> for everything that touches the real arm: the arm connection, calibration, the camera and the in-hand tracker. <code>lift_and_place/so101/</code> already holds an identical copy of lift's sim code, so you don't need to read <code>lift/so101/</code> as well.</p>
-  <p>The <code>so101/*.py</code> files are written by the notebooks in <code>lift_and_place/notebooks/</code>. The notebooks hold the same code split into cells, with explanations and plots between them, so they are the friendliest way into the sim. Read a notebook, then its <code>.py</code> file for the whole picture.</p>
 </section>
 
 <section>
@@ -196,10 +195,10 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
 <section>
   <h2>1. The simulator and RL basics</h2>
   <ol class="steps">
-    <li><code>lift_and_place/so101/scene.py</code> (notebook 01): builds the MuJoCo world: the arm model, the mat, the camera, the tube and the rack.</li>
-    <li><code>so101/env.py</code> (notebook 02): the smallest task, reaching a point. Learn the Gymnasium interface here: <code>reset</code>, <code>step</code>, observation, reward, and why actions nudge the servo targets by at most <code>MAX_DELTA</code>.</li>
+    <li><code>lift_and_place/so101/scene.py</code>: builds the MuJoCo world: the arm model, the mat, the camera, the tube and the rack.</li>
+    <li><code>so101/env.py</code>: the smallest task, reaching a point. Learn the Gymnasium interface here: <code>reset</code>, <code>step</code>, observation, reward, and why actions nudge the servo targets by at most <code>MAX_DELTA</code>.</li>
     <li><code>so101/sampler.py</code>, <code>so101/render.py</code>: how random scenes and rollouts are made.</li>
-    <li><code>so101/lift.py</code> (notebook 03): the lift task: the staged reward, grasp detection, inverse kinematics.</li>
+    <li><code>so101/lift.py</code>: the lift task: the staged reward, grasp detection, inverse kinematics.</li>
     <li><code>lift/train.py</code>: PPO training, parallel envs, observation scaling, checkpoints. Then skim <code>docs/1-real2sim2real/lift-ledger.md</code> to see how the reward was debugged run by run.</li>
   </ol>
 </section>
@@ -217,7 +216,7 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
 <section>
   <h2>3. Place</h2>
   <ol class="steps">
-    <li><code>so101/place.py</code> (notebook 04): the place task and the hand-written pick-and-place script that every place policy copies.</li>
+    <li><code>so101/place.py</code>: the place task and the hand-written pick-and-place script that every place policy copies.</li>
     <li><code>so101/imitate.py</code>: behaviour cloning: recording the script's demos and training a network to imitate them.</li>
     <li><code>lift_and_place/train.py</code>: the same PPO trainer with the place options (<code>--bc</code>, head starts). Then <code>docs/1-real2sim2real/place-ledger.md</code>: the RL attempts and why the copy shipped.</li>
     <li><code>lift_and_place/tracked_place.py</code>: place under the real-arm view.</li>

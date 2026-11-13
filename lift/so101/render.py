@@ -1,4 +1,4 @@
-"""Offscreen rendering helpers. Written by notebooks/01_scene.ipynb.
+"""Offscreen rendering helpers.
 
 How this fits: a side tool for every stage (scene -> env -> training -> policy). It turns simulation state into
 images and runs whole episodes, so you can watch a scene, a random agent, or a trained policy as a video.

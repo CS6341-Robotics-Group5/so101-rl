@@ -1,4 +1,4 @@
-"""Lift-task checks: `python -m so101.lift_checks`. Written by notebooks/03_lift.ipynb."""
+"""Lift-task checks: `python -m so101.lift_checks`."""
 import mujoco
 import numpy as np
 from gymnasium.utils.env_checker import check_env

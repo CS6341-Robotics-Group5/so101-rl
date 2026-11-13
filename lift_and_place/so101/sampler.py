@@ -1,4 +1,4 @@
-"""Scene sampler: every episode's scene config comes from here. Written by notebooks/02_reach.ipynb.
+"""Scene sampler: every episode's scene config comes from here.
 
 Uniform for now. The Sim2Real2Sim loop will later swap in a failure-guided mixture.
 

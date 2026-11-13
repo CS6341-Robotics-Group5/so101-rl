@@ -1,4 +1,4 @@
-"""Vial pick-and-place into the rack. Written by notebooks/04_place.ipynb.
+"""Vial pick-and-place into the rack.
 
 How this fits: this file is the task itself. Pipeline: scene (scene.py builds the MuJoCo world) -> PlaceEnv (here)
 -> scripted demo (scripted_place, here) -> behaviour cloning (imitate.py, train.py --bc) -> policy/ -> tracked and

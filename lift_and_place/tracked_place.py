@@ -1,4 +1,4 @@
-"""PlaceEnv observed the way the real arm would see it. Plain module (not written by a notebook).
+"""PlaceEnv observed the way the real arm would see it.
 
 PlaceEnv shows the policy the true vial and rack pose every step. On the real arm the vial comes from one camera
 detection before the episode, then from a tracker that assumes the vial moves rigidly with the tip once gripped

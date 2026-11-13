@@ -1,4 +1,4 @@
-"""Run the lift-v1 policy on the real SO-101, or on a MuJoCo stand-in. Plain script (not written by a notebook).
+"""Run the lift-v1 policy on the real SO-101, or on a MuJoCo stand-in.
 
   uv run python real.py run --sim --episodes 20            # the whole pipeline against MuJoCo, no hardware
   uv run python real.py run --sim --camera sim             # ... vial found in the rendered C920 image

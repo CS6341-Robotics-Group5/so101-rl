@@ -60,14 +60,14 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 
 ## reach
 
-- **Folder:** `lift_and_place/runs/reach_s0_20260924-152309`, `reach_s0_20260924-153504`; notebook run `lift_and_place/runs/nb02`.
+- **Folder:** `lift_and_place/runs/reach_s0_20260924-152309`, `reach_s0_20260924-153504`; an early run `lift_and_place/runs/nb02`.
 - **Method:** PPO from scratch. Tutorial task: move the gripper tip to a random point.
 - **Training:** `uv run python train.py --task reach --envs 16 --steps 3e6 --seed 0` (from the plan). Reward
   `-‖tip − target‖ − 0.001·‖action‖²`.
 - **Results:** spec target < 2 cm mean final distance; the prototype reached 0.3 cm in about 5 min. Scores of the two
   run folders: not recorded (each has an `eval.mp4`).
 - **Learned:** an action-cost weight of 0.01 made the policy stop ~8 cm short; 0.001 works.
-- **Run:** no CLI evaluator. Open `lift_and_place/notebooks/02_reach.ipynb`, or load `model.zip` + `vecnormalize.pkl`
+- **Run:** no CLI evaluator. Load `model.zip` + `vecnormalize.pkl`
   with `ReachEnv` as in the policy READMEs. Never run on the real arm.
 - **Voltage:** sim 2.94 N m everywhere (before the gripper limit).
 

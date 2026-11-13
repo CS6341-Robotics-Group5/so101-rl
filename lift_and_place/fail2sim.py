@@ -1,5 +1,4 @@
-"""Failures -> sim scenes around them: the failure-guided half of the Sim2Real2Sim loop. Plain module (not written by a
-notebook).
+"""Failures -> sim scenes around them: the failure-guided half of the Sim2Real2Sim loop.
 
     uv run python fail2sim.py real_runs/20261020-*          # what failed in these runs, and where
     uv run python fail2sim.py --from-sim 400                # log the policy's own sim failures (proposal condition B)
