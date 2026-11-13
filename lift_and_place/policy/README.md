@@ -10,12 +10,12 @@ condition B). Best of three copies on validation (seed 1, run `runs/place_s1_202
 | **place-v3** | **76.5 %** | **62.5 %** | 89.5 % | 78.5 % |
 
 The same extra compute on random scenes instead (condition A) made copies averaging 67.7 % / 52.7 %, against
-73.1 % / 58.8 % for condition B's copies (`docs/place-ledger.md`).
+73.1 % / 58.8 % for condition B's copies (`docs/1-real2sim2real/place-ledger.md`).
 
 # place-v2
 
 Pick-and-place policy: the hand-written pick-and-place copied by behaviour cloning (no PPO), retrained 2026-10-15
-for the real setup (`../../docs/place-ledger.md`, "place-v2"). Changes from place-v1: the real rack (7.9 cm tall,
+for the real setup (`../../docs/1-real2sim2real/place-ledger.md`, "place-v2"). Changes from place-v1: the real rack (7.9 cm tall,
 45 mm holes, 7.5 cm deep), the real gripper's 50 % torque limit (which also makes the jaw close at the real speed),
 and the script grips 4 mm toward the moving jaw so camera error doesn't put the fixed jaw on the vial.
 

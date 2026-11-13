@@ -3,7 +3,7 @@
     cd mimicgen
     uv run mjpython record_demo.py --port /dev/tty.usbmodem5A7A0563651 --cap away     # also: toward, left, right
 
-How this fits: step 1 of the MimicGen-style pipeline (../docs/mimicgen.md): one human demo -> generate many demos in
+How this fits: step 1 of the MimicGen-style pipeline (../docs/2-mimicgen/mimicgen.md): one human demo -> generate many demos in
 randomised sim scenes -> behaviour cloning -> real arm. The real arm is limp; every step its joint angles become the
 sim arm's servo targets, so the sim arm follows with physics and its gripper really grips the sim tube (mirror mode
 in ../lift/real.py teleports the sim arm instead, which can't hold anything). You aim by watching the viewer: the

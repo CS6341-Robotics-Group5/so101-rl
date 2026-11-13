@@ -112,7 +112,7 @@ New runner: reuses `lift/real.py` (calibration, safe moves, camera, recording), 
 **1/7 placed**, and that one after nudging the rack. Three causes:
 
 1. **The vial pivots in the jaws when turned upright** (videos: tilted ~45° or lying across the jaws over the slot; upright in the success). The arm's own estimate had the vial within 3–5 mm of the slot and lowered it fully, so the policy did its job on what it knew. LeRobot caps the gripper at 50 % torque and drops to 25 % after a few seconds of squeezing (`Overload_Torque`), and place grips 3.5 cm from the centre, a long lever for gravity. Try: rubber or silicone on the jaw tips; then a modestly higher overload torque; train with a weaker, slippier grip.
-2. **Grasps miss sometimes:** the script's grip doesn't tolerate a few mm of camera error (sim: 81.5 → 68 % for the script itself, `docs/place-ledger.md`).
+2. **Grasps miss sometimes:** the script's grip doesn't tolerate a few mm of camera error (sim: 81.5 → 68 % for the script itself, `docs/1-real2sim2real/place-ledger.md`).
 3. **A cm or two off at the rack:** the touch calibration was fitted only with the tip on the mat; at rack height with the wrist turned the small offset errors add up. Measure it once (mirror, vial held in slot 0) and correct, or add raised touch points.
 
 ### Next session
@@ -159,7 +159,7 @@ Rack and servo calibration unchanged since 10-27. Added `real_place.py --pause-r
 
 **Place totals:** 38 logged attempts, 5 placed (10-27/28: 16 attempts, 2 placed).
 
-**Next (home).** Camera check of the held tube before lowering: detect the upright tube's blue cap from above (as `detect_placed` does for a placed tube) and correct the tracker's in-hand offset, so the policy re-aims (sim-test with simulated detection first). Sim-replay each real failure to separate policy failures (kept for condition C) from sim-to-real-gap failures. Fix `loop.py` (base demos file, narrow vs wide judging) and the labeller. Then condition C. Extension idea: [mimicgen.md](mimicgen.md).
+**Next (home).** Camera check of the held tube before lowering: detect the upright tube's blue cap from above (as `detect_placed` does for a placed tube) and correct the tracker's in-hand offset, so the policy re-aims (sim-test with simulated detection first). Sim-replay each real failure to separate policy failures (kept for condition C) from sim-to-real-gap failures. Fix `loop.py` (base demos file, narrow vs wide judging) and the labeller. Then condition C. Extension idea: [mimicgen.md](2-mimicgen/mimicgen.md).
 
 ## Session 8 · 2026-11-10 · new leader and follower arms, 30 teleoperated demos
 
@@ -184,3 +184,54 @@ with the old arm's `real_cal.json` puts the grasps at 0.6–1.2 cm tip height an
 
 **Next.** Tape the setup (base, rack, webcam) and 10 test spots with cap arrows; run `llm_control.py` with the
 chosen models on those spots; fine-tune SmolVLA on a GPU (Jetson Thor or Colab) and test it on the same spots.
+
+## Session 9 · 2026-11-12 · LLM controller on the new arm; old arm: elbow swap, shoulder gear failure
+
+Two followers are now in use. They differ in servo voltage, which matters for every sim-trained policy:
+
+| Arm | LeRobot id | Servos | Used for |
+|---|---|---|---|
+| New follower (with the new leader) | `lab_follower2` | 12 V | 30 teleop demos (session 8), SmolVLA, LLM controller |
+| Old follower | `lab_follower` | 7.4 V (the replacement elbow is an STS3215 C001; the rest assumed the same, check the labels) | Lift / place RL policies |
+
+The sim models every servo at 2.94 N m, the 12 V rating; the 7.4 V servo gives about 1.9 N m. So the old arm is
+about a third weaker than the sim our policies were trained in.
+
+**LLM controller (`oneshot/`, new follower).** Claude Haiku 5.5 and Sonnet 5.5 through OpenRouter, one teleop demo
+(episode 25) shown as images. One tube: Sonnet 1/6 placed ($1.44), Haiku 0/1. Two tubes: 0/4. The one success was
+luck: the tube tilted in the jaws on every other lift. Cause found in the logs: after a grasp, every later move
+re-commanded the jaw to its *measured* (stalled) position, so the squeeze stopped. Fixed (`arm.jaw_target`, tools
+version 2), not yet re-tested on the arm. Added `session.py` (guided run of all 10 spots per model, Ctrl-C labels:
+safety / loop / setup). Details: [side-llm-control/](side-llm-control/).
+
+**SmolVLA (lab GPU machine).** Fine-tune of `lerobot/smolvla_base` on the 30 demos started on GPU 1 of the lab
+machine (2× RTX 6000 Ada): 1.04 s/step at batch 64, 19.6 GB, 20k steps ≈ 5.8 h, checkpoints every 2,500 steps.
+Details: [3-foundation-model/](3-foundation-model/).
+
+**Old follower: elbow replaced.** New servo came with factory ID 1, clashing with shoulder pan (both IDs 1 and 3
+"missing"). Set to ID 3 with `bus.setup_motor("elbow_flex")`, connected alone. Recalibrated (`lerobot-calibrate`,
+old file backed up at `~/lab_follower_before_new_elbow.json`), then `real.py zero`.
+
+| Problem | Symptom | Cause / fix |
+|---|---|---|
+| Wrist roll 90° off in `mirror` | Sim gripper turned 90° | The zero pose was held with the roll turned; offset adjusted |
+| Camera holder on the other side in sim | `mirror` matched jaws or holder, not both | The real holder is mounted on the other side: sim `camera_mount` turned 180° (self-collision guard) |
+| Wrist roll pinned at −89.6° | Commanded −110° for 320 steps | Recalibration put roll's 0/4095 wrap point inside the working range (zero moved ~180° because the roll was held differently). Old roll calibration restored; real_cal roll offset −1.53 rad. **Must be written to the servo: `lerobot-calibrate`, press Enter only** |
+| **Shoulder lift snapped** during a place run | With torque off, stops at position 2658 (calibrated range to 3298) | Most likely a chipped gear tooth. The place policy commands ~170°/s and lets targets lead by 20° (`LEAD`), so the shoulder runs at full torque and max acceleration on every swing; the logs show the same 11–19° lag on every real run since October. Accumulated wear. **Servo needs replacing** |
+
+Runs before the failure: lift 1/3; place 0/5 (2 dropped, 3 not in slot, releases short and low). Likely from the
+hand-made zero after the elbow swap (`real.py touch` not redone) and the new fixed jaw with the ESP32 camera mount.
+
+**Sim findings (evening).** place-v3 places only 31 % on today's wide scenes (it was trained on the narrow layout);
+place-wide 67.5 % (40 validation scenes). With realistic errors per episode (servos 1.6–2.3 N m, gripper 0.9–1.47,
+2° calibration error, 1 cm camera offset) place-wide drops to 15 % and lift-tracked from 40 to 10 % (20 scenes).
+Each error alone, place-wide: arm servos 48 %, camera 32 %, calibration 28 %, arm + gripper strength 10 %.
+
+**Retraining for the 7.4 V arm (overnight).** Place: residual RL (`lift_and_place/residual.py`), place-wide frozen,
+PPO learns a small correction, trained in that randomized sim with a strain penalty. Lift: lift-tracked fine-tuned
+with PPO in the same randomization (`lift/robust.py`, `train.py --task lift-robust`). Write-up and options:
+[1-real2sim2real/policies.html](1-real2sim2real/policies.html).
+
+**Next.** Replace the shoulder-lift servo (STS3215 C001, 7.4 V, 1:345); set ID 2; recalibrate that joint only;
+`real.py zero` and `touch`. Add servo-side limits on every connect (torque, current, acceleration, speed) and a
+wrist-roll wrap check. Lower `LEAD`. Evaluate the overnight policies in sim before the arm.

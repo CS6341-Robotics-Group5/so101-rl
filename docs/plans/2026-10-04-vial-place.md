@@ -16,7 +16,7 @@
 - Success needs all of: released, cap up (axis z ≥ 0.9), within 1.5 cm (xy) of the target slot, lower end ≥ 3 cm below the rack top, speed < 5 cm/s, target slot moved < 1 cm.
 - Episodes are 600 steps; evaluation uses a normal start (`pregrasp = prehover = 0`), seeds 10000–10049.
 - The smooth-action cost is in the reward from the first run; reward changes are tested with fresh runs.
-- Every training run goes in `docs/place-ledger.md` with its real-test score.
+- Every training run goes in `docs/1-real2sim2real/place-ledger.md` with its real-test score.
 
 ## Review Focus
 
@@ -577,5 +577,5 @@ if __name__ == "__main__":
 ### Task 9: notebook 04, docs
 
 - [x] Build the notebook (builder script), execute it headless, check every expected output against the real one.
-- [x] `docs/place-ledger.md` (empty run table), README training section (`--task place`, six place checks).
+- [x] `docs/1-real2sim2real/place-ledger.md` (empty run table), README training section (`--task place`, six place checks).
 - [ ] **User:** train `uv run python train.py --task place --envs 8 --steps 5e7 --seed 0 --pregrasp 0.2 --prehover 0.2`, score it, record it in the ledger.

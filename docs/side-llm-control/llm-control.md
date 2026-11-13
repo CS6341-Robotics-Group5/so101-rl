@@ -8,7 +8,7 @@ The LLM is the **planner**, not the controller: it decides *what* to do; our cod
 
 1. User types a command.
 2. The LLM (through tool calling) picks from a small set of skills:
-   - `move_tip(x, y, z)`: gripper tip to a point, in cm, robot frame ([workspace.md](workspace.md))
+   - `move_tip(x, y, z)`: gripper tip to a point, in cm, robot frame ([workspace.md](../workspace.md))
    - `gripper(open | close)`
    - `home()`
    - `pick_vial()`: runs the trained lift policy

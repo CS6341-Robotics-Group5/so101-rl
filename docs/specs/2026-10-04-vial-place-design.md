@@ -1,6 +1,6 @@
 # Spec 3: Vial Pick-and-Place into the Rack
 
-**Date:** 2026-10-04 · **Status:** implemented 2026-10-04 (plan: [2026-10-04-vial-place.md](../plans/2026-10-04-vial-place.md)); awaiting the first training run · **Builds on:** [Spec 2](2026-09-24-vial-lift-design.md) (lift, 94 %: `lift/policy`) · **Background:** [project-context.md](../project-context.md), [lift ledger](../lift-ledger.md)
+**Date:** 2026-10-04 · **Status:** implemented 2026-10-04 (plan: [2026-10-04-vial-place.md](../plans/2026-10-04-vial-place.md)); awaiting the first training run · **Builds on:** [Spec 2](2026-09-24-vial-lift-design.md) (lift, 94 %: `lift/policy`) · **Background:** [project-context.md](../project-context.md), [lift ledger](../1-real2sim2real/lift-ledger.md)
 
 ## Goal
 
@@ -10,7 +10,7 @@ Train a policy in MuJoCo that picks up a vial **lying on its side** on the mat a
 1. The feasibility test passes: a scripted (non-RL) pick-and-place puts the vial upright into a slot, and the success check accepts it.
 2. All checks pass (`checks.py`, `lift_checks.py`, `place_checks.py`).
 3. `train.py --task place` reaches **≥ 80 % success** on 50 held-out episodes (seeds 10000–10049, normal start).
-4. The best checkpoint is saved to `policies/place-v1/` with a demo video, and every run is recorded in `docs/place-ledger.md`.
+4. The best checkpoint is saved to `policies/place-v1/` with a demo video, and every run is recorded in `docs/1-real2sim2real/place-ledger.md`.
 
 **Decision gate (2 weeks after work starts):** if item 3 holds, the next spec is robustness (dynamics randomization + detector noise, previously called Spec 3), then the real robot. If not, see the fallbacks in **Training**.
 
@@ -31,7 +31,7 @@ Same as Spec 2: notebook cells write `so101/*.py` (`%%writefile` first, `%%write
 | A success check that can be faked will be faked (center height → tipping) | Success is defined on the vial's **lower end**, its **axis**, its **contacts**, and the **rack not moving** (below). A check covers each loophole we can think of before any training |
 | A stage the policy must find by luck is often never found | Two curriculum starts: `pregrasp` (holding the lying vial) and **`prehover`** (holding it upright above the target slot). Evaluation always uses a normal start |
 | Without a smoothness cost the arm jitters, and a resumed run can't unlearn it | `SMOOTH` action-change cost is in the reward from the first run. Reward changes are tested with fresh runs |
-| TensorBoard success includes the easy starts | Every run is scored on the fixed 50-pose test and logged in `docs/place-ledger.md` |
+| TensorBoard success includes the easy starts | Every run is scored on the fixed 50-pose test and logged in `docs/1-real2sim2real/place-ledger.md` |
 
 ## Task definition
 
@@ -76,7 +76,7 @@ If step 2 fails: try other grip points or a two-step regrasp, or move the rack c
 
 - `TASKS["place"] = (PlaceEnv, 50)`; new flag `--prehover`; `--pregrasp` now applies to place too. Same PPO settings as lift (learning rate decays to 0, `n_steps` 2048, batch 1024).
 - **Budget:** a 50M-step fresh run (≈ 2.5 h on the Mac at 8 envs; episodes are longer, so a bit slower than lift). Then 100M if success is still rising at the end.
-- **Scoring:** after each run, test checkpoints on the 50 test poses, break ties with 200, and record the run in `docs/place-ledger.md` (settings, time, real test, what we learned). Watch videos of successes and failures before trusting a number.
+- **Scoring:** after each run, test checkpoints on the 50 test poses, break ties with 200, and record the run in `docs/1-real2sim2real/place-ledger.md` (settings, time, real test, what we learned). Watch videos of successes and failures before trusting a number.
 - **Fallbacks, in order, within the timebox:** (1) tune the curriculum fractions and stage weights; (2) a longer run; (3) only the 1–2 nearest slots; (4) `--algo sac`; (5) place-only: every episode starts with the vial held (the pick skill already exists as `lift-v1`).
 
 ## Checks (`so101/place_checks.py`; `train.py` runs it after the lift checks)

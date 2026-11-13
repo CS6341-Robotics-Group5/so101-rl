@@ -42,7 +42,7 @@ Place, the recipe that works (place-v2 in `lift_and_place/policy/`: 94 % on the 
 uv run python -m so101.imitate --demos 3000      # ~2270 successful demos -> demos/place.npz (~20 min)
 uv run python train.py --task place --envs 8 --steps 1e7 --seed 0 --bc demos/place.npz
 ```
-The copy is saved as `bc_model.zip` + `bc_vecnormalize.pkl` in the run folder before PPO starts, and its real test is printed. So far the PPO fine-tune only makes it worse (80 % → 46 %), so the copy is the policy. Without `--bc`, `--prescript 0.4` starts 40 % of episodes partway through the hand-written pick-and-place (reward alone; stalled at 12 %). Record every run in `docs/place-ledger.md`.
+The copy is saved as `bc_model.zip` + `bc_vecnormalize.pkl` in the run folder before PPO starts, and its real test is printed. So far the PPO fine-tune only makes it worse (80 % → 46 %), so the copy is the policy. Without `--bc`, `--prescript 0.4` starts 40 % of episodes partway through the hand-written pick-and-place (reward alone; stalled at 12 %). Record every run in `docs/1-real2sim2real/place-ledger.md`.
 
 ### GPU machine (Linux + NVIDIA, e.g. the lab workstation)
 What the GPU does here: it trains the policy network (`--device cuda`) and renders the eval videos without a display (`MUJOCO_GL=egl`).
