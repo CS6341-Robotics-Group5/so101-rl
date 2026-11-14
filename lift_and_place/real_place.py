@@ -54,7 +54,7 @@ class PlaceSimArm:
 
     def write(self, target):           # set joint targets and advance physics by one policy step (1/60 s)
         self.d.ctrl[:] = target
-        mujoco.mj_step(self.m, self.d, nstep=SUBSTEPS)
+        mujoco.mj_step(self.m, self.d, nstep=round(SUBSTEPS / real.SPEED))   # real.SPEED: a slower loop
 
     def close(self):
         pass
@@ -92,7 +92,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
         for step in range(STEPS):
             step_start = time.perf_counter()
             joint_angles = arm.read()
-            dt = (step_start - prev_time) if arm.realtime else real.DT   # seconds since the last reading
+            # seconds since the last reading, in training's time (see real.SPEED)
+            dt = (step_start - prev_time) * real.SPEED if arm.realtime else real.DT
             # velocity from successive readings (servos give none)
             joint_vel, prev_time = (joint_angles - prev_joint_angles) / max(dt, 1e-3), step_start
             tip, tip_rotation = kin(joint_angles)              # forward kinematics: where the tip is, from q
@@ -125,8 +126,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             prev_action = action
             for key, value in zip(log, (joint_angles, target, action, np.concatenate([pos, axis]), dt)):
                 log[key].append(value)
-            if arm.realtime:                        # hold the 60 Hz rate the policy was trained at
-                time.sleep(max(0, real.DT - (time.perf_counter() - step_start)))
+            if arm.realtime:                        # one step lasts DT / SPEED (training: 1/60 s)
+                time.sleep(max(0, real.DT / real.SPEED - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
     return {k: np.array(v) for k, v in log.items()}
@@ -150,11 +151,14 @@ def main():
     parser.add_argument("--episodes", type=int, default=1)
     parser.add_argument("--policy", default="policy")
     parser.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
+    parser.add_argument("--speed", type=float, default=real.SPEED, help="loop speed as a fraction of training's 60 Hz")
+    parser.add_argument("--torque", type=float, default=real.ARM_TORQUE, help="arm servos' torque cap, 0-1")
     parser.add_argument("--rack", type=float, nargs=2, metavar=("FWD_CM", "LEFT_CM"),
                         help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
     args = parser.parse_args()
+    real.SPEED, real.ARM_TORQUE = args.speed, args.torque
     policy = load_policy(os.path.join(HERE, args.policy))
     out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if args.sim else ""))
     os.makedirs(out)

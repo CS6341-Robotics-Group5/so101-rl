@@ -57,6 +57,14 @@ HOME = sampler.HOME                    # training starts within 0.1 rad of this
 PARK = np.array([-1.5, *HOME[1:]])     # HOME swung 86 deg to the side: tip 12 cm up, the camera sees the whole mat
 # Joint order everywhere (ARM): shoulder pan, shoulder lift, elbow flex, wrist flex, wrist roll, gripper (jaw).
 LEAD = 0.35                            # an arm-joint target may lead the measured angle by at most this (rad)
+SPEED = 0.8                            # the control loop runs at this fraction of training's 60 Hz (--speed): each
+# policy step takes 1 / (60 * SPEED) s, so the whole motion is slower. The policy is unchanged and sees the same
+# numbers per step. Through this script's --sim path, 200 episodes each (2026-11-13), speed 1.0 / 0.8 / 0.67 / 0.5:
+# place-wide 61.5 / 63.5 / 47 / 41 %, lift-tracked 57 / 53 / 48 / 43 %. So 0.8 costs nothing measurable; slower does.
+# Why: the real shoulder lift trailed its target by > 10 deg in 24 % of fast steps and stripped its gears.
+ARM_TORQUE = 0.8                       # servo-side torque cap on the five arm joints, as a fraction of full (--torque)
+# (sim, place-wide at speed 0.8, 200 episodes: 63.5 % uncapped, 62.5 % at 0.8, 62.5 % at 0.6. Not yet run on the arm.)
+ACCELERATION = 100                     # servo-side acceleration cap, in 100 steps/s^2 (~880 deg/s^2). LeRobot's 254 = max
 # (Position servos push harder the further the target is from where they are; a capped lead caps the force.)
 # Two separate limits on each step's target: MAX_DELTA (from training, 0.05 rad) caps how far the policy may move
 # the target per step; LEAD caps how far the target may get ahead of where the joint really is (e.g. when the arm
@@ -140,7 +148,7 @@ class SimArm:
         """Send 6 joint targets (sim rad) and advance the simulation by one 1/60 s policy step."""
         # ctrl = position targets for the sim's servos; stepping SUBSTEPS physics steps = 1/60 s of time passing
         self.d.ctrl[:] = target
-        mujoco.mj_step(self.m, self.d, nstep=SUBSTEPS)
+        mujoco.mj_step(self.m, self.d, nstep=round(SUBSTEPS / SPEED))   # a slower loop: more time per step
         if self.renderer and self.d.time * 30 >= len(self.frames):     # 30 fps video from the C920's view
             self.renderer.update_scene(self.d, camera="c920")
             self.frames.append(self.renderer.render())
@@ -180,6 +188,13 @@ class RealArm:
             self.robot.disconnect()
             raise SystemExit("no real_cal.json yet: run `real.py zero` (and check signs with `mirror`) first")
         self.cal = load_cal()
+        if not limp:
+            # Servo-side limits, enforced by the motors themselves whatever this program sends. Both are RAM
+            # registers: nothing permanent, and a power cycle restores the servo's own defaults.
+            for joint in ARM:
+                self.robot.bus.write("Acceleration", joint, ACCELERATION)
+                if joint != "gripper":             # LeRobot already caps the gripper at 50 %
+                    self.robot.bus.write("Torque_Limit", joint, int(1000 * ARM_TORQUE))
 
     def raw(self):
         """The 6 readings in LeRobot's units: arm joints in degrees, gripper in % (no calibration applied)."""
@@ -309,7 +324,9 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
         for _ in range(STEPS):
             step_start = time.perf_counter()
             joint_angles = arm.read()
-            step_dt = (step_start - prev_step_start) if arm.realtime else DT   # real: the time that really passed
+            # real: the time that really passed, counted in training's time (a loop slowed by SPEED covers the
+            # same angle per step as training did, so the speeds the policy sees stay the ones it learned on)
+            step_dt = (step_start - prev_step_start) * SPEED if arm.realtime else DT
             # speed by finite difference (servos give none)
             joint_velocities, prev_step_start = (joint_angles - prev_joint_angles) / max(step_dt, 1e-3), step_start
             tip, tip_rotation = kin(joint_angles)               # forward kinematics: where the gripper is
@@ -339,10 +356,10 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
             for key, value in zip(log, (joint_angles, target, action, np.concatenate([pos, axis]), step_dt)):
                 log[key].append(value)
             if arm.realtime:
-                # keep the 60 Hz step of training: a slower loop moves the arm slower per second, and slowing the
-                # arm (smaller --max-delta) broke the policy in sim tests
-                # (sleep only what is left of this step's 1/60 s after the read, policy and write took their time)
-                time.sleep(max(0, DT - (time.perf_counter() - step_start)))
+                # one policy step lasts DT / SPEED: slower than training's 1/60 s when SPEED < 1. (Slowing the
+                # arm with a smaller --max-delta instead broke the policy in sim tests.)
+                # (sleep only what is left of the step after the read, policy and write took their time)
+                time.sleep(max(0, DT / SPEED - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
     return {key: np.array(values) for key, values in log.items()}
@@ -587,6 +604,7 @@ def cmd_mirror(args):
 
 def main():
     """Command line: real.py run | zero | touch | mirror (see the module docstring)."""
+    global SPEED, ARM_TORQUE           # set from --speed / --torque below
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="cmd", required=True)
     for name in ("run", "zero", "touch", "mirror"):
@@ -601,6 +619,8 @@ def main():
     run_parser.add_argument("--episodes", type=int, default=1)
     run_parser.add_argument("--seed", type=int, default=10_000,
                             help="sim: first vial pose (10000+ were never trained on)")
+    run_parser.add_argument("--speed", type=float, default=SPEED, help="loop speed as a fraction of training's 60 Hz")
+    run_parser.add_argument("--torque", type=float, default=ARM_TORQUE, help="arm servos' torque cap, 0-1")
     run_parser.add_argument("--max-delta", type=float, default=MAX_DELTA,
                             help="max target change per step (rad); trained 0.05")
     run_parser.add_argument("--floor", type=float, help="lowest tip target height (m). Off by default: the policy aims "
@@ -611,6 +631,8 @@ def main():
     run_parser.add_argument("--video", action="store_true",
                             help="sim: save a video of every episode, not just the first")
     args = parser.parse_args()
+    if args.cmd == "run":
+        SPEED, ARM_TORQUE = args.speed, args.torque
     if not (args.cmd == "run" and args.sim) and not args.port:
         parser.error("--port is needed for the real arm (lerobot-find-port)")
     {"run": cmd_run, "zero": cmd_zero, "touch": cmd_touch, "mirror": cmd_mirror}[args.cmd](args)
