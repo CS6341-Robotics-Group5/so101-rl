@@ -9,6 +9,15 @@ scene (PlaceEnv.reset(options={"scene": ...}) rebuilds it exactly), and small ra
 (JITTER) give many training scenes like it, in the spirit of Fail2Progress, which generates simulation environments
 resembling observed failures. mixture() mixes those with ordinary random scenes so the next policy keeps what it
 already does well; loop.py turns the mix into demonstrations and a retrained policy.
+
+Key ideas for a newcomer:
+- A "scene" here is a small dict: where the vial lies (position + yaw), where the rack's corner is (position + yaw),
+  and which slot is the target. That is everything needed to rebuild an attempt in the simulator.
+- Two frames: trials.csv is in centimetres and degrees measured from the arm's base (forward / left), which is how a
+  person reads the table. The sim uses metres and radians from the world origin. PAN_XY (the base's position in the
+  sim) converts between them.
+- Why vary a failure instead of replaying it exactly: the camera's reading is a few mm off, and one exact pose would
+  teach the policy one exact pose. Variations cover the area around it.
 """
 import argparse
 import csv
@@ -24,7 +33,8 @@ from so101.lift import MAX_R, PAN_XY, lying_quat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # How far variations stray from a failure: about the camera's error plus a little more, so the new scenes cover
-# "near this failure" rather than one exact pose.
+# "near this failure" rather than one exact pose. Each value is a standard deviation: metres for positions,
+# radians for angles.
 JITTER = {"vial": 0.01, "vial_yaw": np.radians(10), "rack": 0.005, "rack_yaw": np.radians(2)}
 SIM_FAIL_SEEDS = 500_000               # scenes for --from-sim (not training, test, validation or demo scenes)
 
@@ -32,65 +42,80 @@ SIM_FAIL_SEEDS = 500_000               # scenes for --from-sim (not training, te
 def read_trials(paths):
     """Rows of trials.csv files (paths: run folders or csv files), with numbers parsed."""
     rows = []
-    for p in paths:
-        f = os.path.join(p, "trials.csv") if os.path.isdir(p) else p
-        with open(f) as fh:
-            for r in csv.DictReader(fh):
-                if "rack_fwd_cm" not in r:          # logs from before the rack was detected can't be rebuilt
+    for path in paths:
+        csv_path = os.path.join(path, "trials.csv") if os.path.isdir(path) else path
+        with open(csv_path) as csv_file:
+            for row in csv.DictReader(csv_file):    # one dict per attempt, every value still a string
+                if "rack_fwd_cm" not in row:        # logs from before the rack was detected can't be rebuilt
                     continue
-                rows.append({**r, "run": os.path.basename(os.path.dirname(f)), "success": int(r["success"]),
-                             **{k: float(r[k]) for k in ("vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm",
-                                                         "rack_left_cm", "rack_deg")}, "slot": int(r["slot"])})
+                # keep every column, add the run folder's name, and turn the numeric columns into numbers
+                rows.append({**row, "run": os.path.basename(os.path.dirname(csv_path)), "success": int(row["success"]),
+                             **{key: float(row[key]) for key in ("vial_fwd_cm", "vial_left_cm", "cap_deg",
+                                                                 "rack_fwd_cm", "rack_left_cm", "rack_deg")},
+                             "slot": int(row["slot"])})
     return rows
 
 
 def to_scene(row):
     """A logged attempt -> PlaceEnv scene dict (cm and degrees from the base axis -> metres and radians, sim frame)."""
+    # / 100: cm -> m; + PAN_XY: from "relative to the arm's base" to the sim's world frame.
+    # The vial starts 2 cm above the mat and drops onto it while the scene settles.
     return {"vial_pos": np.array([row["vial_fwd_cm"] / 100 + PAN_XY[0], row["vial_left_cm"] / 100 + PAN_XY[1],
                                   scene.MAT_TOP + 0.02]),
-            "vial_yaw": np.radians(row["cap_deg"]),
+            "vial_yaw": np.radians(row["cap_deg"]),          # the direction the cap points, on the mat
             "rack_pos": np.array([row["rack_fwd_cm"] / 100 + PAN_XY[0], row["rack_left_cm"] / 100 + PAN_XY[1]]),
             "rack_yaw": np.radians(row["rack_deg"]), "slot": row["slot"]}
 
 
-def env_scene(s):
+def env_scene(layout):
     """What PlaceEnv.reset wants: the vial's yaw as a quaternion."""
-    return {"vial_pos": s["vial_pos"], "vial_quat": lying_quat(s["vial_yaw"]), "rack_pos": s["rack_pos"],
-            "rack_yaw": s["rack_yaw"], "slot": s["slot"]}
+    # a quaternion is the 4-number rotation format MuJoCo stores; lying_quat builds one for a vial lying at this yaw
+    return {"vial_pos": layout["vial_pos"], "vial_quat": lying_quat(layout["vial_yaw"]),
+            "rack_pos": layout["rack_pos"], "rack_yaw": layout["rack_yaw"], "slot": layout["slot"]}
 
 
-def valid(s):
+def valid(layout):
     """Reachable vial, both on the mat, the vial at least 1 cm clear of the rack (as sample_place requires)."""
-    xy, a = s["vial_pos"][:2], np.array([np.cos(s["vial_yaw"]), np.sin(s["vial_yaw"])])
-    lo, hi = np.array(scene.MAT_CENTER) - scene.MAT_HALF, np.array(scene.MAT_CENTER) + scene.MAT_HALF
-    if np.linalg.norm(xy - PAN_XY) > MAX_R or np.any(xy < lo + 0.02) or np.any(xy > hi - 0.02):
+    vial_xy = layout["vial_pos"][:2]
+    vial_direction = np.array([np.cos(layout["vial_yaw"]), np.sin(layout["vial_yaw"])])   # unit vector along the vial
+    # the mat's two opposite corners (x, y), in metres
+    mat_low = np.array(scene.MAT_CENTER) - scene.MAT_HALF
+    mat_high = np.array(scene.MAT_CENTER) + scene.MAT_HALF
+    # the vial must be within the arm's reach (MAX_R from the base) and at least 2 cm inside the mat's edges
+    if (np.linalg.norm(vial_xy - PAN_XY) > MAX_R or np.any(vial_xy < mat_low + 0.02)
+            or np.any(vial_xy > mat_high - 0.02)):
         return False
-    corner = s["rack_pos"]
-    if np.any(corner < lo) or np.any(corner + 0.12 > hi):
+    corner = layout["rack_pos"]
+    if np.any(corner < mat_low) or np.any(corner + 0.12 > mat_high):   # the rack's 12 cm footprint must fit on the mat
         return False
-    pts = xy + np.outer(np.linspace(-0.067, 0.067, 5), a)          # along the lying vial
-    gap = np.maximum(np.maximum(corner - pts, pts - (corner + 0.12)), 0)
-    return bool(np.linalg.norm(gap, axis=1).min() >= 0.01)
+    # five points along the lying vial (it is ~13.4 cm long), to measure its distance from the rack
+    points = vial_xy + np.outer(np.linspace(-0.067, 0.067, 5), vial_direction)
+    # per point: how far it is outside the rack's square in x and in y (0 where it is inside along that axis)
+    gap = np.maximum(np.maximum(corner - points, points - (corner + 0.12)), 0)
+    return bool(np.linalg.norm(gap, axis=1).min() >= 0.01)   # the closest point is at least 1 cm from the rack
 
 
-def around(s, rng, tries=50):
-    """A random variation of scene s within JITTER (a valid one; s itself if none is found)."""
+def around(layout, rng, tries=50):
+    """A random variation of a scene within JITTER (a valid one; the scene itself if none is found)."""
     for _ in range(tries):
-        v = {"vial_pos": s["vial_pos"] + [*rng.normal(0, JITTER["vial"], 2), 0],
-             "vial_yaw": s["vial_yaw"] + rng.normal(0, JITTER["vial_yaw"]),
-             "rack_pos": s["rack_pos"] + rng.normal(0, JITTER["rack"], 2),
-             "rack_yaw": s["rack_yaw"] + rng.normal(0, JITTER["rack_yaw"]), "slot": s["slot"]}
-        if valid(v):
-            return v
-    return s
+        # rng.normal(0, std): a random shift, usually within +-std. The vial's height (third value) is not shifted.
+        varied = {"vial_pos": layout["vial_pos"] + [*rng.normal(0, JITTER["vial"], 2), 0],
+                  "vial_yaw": layout["vial_yaw"] + rng.normal(0, JITTER["vial_yaw"]),
+                  "rack_pos": layout["rack_pos"] + rng.normal(0, JITTER["rack"], 2),
+                  "rack_yaw": layout["rack_yaw"] + rng.normal(0, JITTER["rack_yaw"]), "slot": layout["slot"]}
+        if valid(varied):
+            return varied
+    return layout
 
 
 def mixture(failures, n, frac, seed=0):
     """n scenes for the next round: a fraction frac are variations of the failures (cycling through them), the rest
     None (= an ordinary random scene). Returned as PlaceEnv scene dicts, shuffled."""
-    rng = np.random.default_rng(seed)
-    k = int(round(frac * n)) if failures else 0
-    scenes = [env_scene(around(failures[i % len(failures)], rng)) for i in range(k)] + [None] * (n - k)
+    rng = np.random.default_rng(seed)                 # seeded, so the same call always gives the same scenes
+    n_failure_scenes = int(round(frac * n)) if failures else 0
+    # i % len(failures): go through the failures in turn, so each one gets about the same number of variations
+    scenes = ([env_scene(around(failures[i % len(failures)], rng)) for i in range(n_failure_scenes)]
+              + [None] * (n - n_failure_scenes))
     rng.shuffle(scenes)
     return scenes
 
@@ -101,41 +126,45 @@ def sim_trials(n, folder="policy", out=None):
     from tracked_place import run_episode
     out = out or os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + "-simfail")
     os.makedirs(out, exist_ok=True)
-    on = dict(quant=True, detect=True, track=True, rack=True)
-    with Pool(8) as p:
-        res = p.starmap(run_episode, [(on, SIM_FAIL_SEEDS + i, folder) for i in range(n)])
-    with open(os.path.join(out, "trials.csv"), "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
-                    "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
-        for i, (ok, _, lab, s) in enumerate(res):
-            f, l = 100 * (s["vial_pos"][:2] - PAN_XY)
-            rf, rl = 100 * (s["rack_pos"] - PAN_XY)
-            w.writerow([i, s["slot"], f"{f:.1f}", f"{l:.1f}", f"{np.degrees(s['vial_yaw']):.0f}", f"{rf:.1f}",
-                        f"{rl:.1f}", f"{np.degrees(s['rack_yaw']):.1f}", "nan", lab, int(ok), "sim"])
+    real_arm_view = dict(quant=True, detect=True, track=True, rack=True)   # every sensing error switched on
+    with Pool(8) as pool:                             # 8 episodes at a time, one per process
+        results = pool.starmap(run_episode, [(real_arm_view, SIM_FAIL_SEEDS + i, folder) for i in range(n)])
+    with open(os.path.join(out, "trials.csv"), "w", newline="") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
+                         "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
+        # run_episode returns (placed, tracker error, outcome label, the scene as set up)
+        for episode, (placed, _, outcome, layout) in enumerate(results):
+            # back to the log's frame: metres from the world origin -> cm from the arm's base
+            vial_fwd, vial_left = 100 * (layout["vial_pos"][:2] - PAN_XY)
+            rack_fwd, rack_left = 100 * (layout["rack_pos"] - PAN_XY)
+            writer.writerow([episode, layout["slot"], f"{vial_fwd:.1f}", f"{vial_left:.1f}",
+                             f"{np.degrees(layout['vial_yaw']):.0f}", f"{rack_fwd:.1f}", f"{rack_left:.1f}",
+                             f"{np.degrees(layout['rack_yaw']):.1f}", "nan", outcome, int(placed), "sim"])
     return out
 
 
 def summary(rows):
     """Counts by outcome, and where the failures were."""
-    fails = [r for r in rows if not r["success"]]
-    labels = {}
-    for r in rows:
-        labels[r["label"]] = labels.get(r["label"], 0) + 1
-    print(f"{len(rows)} attempts, {len(rows) - len(fails)} placed. Outcomes: {labels}")
-    for r in fails[:20]:
-        print(f"  {r['run']} ep {r['episode']}: {r['label']:13s} vial {r['vial_fwd_cm']:.1f} fwd {r['vial_left_cm']:.1f} "
-              f"left, cap {r['cap_deg']:.0f} deg; rack {r['rack_fwd_cm']:.1f}/{r['rack_left_cm']:.1f}; slot {r['slot']}")
+    failed_rows = [row for row in rows if not row["success"]]
+    outcome_counts = {}
+    for row in rows:
+        outcome_counts[row["label"]] = outcome_counts.get(row["label"], 0) + 1
+    print(f"{len(rows)} attempts, {len(rows) - len(failed_rows)} placed. Outcomes: {outcome_counts}")
+    for row in failed_rows[:20]:                      # at most 20 lines, so a big log stays readable
+        print(f"  {row['run']} ep {row['episode']}: {row['label']:13s} vial {row['vial_fwd_cm']:.1f} fwd "
+              f"{row['vial_left_cm']:.1f} left, cap {row['cap_deg']:.0f} deg; rack {row['rack_fwd_cm']:.1f}/"
+              f"{row['rack_left_cm']:.1f}; slot {row['slot']}")
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("runs", nargs="*", help="run folders or trials.csv files (globs are fine)")
-    p.add_argument("--from-sim", type=int, help="log this many sim attempts of --policy first (condition B)")
-    p.add_argument("--policy", default="policy")
-    a = p.parse_args()
-    runs = [x for r in a.runs for x in glob.glob(r)]
-    if a.from_sim:
-        runs.append(sim_trials(a.from_sim, a.policy))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("runs", nargs="*", help="run folders or trials.csv files (globs are fine)")
+    parser.add_argument("--from-sim", type=int, help="log this many sim attempts of --policy first (condition B)")
+    parser.add_argument("--policy", default="policy")
+    args = parser.parse_args()
+    runs = [path for pattern in args.runs for path in glob.glob(pattern)]   # expand each glob into its matches
+    if args.from_sim:
+        runs.append(sim_trials(args.from_sim, args.policy))
         print(f"sim attempts logged to {runs[-1]}")
     summary(read_trials(runs))

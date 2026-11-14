@@ -12,6 +12,15 @@ judged on validation scenes (ordinary random ones, and fresh variations of the f
 the best one is reported (and installed with --install). Then back to the arm for the next round.
 
 Matched compute: every condition adds the same number of extra demonstration scenes (--extra) to the same base.
+
+Key ideas for a newcomer:
+- The three conditions are the project's experiment. A adds random scenes, B adds scenes around the policy's sim
+  failures, C adds scenes around its real failures. Only where the extra scenes come from differs, so a better
+  result can be credited to the failures and not to more data.
+- "Copies": behaviour cloning gives a noticeably different policy for each random seed, so a round trains a few
+  and keeps the best.
+- Validation vs test scenes: the copies are compared on validation scenes. The test scenes are kept for the final
+  number, so picking the best copy can't inflate it.
 """
 import argparse
 import glob
@@ -36,69 +45,74 @@ VAL_FAIL_SEEDS = 800_000                                           # fresh failu
 
 def judge(folder, failures, n_val, n_fail):
     """(placed on random validation scenes, placed on fresh variations of the failures), real-arm view."""
-    val, _ = measure(ON, n_val, folder)
+    placed_random, _ = measure(ON, n_val, folder)     # fraction placed on ordinary random validation scenes
     if not failures:
-        return val, np.nan
+        return placed_random, np.nan                  # nan: "no number", for --uniform runs given no failures
     from multiprocessing import Pool
+    # frac 1.0: every scene is a failure variation. The seed differs from training's (1), so these are new variations
     scenes = fail2sim.mixture(failures, n_fail, 1.0, seed=VAL_FAIL_SEEDS)
-    with Pool(8) as p:
-        res = p.starmap(run_episode, [(ON, VAL_FAIL_SEEDS + i, folder, s) for i, s in enumerate(scenes)])
-    return val, float(np.mean([r[0] for r in res]))
+    with Pool(8) as pool:
+        results = pool.starmap(run_episode, [(ON, VAL_FAIL_SEEDS + i, folder, layout)
+                                             for i, layout in enumerate(scenes)])
+    return placed_random, float(np.mean([result[0] for result in results]))   # result[0]: placed or not
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("runs", nargs="*", help="run folders with trials.csv (globs are fine)")
-    p.add_argument("--uniform", action="store_true", help="extra demos from random scenes instead (condition A)")
-    p.add_argument("--base", default="demos/place_v2.npz", help="the demonstrations the current policy came from")
-    p.add_argument("--extra", type=int, default=1500, help="extra demonstration scenes to try")
-    p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2], help="one copy per seed")
-    p.add_argument("--val", type=int, default=400, help="random validation scenes per copy")
-    p.add_argument("--val-fail", type=int, default=200, help="failure-variation scenes per copy")
-    p.add_argument("--install", action="store_true", help="copy the best copy into policy/")
-    a = p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("runs", nargs="*", help="run folders with trials.csv (globs are fine)")
+    parser.add_argument("--uniform", action="store_true", help="extra demos from random scenes instead (condition A)")
+    parser.add_argument("--base", default="demos/place_v2.npz", help="the demonstrations the current policy came from")
+    parser.add_argument("--extra", type=int, default=1500, help="extra demonstration scenes to try")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2], help="one copy per seed")
+    parser.add_argument("--val", type=int, default=400, help="random validation scenes per copy")
+    parser.add_argument("--val-fail", type=int, default=200, help="failure-variation scenes per copy")
+    parser.add_argument("--install", action="store_true", help="copy the best copy into policy/")
+    args = parser.parse_args()
 
-    rows = fail2sim.read_trials([x for r in a.runs for x in glob.glob(r)])
-    failures = [fail2sim.to_scene(r) for r in rows if not r["success"]]
-    if not a.uniform and not failures:
+    rows = fail2sim.read_trials([path for pattern in args.runs for path in glob.glob(pattern)])
+    failures = [fail2sim.to_scene(row) for row in rows if not row["success"]]   # each failed attempt as a sim scene
+    if not args.uniform and not failures:
         sys.exit("no failures to learn from (give runs with trials.csv, or --uniform)")
-    tag = time.strftime("%Y%m%d-%H%M%S") + ("-uniform" if a.uniform else f"-{len(failures)}fail")
+    tag = time.strftime("%Y%m%d-%H%M%S") + ("-uniform" if args.uniform else f"-{len(failures)}fail")
     out = os.path.join(HERE, "runs", f"loop_{tag}")
     os.makedirs(out)
     print(f"round {tag}: {len(rows)} logged attempts, {len(failures)} failures")
 
     # 1. extra demonstrations: variations of the failures (or random scenes), recorded from the hand-written script
-    scenes = [None] * a.extra if a.uniform else fail2sim.mixture(failures, a.extra, 1.0, seed=1)
-    new = imitate.collect(a.extra, scenes=scenes, first_seed=700_000)
-    base = dict(np.load(os.path.join(HERE, a.base)))
-    merged = {k: np.concatenate([base[k], new[k]]) for k in ("obs", "actions", "returns")}
+    scenes = [None] * args.extra if args.uniform else fail2sim.mixture(failures, args.extra, 1.0, seed=1)
+    new = imitate.collect(args.extra, scenes=scenes, first_seed=700_000)   # only the successful episodes are kept
+    base = dict(np.load(os.path.join(HERE, args.base)))
+    # append the new rows to the old table: observations, the script's actions, and the returns
+    merged = {key: np.concatenate([base[key], new[key]]) for key in ("obs", "actions", "returns")}
     merged.update(episodes=int(base["episodes"]) + new["episodes"], tried=int(base["tried"]) + new["tried"])
     demos = os.path.join(HERE, "demos", f"loop_{tag}.npz")
     np.savez_compressed(demos, **merged)
-    print(f"extra demos: {new['episodes']}/{a.extra} kept; total {merged['episodes']} -> {demos}")
+    print(f"extra demos: {new['episodes']}/{args.extra} kept; total {merged['episodes']} -> {demos}")
 
     # 2. copies, 3. judged on validation scenes only (never the test scenes)
     results = []
-    for seed in a.seeds:
+    for seed in args.seeds:
+        # --steps 0: behaviour cloning only, no PPO afterwards. train.py's printed output is captured as text
         log = subprocess.run([sys.executable, "train.py", "--task", "place", "--envs", "8", "--steps", "0",
                               "--seed", str(seed), "--bc", demos], cwd=HERE, capture_output=True, text=True).stdout
-        run = os.path.join(HERE, re.findall(r"-> (runs/\S+)", log)[-1])
-        val, vf = judge(run, failures, a.val, a.val_fail)
-        results.append({"seed": seed, "run": run, "val": val, "val_fail": vf})
-        print(f"  copy {seed}: random scenes {100 * val:.1f} %, failure variations {100 * vf:.1f} %", flush=True)
+        run = os.path.join(HERE, re.findall(r"-> (runs/\S+)", log)[-1])   # train.py ends with "-> runs/<folder>"
+        placed_random, placed_failures = judge(run, failures, args.val, args.val_fail)
+        results.append({"seed": seed, "run": run, "val": placed_random, "val_fail": placed_failures})
+        print(f"  copy {seed}: random scenes {100 * placed_random:.1f} %, failure variations "
+              f"{100 * placed_failures:.1f} %", flush=True)
 
     # pick on the average of both (or random scenes alone for --uniform without failures)
-    score = lambda r: np.nanmean([r["val"], r["val_fail"]])
+    score = lambda result: np.nanmean([result["val"], result["val_fail"]])   # nanmean skips a missing number
     best = max(results, key=score)
-    current = judge(os.path.join(HERE, "policy"), failures, a.val, a.val_fail)
+    current = judge(os.path.join(HERE, "policy"), failures, args.val, args.val_fail)   # the policy in use, same scenes
     report = {"tag": tag, "failures": len(failures), "extra_kept": new["episodes"], "copies": results,
               "best": best, "current_policy": {"val": current[0], "val_fail": current[1]}}
     json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1, default=float)
     print(f"current policy: random {100 * current[0]:.1f} %, failure variations {100 * current[1]:.1f} %")
     print(f"best copy: seed {best['seed']} ({best['run']})")
-    if a.install:
-        for f in ("model.zip", "vecnormalize.pkl"):
-            shutil.copy(os.path.join(best["run"], f), os.path.join(HERE, "policy", f))
+    if args.install:
+        for file_name in ("model.zip", "vecnormalize.pkl"):
+            shutil.copy(os.path.join(best["run"], file_name), os.path.join(HERE, "policy", file_name))
         print("installed into policy/ (update policy/README.md)")
 
 
