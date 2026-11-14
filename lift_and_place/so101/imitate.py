@@ -56,11 +56,14 @@ class NoPrevAction(BaseFeaturesExtractor):
         return torch.cat([obs[:, :24], obs[:, 30:]], dim=1)   # keep 0-23 and 30-36, drop 24-29
 
 
-def script_timeline(seed, scene=None):
+def script_timeline(seed, scene=None, forcerange=None):
     """scripted_place's targets as (times, targets) knots for linear interpolation.
 
-    A knot is one (time, value) point; np.interp draws straight lines between them."""
+    A knot is one (time, value) point; np.interp draws straight lines between them.
+    forcerange: the motors' torque limits to plan with (robust_bc.py: the replay's randomized ones)."""
     env = PlaceEnv()
+    if forcerange is not None:
+        env.model.actuator_forcerange[:] = forcerange
     env.reset(seed=seed, options={"scene": scene})    # same seed (and scene) -> same scene as the demo() replay below
     data = env.data
     runs = [[data.ctrl.copy(), data.time]]            # each new target and when the script set it
@@ -74,16 +77,17 @@ def script_timeline(seed, scene=None):
     return times[:-1], np.array([c for c, _ in runs])
 
 
-def demo(seed, noise=NOISE, scene=None):
+def demo(seed, noise=NOISE, scene=None, env=None, speed=SPEED):
     """One recorded episode of scene `seed` (parts replaced by `scene`, see PlaceEnv.reset): (observations, actions,
-    discounted returns), or None if it failed."""
-    times, targets = script_timeline(seed, scene)
-    env = PlaceEnv()
+    discounted returns), or None if it failed. env: record through this env's observations and physics instead of
+    a plain PlaceEnv (robust_bc.py: the randomized real-arm view); speed: how much faster than the script to play."""
+    env = env or PlaceEnv()
     obs, _ = env.reset(seed=seed, options={"scene": scene})
+    times, targets = script_timeline(seed, scene, env.model.actuator_forcerange)
     rng = np.random.default_rng(seed)
     observations, actions, rewards = [], [], []
     for step in range(env.episode_steps):
-        script_time = (step + 1) * DT * SPEED         # where on the (sped-up) script timeline the next step lands
+        script_time = (step + 1) * DT * speed         # where on the (sped-up) script timeline the next step lands
         target = np.array([np.interp(script_time, times, targets[:, joint]) for joint in range(6)])   # 6 targets, rad
         # the tracker: the action that moves the current targets toward the timeline's (env scales it by MAX_DELTA)
         action = np.clip((target - env.data.ctrl) / MAX_DELTA, -1, 1)

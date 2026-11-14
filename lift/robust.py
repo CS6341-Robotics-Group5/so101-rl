@@ -1,9 +1,9 @@
-"""TrackedLiftEnv with per-episode randomization, to fine-tune lift-tracked for the real 7.4 V arm. Plain module.
+"""TrackedLiftEnv with per-episode randomization, to fine-tune lift-tracked for a weaker, miscalibrated arm. Plain module.
 
     uv run python train.py --task lift-robust --resume policy-tracked --pregrasp 0.3 --envs 8 --steps 2e7
 
-Same randomization as ../lift_and_place/residual.py: arm servos 1.6-2.3 N m (the real STS3215 C001 at 7.4 V: ~1.9;
-the sim had 2.94, the 12 V servo), gripper 0.9-1.47 N m, each arm joint reading off by N(0, 2 deg) (the policy sees,
+Same randomization as ../lift_and_place/residual.py: arm servos 1.6-2.3 N m (weaker than the real 12 V servo's
+2.94, which the sim models), gripper 0.9-1.47 N m, each arm joint reading off by N(0, 2 deg) (the policy sees,
 and computes the tip from, the wrong angles), a shared 1 cm camera offset on the vial detection, and a penalty when
 a joint target runs more than 0.1 rad ahead of the joint (the real shoulder lift's gears broke on 2026-11-12).
 

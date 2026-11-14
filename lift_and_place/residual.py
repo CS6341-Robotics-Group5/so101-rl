@@ -10,8 +10,8 @@ errors add up. Fine-tuning the whole copy with PPO wore it down (80 -> 46 %, doc
 the copy stays frozen and PPO learns only a small correction added to its actions (residual RL, as in ResiP,
 arXiv 2407.16677), in a sim where every episode is a little wrong in the ways the real arm is:
 
-- servo strength: arm joints 1.6-2.3 N m (the real STS3215 C001 at 7.4 V: ~1.9; the sim model had 2.94, the 12 V one)
-- gripper strength: 0.9-1.47 N m (LeRobot's 50 % limit on the 7.4 V servo is ~0.95; the sim had 1.47). With the
+- servo strength: arm joints 1.6-2.3 N m (weaker than the real arm: its 12 V servos give the sim model's 2.94)
+- gripper strength: 0.9-1.47 N m (the sim's 1.47 models LeRobot's 50 % limit). With the
   arm and gripper both weakened the base alone placed 10 % (40 scenes); the real arm keeps LeRobot's 50 %
 - joint calibration: each arm joint reads off by N(0, JOINT_ERR); the policy sees, and computes the tip from, the
   wrong angles (as a hand-made `real.py zero` would)
