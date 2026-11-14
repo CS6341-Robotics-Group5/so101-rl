@@ -15,10 +15,10 @@ Train lift and place in MuJoCo, run them on the real arm, rebuild the real failu
   31 % on today's wide scenes), place-wide (copied script; 54–67 %). Real place: 5/38 before today, 0/5 today.
 - **Brittleness measured:** with realistic per-episode errors (servo strength, calibration, camera offset) place-wide
   drops 67.5 → 15 % and lift-tracked 40 → 10 %.
-- **Servo voltage:** the sim's servos are the 12 V rating (2.94 N m); the old follower these policies run on is
-  7.4 V (~1.9 N m). The real arm lags 11–19° on every fast swing, at full torque.
+- **Servo load:** both arms have 12 V servos, the rating the sim models (2.94 N m). The real shoulder lift still lags
+  11–19° on every fast swing, at full torque.
 - **Hardware:** the old follower's shoulder-lift gears failed on 2026-11-12 (session 9 in the lab ledger), after
   weeks of full-torque swings. Replace the servo; add servo-side torque / acceleration / speed limits.
-- **Retraining for 7.4 V (overnight 2026-11-12):** place = residual RL on frozen place-wide (`lift_and_place/residual.py`);
+- **Retraining with randomization (overnight 2026-11-12, no gain):** place = residual RL on frozen place-wide (`lift_and_place/residual.py`);
   lift = lift-tracked fine-tuned with PPO (`lift/robust.py`). Both in a randomized sim with a strain penalty.
 - **Condition C (real failures) and the loop:** handed to the team; `fail2sim.py` / `loop.py` exist.

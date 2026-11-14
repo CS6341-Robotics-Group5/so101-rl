@@ -87,7 +87,7 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
       <tr><td><b>place-v3</b></td><td><code>lift_and_place/policy</code></td><td><span class="chip bc">BC</span></td><td>place-v2's demos + 752 demos rebuilt around 61 of its own sim failures (one round of the failure-guided loop, condition B).</td><td class="num">78.5 % narrow scenes<br>31 % today's wide scenes</td><td class="num">part of 5 / 38</td></tr>
       <tr><td><b>place-wide</b></td><td><code>lift_and_place/policy-wide</code></td><td><span class="chip bc">BC</span></td><td>Copy of the script with tube and rack anywhere on the mat (the current scene sampler).</td><td class="num">54 % test<br>67.5 % val (40)</td><td class="num">–</td></tr>
       <tr><td><b>place residual</b></td><td><code>lift_and_place/residual.py</code></td><td><span class="chip new">PPO residual</span></td><td>Proposed: place-wide frozen, PPO learns a small correction, trained with domain randomization.</td><td class="num">failed: 2 % (4 % randomized), base alone 67.5 % (15 %)</td><td class="num">–</td></tr>
-      <tr><td><b>lift-robust</b></td><td><code>lift/robust.py</code></td><td><span class="chip rl">PPO fine-tune</span></td><td>lift-tracked v2 trained further in the same randomized sim, 7.4 V servo strength, strain penalty. Finished 2026-11-13, no real gain.</td><td class="num">38 % (12 % randomized); lift-tracked 34 % (10 %)</td><td class="num">–</td></tr>
+      <tr><td><b>lift-robust</b></td><td><code>lift/robust.py</code></td><td><span class="chip rl">PPO fine-tune</span></td><td>lift-tracked v2 trained further in the same randomized sim (weaker servos), strain penalty. Finished 2026-11-13, no real gain.</td><td class="num">38 % (12 % randomized); lift-tracked 34 % (10 %)</td><td class="num">–</td></tr>
     </tbody>
   </table></div>
   <p class="note">BC = behaviour cloning: a network trained by supervised learning to imitate a hand-written script's actions in sim. No reward, no trial and error. PPO = reinforcement learning.</p>
@@ -127,8 +127,8 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
   </div>
   <p class="note">40 validation scenes per row (seeds 20000–20039), so each figure is ±7 points. Gripper range in "weaker" was 0.9–1.47 N·m.</p>
   <ul>
-    <li><b>The sim servos are the 12 V model.</b> The sim gives each joint 2.94 N·m; the real STS3215 C001 (7.4 V) has about 1.9. The real arm lags 11–19° behind every fast swing and runs at full torque.</li>
-    <li><b>The gripper is weaker still.</b> LeRobot caps it at 50 %, about 0.95 N·m on the 7.4 V servo; the sim used 1.47. A weak grip lets the tube slip and tilt, as seen on the real arm.</li>
+    <li><b>Fast swings load the servos.</b> The sim's 2.94 N·m per joint is the real 12 V rating. The real shoulder lift still lags 11–19° behind every fast swing and runs at full torque.</li>
+    <li><b>The gripper is capped.</b> LeRobot limits it to 50 % torque, which the sim models as 1.47 N·m.</li>
     <li><b>Aiming is open-loop on calibrated numbers.</b> 1° at the shoulder moves the tip about 0.5 cm; the rack hole allows ±7 mm. A hand-made <code>zero</code> is good to a few degrees; <code>touch</code> refines to about 1 cm.</li>
     <li><b>The tube sits differently in the jaws each grasp</b> (about 3 cm release scatter in session 7). The policy cannot see that.</li>
   </ul>
@@ -319,7 +319,7 @@ target, from -1 to +1, where 1 means
   <p class="lead">A copy is robust to exactly the things its table varied. So the fix is to vary more while recording, not to match one exact arm.</p>
   <div class="grid2">
     <div class="card"><h3>Record on many different arms</h3><p>Each recorded episode gets its own motor strength, calibration error and camera offset. The script still sees the truth and still succeeds, so the rows show the right move under each variation. The real arm is then one more variation.</p></div>
-    <div class="card"><h3>Centre the range on the real arm</h3><p>Measure the 7.4 V arm's strength and lag from its logged runs, then vary around those values. The measurement only picks the middle of the range. The policy still has to work across all of it.</p></div>
+    <div class="card"><h3>Centre the range on the real arm</h3><p>Measure the real arm's lag from its logged runs, then vary around those values. The measurement only picks the middle of the range. The policy still has to work across all of it.</p></div>
     <div class="card"><h3>Score it across the range</h3><p>Report success on randomized scenes next to normal ones. A policy is robust when the two numbers are close. Today they are 67.5 % and 15 %.</p></div>
     <div class="card"><h3>Limits</h3><p>Variation only helps with errors the policy can sense or the motion can tolerate. A weak motor shows up as joints lagging, so the policy can adapt. A camera offset is invisible to it, so that needs a motion with more margin or a check with the camera before release.</p></div>
   </div>

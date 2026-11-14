@@ -23,11 +23,11 @@ Numbers here are copied from those; "not recorded" means we couldn't find one.
 | Sim, until 2026-10-15/16 | 2.94 N m (12 V STS3215 rating) | 2.94 N m |
 | Sim, from 2026-10-15 (place-v2) / 10-16 (lift-tracked v2) | 2.94 N m | 1.47 N m (LeRobot's 50 % limit, `scene.GRIP_FORCE`) |
 | Randomized sim (lift-robust, place residual) | 1.6–2.3 N m | 0.9–1.47 N m |
-| Old follower `lab_follower` | 7.4 V, ~1.9 N m (replacement elbow is STS3215 C001; the rest assumed) | LeRobot 50 % ≈ 0.95 N m |
+| Old follower `lab_follower` | 12 V, 2.94 N m (STS3215 C018) | LeRobot 50 % |
 | New follower `lab_follower2` | 12 V, 2.94 N m | LeRobot 50 % |
 
-All RL / BC policies ran on the old 7.4 V follower, so the real arm is about a third weaker than the sim they were
-trained in. SmolVLA's demos and the LLM controller use the new 12 V follower.
+Both followers have 12 V servos, the rating the sim models. All RL / BC policies ran on the old follower; SmolVLA's
+demos and the LLM controller use the new one. The randomized sim's weaker servos (1.6–2.3 N m) are below the real arm.
 
 ## Summary
 
@@ -38,14 +38,14 @@ trained in. SmolVLA's demos and the LLM controller use the new 12 V follower.
 | lift-v1 | lift | PPO from scratch (run 8) | 12 V, gripper 2.94 | 94 % true state (200 test) | not run directly | superseded |
 | lift-tracked v1 | lift | PPO fine-tune of lift-v1 | 12 V, gripper 2.94 | 63/100 real-arm view (old sim) | sessions 1–3 (see below) | superseded |
 | lift-tracked v2 | lift | PPO fine-tune of v1 | 12 V, gripper 1.47 | 61/100 real-arm view (test) | part of 19/52 | **current** lift |
-| lift-robust | lift | PPO fine-tune of v2, randomized | 7.4 V (arm 1.6–2.3, gripper 0.9–1.47) | not trained yet | none | **training** (queued) |
+| lift-robust | lift | PPO fine-tune of v2, randomized | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 38 % / 12 % randomized (50 val); v2 on the same scenes 34 % / 10 % | none | no gain, not used |
 | place PPO runs 1–10 | pick and place | PPO from scratch / resumed | 12 V, gripper 2.94 | best 12 % true state (run 10) | never run | failed |
 | place run 11 | pick and place | BC copy + PPO fine-tune | 12 V, gripper 2.94 | copy 80 % → 46 % after PPO | never run | failed |
 | place-v1 | pick and place | BC of the script (run 12) | 12 V, gripper 2.94 | 94 % true (50 test), 67 % real-arm view (val) | 1/7 (10-15) | superseded |
 | place-v2 | pick and place | BC of the script | 12 V, gripper 1.47 | 77.5 % real-arm view, narrow (200 test) | not run on its own | superseded |
 | place-v3 | pick and place | BC, + failure-scene demos (cond. B) | 12 V, gripper 1.47 | 78.5 % real-arm view, narrow (200 test); 31 % on wide | most of 4/31 (10-20..28) | **current** (rack on its mark) |
 | place-wide | pick and place, anywhere | BC of the script | 12 V, gripper 1.47 | 54 % real-arm view, wide (200 test) | not recorded | **current** (rack anywhere) |
-| place residual | pick and place | residual PPO on frozen place-wide | 7.4 V (arm 1.6–2.3, gripper 0.9–1.47) | not finished | none | **training** |
+| place residual | pick and place | residual PPO on frozen place-wide | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 2 % / 4 % randomized (base alone 66.5 % / 10.5 %, 200 val) | none | failed, not used |
 | SmolVLA | pick and place, from images | VLA fine-tune | 12 V (new follower demos) | n/a (no sim) | not yet | **training** (lab GPU) |
 | LLM controller | pick and place | one-shot prompting, no training | 12 V (new follower) | n/a | Sonnet 1/6, Haiku 0/1 | experiment |
 
@@ -140,7 +140,7 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
   offset on the vial, strain penalty when a target leads its joint by more than 0.1 rad.
 - **Results:** starting point (v2 in this randomization): 10 % on 20 scenes. Nothing else yet.
 - **Run:** evaluate in sim before the arm. Real-arm loading through `real.py run --policy <folder>`: not tested.
-- **Voltage:** 7.4 V.
+- **Voltage:** 12 V arm; trained with weaker simulated servos (see the table at the top).
 
 ## Failed place runs: pure PPO (place ledger runs 1–10)
 
@@ -245,7 +245,7 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 - **Run (from `lift_and_place/`):** `uv run python residual.py check --episodes 40` (base alone, with and without
   randomization); `uv run python residual.py eval runs/residual_s0_20261112-222209 --episodes 200`.
   `real_place.py` can't run a residual policy yet.
-- **Voltage:** 7.4 V.
+- **Voltage:** 12 V arm; trained with weaker simulated servos (see the table at the top).
 
 ## SmolVLA (training on the lab GPU)
 
@@ -289,8 +289,8 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 6. **VecNormalize shifts inputs.** Its statistics are part of the policy: freeze them when fine-tuning or evaluating.
 7. **PPO erodes a BC copy** (80 → 46 %). Residual RL keeps the copy frozen instead.
 8. **The teacher caps the copy.** The script places ~50 % of wide scenes, so BC can't do better there.
-9. **Sim servos are too strong.** Sim 2.94 N m (12 V); the old arm ~1.9 N m (7.4 V). The real arm lags 11–19° on
-   fast swings at full torque. The gripper too: real jaw slower and weaker than the early sim.
+9. **Fast swings strain the servos.** The sim's 2.94 N m is the real 12 V rating, and the real shoulder lift still
+   lags 11–19° on fast swings, at full torque (it stripped its gears on 2026-11-12). The gripper too: real jaw slower and weaker than the early sim.
 10. **Brittle to calibration.** 2° of joint error or 1 cm of camera offset cuts place-wide from 67.5 % to 28–32 %; the rack hole allows
     ±7 mm. Every real session lost time to drifting calibration.
 11. **Hardware wear.** Full-torque swings (`LEAD` 20°, ~170°/s) wore out the old shoulder-lift gears. Lower `LEAD`

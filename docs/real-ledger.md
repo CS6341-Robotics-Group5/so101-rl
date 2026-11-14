@@ -185,17 +185,60 @@ with the old arm's `real_cal.json` puts the grasps at 0.6–1.2 cm tip height an
 **Next.** Tape the setup (base, rack, webcam) and 10 test spots with cap arrows; run `llm_control.py` with the
 chosen models on those spots; fine-tune SmolVLA on a GPU (Jetson Thor or Colab) and test it on the same spots.
 
+## Session 10 · 2026-11-13 · Overnight retraining (no gain), SmolVLA first test, servo voltage corrected
+
+**Correction to session 9.** Both followers have 12 V servos (STS3215 C018), so the sim's servo strength was right.
+The overnight runs below randomized the arm servos down to 1.6–2.3 N m, weaker than the real arm.
+
+**Overnight runs (sim).** Neither beat its starting policy.
+
+| Run | Normal scenes | Randomized scenes | Compared with |
+|---|---|---|---|
+| Place residual (`residual.py`, 40M steps) | 2 % | 4 % | place-wide alone: 66.5 % / 10.5 % (200 validation) |
+| lift-robust (`lift/robust.py`, 20M steps) | 38 % | 12 % | lift-tracked: 34 % / 10 % (same 50 scenes) |
+
+The residual learned to hover over the slot: holding there pays every step, and with success rare under
+randomization the 1000-point place reward almost never arrived.
+
+**The script and speed.** place-wide copies the script played 1.5× faster. Replayed on 60 scenes, the script places
+50 % at 1.5× and 80 % at its own speed (37 % and 75 % with the weaker servos). The gain did not carry over to copies
+(`robust_bc.py`, 200 validation scenes, normal / randomized):
+
+| Copy of the script at its own speed | Seed 0 | Seed 1 |
+|---|---|---|
+| Exact state, nothing randomized | 52.5 % / 8 % | 60.5 % / 9.5 % |
+| Real-arm view, nothing randomized | 32.5 % / 7 % | 54.5 % / 14 % |
+| Real-arm view, servo strength randomized | 47.5 % / 10 % | 14 % / 3 % |
+| Real-arm view, everything randomized (3 seeds) | 1–10.5 % / 0–8 % | |
+
+Copies vary a lot by seed. No recipe moved the randomized score: it is dominated by the 2° joint error and 1 cm
+camera offset, which the policy cannot sense.
+
+**Gripper tag (sim test, place-wide, 60 scenes).** Measuring the camera-vs-arm offset from a tag on the gripper and
+shifting the tube and slot by it removes a camera offset completely (1 cm offset: 47 % without, 62 % with; no
+offset: 68 %). It does not help with joint error (2°: 32 % without, 35 % with).
+
+**Servo load (all 1,096 logged real episodes).** Share of steps more than 10° behind the target: shoulder lift 8.7 %,
+elbow 2.7 %, wrist roll 1.8 %, shoulder pan 1.3 %, wrist flex 1.1 %; the gripper 79.7 % (by design: it squeezes).
+
+**SmolVLA, first real test (new follower).** Reaches and grasps from the demos' start pose; grips the tube near the
+top and misses the hole; no grasp on a sideways tube. Details and the command: [3-foundation-model/](3-foundation-model/).
+
+**Code.** Notebooks removed (`so101/*.py` are plain modules). `fail2sim.py` and `loop.py` annotated.
+
+**Next.** Slower lift and place policies with servo-side limits; new SmolVLA demos on the old follower; replace the
+shoulder-lift servo (C018).
+
 ## Session 9 · 2026-11-12 · LLM controller on the new arm; old arm: elbow swap, shoulder gear failure
 
-Two followers are now in use. They differ in servo voltage, which matters for every sim-trained policy:
+Two followers are now in use. Both have 12 V servos (STS3215 C018), the rating the sim models:
 
 | Arm | LeRobot id | Servos | Used for |
 |---|---|---|---|
 | New follower (with the new leader) | `lab_follower2` | 12 V | 30 teleop demos (session 8), SmolVLA, LLM controller |
-| Old follower | `lab_follower` | 7.4 V (the replacement elbow is an STS3215 C001; the rest assumed the same, check the labels) | Lift / place RL policies |
+| Old follower | `lab_follower` | 12 V | Lift / place RL policies |
 
-The sim models every servo at 2.94 N m, the 12 V rating; the 7.4 V servo gives about 1.9 N m. So the old arm is
-about a third weaker than the sim our policies were trained in.
+The sim models every servo at 2.94 N m, the 12 V rating, so servo strength matches on both arms.
 
 **LLM controller (`oneshot/`, new follower).** Claude Haiku 5.5 and Sonnet 5.5 through OpenRouter, one teleop demo
 (episode 25) shown as images. One tube: Sonnet 1/6 placed ($1.44), Haiku 0/1. Two tubes: 0/4. The one success was
@@ -227,11 +270,11 @@ place-wide 67.5 % (40 validation scenes). With realistic errors per episode (ser
 2° calibration error, 1 cm camera offset) place-wide drops to 15 % and lift-tracked from 40 to 10 % (20 scenes).
 Each error alone, place-wide: arm servos 48 %, camera 32 %, calibration 28 %, arm + gripper strength 10 %.
 
-**Retraining for the 7.4 V arm (overnight).** Place: residual RL (`lift_and_place/residual.py`), place-wide frozen,
+**Retraining with randomization (overnight).** Place: residual RL (`lift_and_place/residual.py`), place-wide frozen,
 PPO learns a small correction, trained in that randomized sim with a strain penalty. Lift: lift-tracked fine-tuned
 with PPO in the same randomization (`lift/robust.py`, `train.py --task lift-robust`). Write-up and options:
 [1-real2sim2real/policies.html](1-real2sim2real/policies.html).
 
-**Next.** Replace the shoulder-lift servo (STS3215 C001, 7.4 V, 1:345); set ID 2; recalibrate that joint only;
+**Next.** Replace the shoulder-lift servo (STS3215 C018, 12 V, 1:345); set ID 2; recalibrate that joint only;
 `real.py zero` and `touch`. Add servo-side limits on every connect (torque, current, acceleration, speed) and a
 wrist-roll wrap check. Lower `LEAD`. Evaluate the overnight policies in sim before the arm.
