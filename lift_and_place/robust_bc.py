@@ -3,6 +3,7 @@
     caffeinate -i uv run python robust_bc.py collect --demos 5000      # -> demos/place_robust.npz
     uv run python robust_bc.py train --seed 0                          # -> runs/robustbc_s0_<time>
     uv run python robust_bc.py eval runs/robustbc_s0_<time> --episodes 200
+    uv run python robust_bc.py video policy-slow --scene 3             # videos/: the script, then its copy
 
 Why: place-wide copies the script played 1.5x faster, to fit a 10 s episode, on a full-strength arm. Replayed that
 way the script places 50 % of wide scenes, 37 % on a weaker arm (1.6-2.3 N m) and 2 % with a weak gripper as well. At its
@@ -95,16 +96,41 @@ def evaluate(args):
               f"strain {np.mean([r[1] for r in results]):.3f}  ({args.episodes} validation scenes)", flush=True)
 
 
+class FilmedPlaceEnv(PlaceEnv):
+    """PlaceEnv that keeps a camera frame after every step (for imitate.demo, which only calls step)."""
+    def step(self, action):
+        result = super().step(action)
+        self.frames.append(self.render())
+        return result
+
+
+def video(args):
+    """Film validation scene --scene twice: the script the copy learned from (noise off), then the copied network."""
+    import mediapy
+    from so101 import render
+    seed = VAL_SEEDS + args.scene
+    os.makedirs("videos", exist_ok=True)
+    env = FilmedPlaceEnv(render_mode="rgb_array", episode_steps=STEPS)
+    env.frames = []
+    placed = imitate.demo(seed, noise=0.0, env=env, speed=SPEED) is not None
+    mediapy.write_video(f"videos/script_scene{args.scene}.mp4", env.frames, fps=60)
+    frames, info = render.rollout(PlaceEnv(render_mode="rgb_array", episode_steps=STEPS), load_policy(args.folder), seed)
+    mediapy.write_video(f"videos/copy_scene{args.scene}.mp4", frames, fps=60)
+    print(f"scene {args.scene}: script {'placed' if placed else 'failed'}, copy "
+          f"{'placed' if info['is_success'] else 'failed'} -> videos/script_scene{args.scene}.mp4, copy_scene{args.scene}.mp4")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("cmd", choices=["collect", "train", "eval"])
-    parser.add_argument("folder", nargs="?", help="eval: a policy folder (model.zip + vecnormalize.pkl)")
+    parser.add_argument("cmd", choices=["collect", "train", "eval", "video"])
+    parser.add_argument("folder", nargs="?", help="eval / video: a policy folder (model.zip + vecnormalize.pkl)")
     parser.add_argument("--demos", type=int, default=5000, help="collect: scenes to try")
     parser.add_argument("--out", default="demos/place_robust.npz")
     parser.add_argument("--view", choices=["full", "forces", "tracked", "plain"], default="full", help="collect: see record()")
     parser.add_argument("--demos-file", default="demos/place_robust.npz")
     parser.add_argument("--episodes", type=int, default=200)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--scene", type=int, default=0, help="video: which validation scene")
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
-    {"collect": collect, "train": train, "eval": evaluate}[args.cmd](args)
+    {"collect": collect, "train": train, "eval": evaluate, "video": video}[args.cmd](args)

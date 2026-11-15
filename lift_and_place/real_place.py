@@ -37,7 +37,7 @@ from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.place import RACK_TOP, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
 from tracked_place import TICK, PlaceTracker, label, load_policy        # noqa: E402
 
-STEPS = 600                            # 10 s, as in training
+STEPS = 840                            # 14 s, as policy-slow was trained (policy-wide / policy: --steps 600)
 
 
 class PlaceSimArm:
@@ -142,6 +142,7 @@ def rack_pose(model, data):
 
 
 def main():
+    global STEPS                       # set from --steps below
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sim", action="store_true", help="sim arm in PlaceEnv's scene (true vial pose, random slot)")
     parser.add_argument("--port")
@@ -149,16 +150,17 @@ def main():
     parser.add_argument("--camera", default="0", help="camera index for the vial")
     parser.add_argument("--slot", type=int, default=0, help="target slot: 0 near-right, 1 far-right, 2 near-left, 3 far-left")
     parser.add_argument("--episodes", type=int, default=1)
-    parser.add_argument("--policy", default="policy")
+    parser.add_argument("--policy", default="policy-slow", help="folder with model.zip + vecnormalize.pkl")
     parser.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
-    parser.add_argument("--speed", type=float, default=real.SPEED, help="loop speed as a fraction of training's 60 Hz")
+    parser.add_argument("--steps", type=int, default=STEPS, help="policy steps per episode; policy-slow 840, older policies 600")
+    parser.add_argument("--speed", type=float, default=1.0, help="loop speed as a fraction of training's 60 Hz; policy-slow is already slow (1.0: 76 %% in --sim, 200 scenes), older policies: 0.8")
     parser.add_argument("--torque", type=float, default=real.ARM_TORQUE, help="arm servos' torque cap, 0-1")
     parser.add_argument("--rack", type=float, nargs=2, metavar=("FWD_CM", "LEFT_CM"),
                         help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
     args = parser.parse_args()
-    real.SPEED, real.ARM_TORQUE = args.speed, args.torque
+    real.SPEED, real.ARM_TORQUE, STEPS = args.speed, args.torque, args.steps
     policy = load_policy(os.path.join(HERE, args.policy))
     out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if args.sim else ""))
     os.makedirs(out)

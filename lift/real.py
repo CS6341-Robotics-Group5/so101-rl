@@ -604,7 +604,7 @@ def cmd_mirror(args):
 
 def main():
     """Command line: real.py run | zero | touch | mirror (see the module docstring)."""
-    global SPEED, ARM_TORQUE           # set from --speed / --torque below
+    global SPEED, ARM_TORQUE, STEPS    # set from --speed / --torque / --steps below
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="cmd", required=True)
     for name in ("run", "zero", "touch", "mirror"):
@@ -621,6 +621,7 @@ def main():
                             help="sim: first vial pose (10000+ were never trained on)")
     run_parser.add_argument("--speed", type=float, default=SPEED, help="loop speed as a fraction of training's 60 Hz")
     run_parser.add_argument("--torque", type=float, default=ARM_TORQUE, help="arm servos' torque cap, 0-1")
+    run_parser.add_argument("--steps", type=int, default=STEPS, help="policy steps per episode; trained 450")
     run_parser.add_argument("--max-delta", type=float, default=MAX_DELTA,
                             help="max target change per step (rad); trained 0.05")
     run_parser.add_argument("--floor", type=float, help="lowest tip target height (m). Off by default: the policy aims "
@@ -632,7 +633,7 @@ def main():
                             help="sim: save a video of every episode, not just the first")
     args = parser.parse_args()
     if args.cmd == "run":
-        SPEED, ARM_TORQUE = args.speed, args.torque
+        SPEED, ARM_TORQUE, STEPS = args.speed, args.torque, args.steps
     if not (args.cmd == "run" and args.sim) and not args.port:
         parser.error("--port is needed for the real arm (lerobot-find-port)")
     {"run": cmd_run, "zero": cmd_zero, "touch": cmd_touch, "mirror": cmd_mirror}[args.cmd](args)
