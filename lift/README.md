@@ -1,12 +1,12 @@
 # Lift: grasp a lying vial and lift it 5 cm (sim + real SO-101)
 
-Everything for the lift policy lives in this folder. `../lift_and_place/` is the pick-and-place project, which builds on its own copy of this code.
+The lift-only task, and the real-arm code that `../lift_and_place/real_place.py` also uses. The sim (`so101/`, `assets/`, `view.py`) is at the repo root, shared with `../lift_and_place/`.
 
 | | |
 |---|---|
 | `policy-tracked/` | lift-v1 fine-tuned with the real arm's view of the vial: **use this one on the real arm** (63 vs 51 % in sim with the tracker) |
 | `policy/` | **lift-v1** weights (`model.zip` + `vecnormalize.pkl`, keep both): 94 % on 200 held-out sim poses |
-| `so101/`, `assets/`, `train.py`, `view.py` | the code lift-v1 was trained with: a copy of commit c403b90 |
+| `train.py` | lift training (`--task lift`, `lift-tracked`, `lift-robust`); the sim it trains in is `../so101/` |
 | `runs/` | all lift training runs (lift-v1 is from `runs/lift_s0_20261004-113258`, git-ignored) |
 | `real.py` | runs a policy on the real arm or on a MuJoCo stand-in: joint calibration, the 60 Hz loop, trial logs |
 | `vision.py` | C920 calibration and vial detection |

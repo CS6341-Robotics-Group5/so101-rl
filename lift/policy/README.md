@@ -9,4 +9,4 @@ model = PPO.load("policy/model.zip", device="cpu")
 action = model.predict(norm.normalize_obs(obs), deterministic=True)[0]
 ```
 
-Run from `lift/`: needs the code in `lift/so101/`, a copy of commit c403b90 (the observation and action layout must match).
+Run from `lift/`: uses the shared sim in `../so101/` (trained with commit c403b90's copy; the observation and action layout are unchanged).

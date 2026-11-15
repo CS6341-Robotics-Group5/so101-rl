@@ -43,7 +43,7 @@ import numpy as np
 import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "lift"))       # real.py and its so101 package
+sys.path.insert(0, os.path.join(HERE, "..", "lift"))       # real.py, vision.py (so101/ is installed by uv sync)
 import real                                                 # noqa: E402
 from so101.env import ARM                                   # noqa: E402
 from so101.lift import ik                                   # noqa: E402
@@ -264,7 +264,7 @@ class DryArm:
 
 def reach(q, target, R):
     """Joint angles for a tip move, and a note for the model. Keep the whole gripper orientation if the 5-joint arm
-    can; else keep only the jaws' y-axis (the direction a held tube points, as ../lift_and_place/so101/place.py's
+    can; else keep only the jaws' y-axis (the direction a held tube points, as ../so101/place.py's
     ik_axis does); else just reach the point and say how far the gripper tilted."""
     goal, err, _ = ik(real.MODEL, target, R, q)
     if err < 0.003:

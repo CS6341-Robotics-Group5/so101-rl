@@ -28,7 +28,7 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.join(HERE, "..", "lift"))     # real.py, vision.py (lift/so101 == lift_and_place/so101)
+sys.path.append(os.path.join(HERE, "..", "lift"))     # real.py, vision.py (the sim, so101/, is installed by uv sync)
 import mujoco  # noqa: E402
 import real    # noqa: E402
 import vision  # noqa: E402

@@ -94,7 +94,7 @@ Copies are judged on 100 **validation** scenes (seeds 20000+); the test scenes (
 
 ## place-v2: retrained for the real setup (2026-10-15)
 
-Scene changes (`lift_and_place/so101/scene.py`): the measured rack (12 × 12 × 7.9 cm, octagonal 45 mm holes standing in for the round ones, 4 mm floor) and the gripper at LeRobot's 50 % torque (±1.47 N·m). The torque cap is also why the real jaw is slow: in sim it closes at 0.039 rad/step, the real arm 0.04.
+Scene changes (`so101/scene.py`, then `lift_and_place/so101/`): the measured rack (12 × 12 × 7.9 cm, octagonal 45 mm holes standing in for the round ones, 4 mm floor) and the gripper at LeRobot's 50 % torque (±1.47 N·m). The torque cap is also why the real jaw is slow: in sim it closes at 0.039 rad/step, the real arm 0.04.
 
 Things tried on the hand-written script (200 validation scenes; "noisy" = its grasp plan sees a 5 mm / 3° detection error, later steps the truth):
 

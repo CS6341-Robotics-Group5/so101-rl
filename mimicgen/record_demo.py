@@ -20,8 +20,7 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "lift_and_place"))    # the sim (so101 package), unchanged
-sys.path.append(os.path.join(HERE, "..", "lift"))                  # real.py (after: lift has its own so101)
+sys.path.append(os.path.join(HERE, "..", "lift"))                  # real.py (the sim, so101/, is installed by uv sync)
 import mujoco  # noqa: E402
 import mujoco.viewer  # noqa: E402
 

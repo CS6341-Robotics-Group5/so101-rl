@@ -63,7 +63,7 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
 
 <div class="wrap">
 <header>
-  <div class="eyebrow">CS6341 Group 5 · Failure-Guided Sim2Real2Sim · as of 2026-11-13</div>
+  <div class="eyebrow">CS6341 Group 5 · Failure-Guided Sim2Real2Sim · as of 2026-11-15</div>
   <h1>SO-101 policy ledger</h1>
   <p class="lead">Every lift and place policy we have, how each was made, what went wrong on the way, and what a robust RL place policy needs. Sources: <code>docs/1-real2sim2real/lift-ledger.md</code>, <code>docs/1-real2sim2real/place-ledger.md</code>, <code>docs/real-ledger.md</code>, the policy READMEs, and measurements from 2026-11-12.</p>
 </header>
@@ -87,6 +87,8 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
       <tr><td><b>place-v3</b></td><td><code>lift_and_place/policy</code></td><td><span class="chip bc">BC</span></td><td>place-v2's demos + 752 demos rebuilt around 61 of its own sim failures (one round of the failure-guided loop, condition B).</td><td class="num">78.5 % narrow scenes<br>31 % today's wide scenes</td><td class="num">part of 5 / 38</td></tr>
       <tr><td><b>place-wide</b></td><td><code>lift_and_place/policy-wide</code></td><td><span class="chip bc">BC</span></td><td>Copy of the script with tube and rack anywhere on the mat (the current scene sampler).</td><td class="num">54 % test<br>67.5 % val (40)</td><td class="num">–</td></tr>
       <tr><td><b>place residual</b></td><td><code>lift_and_place/residual.py</code></td><td><span class="chip new">PPO residual</span></td><td>Proposed: place-wide frozen, PPO learns a small correction, trained with domain randomization.</td><td class="num">failed: 2 % (4 % randomized), base alone 67.5 % (15 %)</td><td class="num">–</td></tr>
+      <tr><td><b>place-slow</b> (use this)</td><td><code>lift_and_place/policy-slow</code></td><td><span class="chip bc">BC</span></td><td>Copy of the script at the script's own speed (place-wide copied it 1.5× faster), 14 s episodes (840 steps). 3,852 demos, 5 seeds all within 5 points. Default in <code>real_place.py</code>.</td><td class="num">76 % real-arm path (place-wide 63.5 %)<br>77 % val, 16.5 % randomized</td><td class="num">–</td></tr>
+      <tr><td>lift-slow</td><td>deleted</td><td><span class="chip rl">PPO fine-tune</span></td><td>lift-tracked v2 with smaller moves (0.033 rad/step) and 11 s episodes, 2026-11-14. Lost: lift-tracked at speed 0.8 moves about as slowly.</td><td class="num">33.5 % real-arm path (lift-tracked 53 %)</td><td class="num">–</td></tr>
       <tr><td><b>lift-robust</b></td><td><code>lift/robust.py</code></td><td><span class="chip rl">PPO fine-tune</span></td><td>lift-tracked v2 trained further in the same randomized sim (weaker servos), strain penalty. Finished 2026-11-13, no real gain.</td><td class="num">38 % (12 % randomized); lift-tracked 34 % (10 %)</td><td class="num">–</td></tr>
     </tbody>
   </table></div>
@@ -180,7 +182,7 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
 <div class="panel" id="reading" role="tabpanel" aria-labelledby="tab-reading" hidden>
 <section>
   <h2>How to read the code</h2>
-  <p class="lead">Read <code>lift_and_place/</code> for the sim and the policies, and <code>lift/</code> for everything that touches the real arm: the arm connection, calibration, the camera and the in-hand tracker. <code>lift_and_place/so101/</code> already holds an identical copy of lift's sim code, so you don't need to read <code>lift/so101/</code> as well.</p>
+  <p class="lead">Three places. <code>so101/</code> (repo root) is the shared sim: scene, tasks, the script and behaviour cloning; <code>uv sync</code> installs it, so every folder imports the same copy. <code>lift_and_place/</code> holds the place policies and their scripts. <code>lift/</code> holds the lift-only policy and everything that touches the real arm: the arm connection, calibration, the camera and the in-hand tracker.</p>
 </section>
 
 <section>
@@ -195,7 +197,7 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
 <section>
   <h2>1. The simulator and RL basics</h2>
   <ol class="steps">
-    <li><code>lift_and_place/so101/scene.py</code>: builds the MuJoCo world: the arm model, the mat, the camera, the tube and the rack.</li>
+    <li><code>so101/scene.py</code>: builds the MuJoCo world: the arm model, the mat, the camera, the tube and the rack.</li>
     <li><code>so101/env.py</code>: the smallest task, reaching a point. Learn the Gymnasium interface here: <code>reset</code>, <code>step</code>, observation, reward, and why actions nudge the servo targets by at most <code>MAX_DELTA</code>.</li>
     <li><code>so101/sampler.py</code>, <code>so101/render.py</code>: how random scenes and rollouts are made.</li>
     <li><code>so101/lift.py</code>: the lift task: the staged reward, grasp detection, inverse kinematics.</li>
@@ -220,15 +222,16 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
     <li><code>so101/imitate.py</code>: behaviour cloning: recording the script's demos and training a network to imitate them.</li>
     <li><code>lift_and_place/train.py</code>: the same PPO trainer with the place options (<code>--bc</code>, head starts). Then <code>docs/1-real2sim2real/place-ledger.md</code>: the RL attempts and why the copy shipped.</li>
     <li><code>lift_and_place/tracked_place.py</code>: place under the real-arm view.</li>
-    <li><code>lift_and_place/real_place.py</code>: place on the real arm.</li>
+    <li><code>lift_and_place/real_place.py</code>: place on the real arm. Defaults to <code>policy-slow</code>, 840 steps, speed 1.0.</li>
   </ol>
 </section>
 
 <section>
-  <h2>4. The robust training of 2026-11-12</h2>
+  <h2>4. The robust and slow training of 2026-11-12 to 14</h2>
   <ol class="steps">
     <li><code>lift_and_place/residual.py</code>: domain randomization plus residual RL on the frozen place-wide copy.</li>
     <li><code>lift/robust.py</code>: the same randomization for fine-tuning the lift policy.</li>
+    <li><code>lift_and_place/robust_bc.py</code>: copies of the script at its own speed; <code>policy-slow</code> came from here (<code>--view plain</code>). <code>robust_bc.py video policy-slow --scene 3</code> films the script and the copy on one scene.</li>
   </ol>
 </section>
 
@@ -246,7 +249,7 @@ ol.steps li::marker { font: 500 13px var(--mono); color: var(--accent); }
 <section>
   <h2>From a script to a policy</h2>
   <p class="lead">Running the script many times does not make a policy. It makes a table of examples. The policy is a network trained to reproduce that table, and it ends up as a rule that works in scenes the script never ran in.</p>
-  <p>This method is called behaviour cloning. The code is <code>lift_and_place/so101/imitate.py</code>.</p>
+  <p>This method is called behaviour cloning. The code is <code>so101/imitate.py</code>.</p>
 </section>
 
 <section>
