@@ -1,7 +1,8 @@
 """Failures -> sim scenes around them: the failure-guided half of the Sim2Real2Sim loop.
 
-    uv run python fail2sim.py real_runs/20261020-*          # what failed in these runs, and where
-    uv run python fail2sim.py --from-sim 400                # log the policy's own sim failures (proposal condition B)
+    cd lift_and_place
+    uv run python failure_loop/fail2sim.py real_runs/20261020-*     # what failed in these runs, and where
+    uv run python failure_loop/fail2sim.py --from-sim 400           # log policy-slow's own sim failures (condition B)
 
 How this fits: real_place.py logs every attempt to trials.csv: the scene as the camera saw it (vial pose, rack pose,
 slot) and the outcome (placed, or how it failed, from the jaw readings). Here each failed attempt becomes a sim
@@ -26,12 +27,16 @@ import os
 import time
 from multiprocessing import Pool
 
+import sys
+
 import numpy as np
 
 from so101 import scene
 from so101.lift import MAX_R, PAN_XY, lying_quat
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # lift_and_place/: policies, runs, real_runs
+sys.path.insert(0, ROOT)                                             # its scripts: tracked_place, robust_bc
+from robust_bc import STEPS                                          # noqa: E402  policy-slow's episode length
 # How far variations stray from a failure: about the camera's error plus a little more, so the new scenes cover
 # "near this failure" rather than one exact pose. Each value is a standard deviation: metres for positions,
 # radians for angles.
@@ -120,15 +125,17 @@ def mixture(failures, n, frac, seed=0):
     return scenes
 
 
-def sim_trials(n, folder="policy", out=None):
+def sim_trials(n, folder="policy-slow", out=None):
     """Proposal condition B: run the policy n times in the real-arm view (tracked_place.TrackedPlaceEnv) and log the
     attempts in real_place.py's trials.csv format, so the same loop can learn from sim failures instead of real ones."""
     from tracked_place import run_episode
-    out = out or os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + "-simfail")
+    out = out or os.path.join(ROOT, "real_runs", time.strftime("%Y%m%d-%H%M%S") + "-simfail")
     os.makedirs(out, exist_ok=True)
-    real_arm_view = dict(quant=True, detect=True, track=True, rack=True)   # every sensing error switched on
+    # every sensing error switched on; episode_steps: the length the policy was trained with (its clock input)
+    real_arm_view = dict(quant=True, detect=True, track=True, rack=True, episode_steps=STEPS)
     with Pool(8) as pool:                             # 8 episodes at a time, one per process
-        results = pool.starmap(run_episode, [(real_arm_view, SIM_FAIL_SEEDS + i, folder) for i in range(n)])
+        results = pool.starmap(run_episode, [(real_arm_view, SIM_FAIL_SEEDS + i, os.path.join(ROOT, folder))
+                                             for i in range(n)])
     with open(os.path.join(out, "trials.csv"), "w", newline="") as csv_file:
         writer = csv.writer(csv_file)
         writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
@@ -161,7 +168,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", nargs="*", help="run folders or trials.csv files (globs are fine)")
     parser.add_argument("--from-sim", type=int, help="log this many sim attempts of --policy first (condition B)")
-    parser.add_argument("--policy", default="policy")
+    parser.add_argument("--policy", default="policy-slow", help="a policy folder in lift_and_place/")
     args = parser.parse_args()
     runs = [path for pattern in args.runs for path in glob.glob(pattern)]   # expand each glob into its matches
     if args.from_sim:

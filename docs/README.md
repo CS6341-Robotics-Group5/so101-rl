@@ -6,7 +6,7 @@ Shared:
 - [models.md](models.md): every model and policy: how it was trained, how to run it, results, servo voltage.
 - [real-ledger.md](real-ledger.md): every lab session on the real arms, all directions.
 - [workspace.md](workspace.md): the lightbox measurements.
-- `plans/`, `specs/`: the original scene / reach / lift / place designs. `midterm/`: the midterm report.
+- `midterm/`: the midterm report. The original scene / reach / lift / place designs (plans, specs) are in `../archive/docs/`.
 
 By direction:
 - [1-real2sim2real/](1-real2sim2real/): sim-trained lift and place policies and the failure-guided loop.

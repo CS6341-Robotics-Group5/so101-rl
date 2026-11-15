@@ -1,5 +1,5 @@
 """Behaviour cloning from the hand-written pick-and-place: record it as (observation, action) pairs, train the
-policy to copy it, then let PPO improve on it (train.py --bc).
+policy to copy it (lift_and_place/robust_bc.py runs this; PPO after the copy only made it worse).
 
 Runs 1-10 learned from reward alone and stalled at ~10 %: the task is a long chain (grip, lift, turn, carry, line
 up, lower, let go) and PPO rarely stumbled through all of it. The script does it 19/20 times.
@@ -11,9 +11,9 @@ the next, pauses cut to WAIT, played SPEED x faster), and a tracker turns it int
 matter: the policy doesn't see its previous action (NoPrevAction), and it does see the episode's progress (the
 last observation, from PlaceEnv): copies without it scored 0-83 %, with it 83-89 % (validation scenes).
 
-How this fits: pipeline scene -> PlaceEnv -> scripted demo -> behaviour cloning (this file) -> policy/ -> tracked /
-real evaluation. `python -m so101.imitate` records demos to demos/place.npz; train.py --bc calls pretrain() on them.
-The shipped policy/ is the copy alone: PPO fine-tuning after it lowered success (80 -> 46 %), so it isn't used.
+How this fits: pipeline scene -> PlaceEnv -> scripted demo -> behaviour cloning (this file) -> policy-slow/ -> tracked /
+real evaluation. lift_and_place/robust_bc.py calls collect() and pretrain() (speed 1.0, 840-step episodes). The
+shipped policies are the copy alone: PPO fine-tuning after it lowered success (80 -> 46 %), so it isn't used.
 Key ideas for a newcomer:
 - Behaviour cloning (BC) vs RL: RL learns by trial and error from a reward; BC is plain supervised learning,
   "given this observation, output the action the expert took". It only works as well as the expert's coverage.
@@ -77,11 +77,12 @@ def script_timeline(seed, scene=None, forcerange=None):
     return times[:-1], np.array([c for c, _ in runs])
 
 
-def demo(seed, noise=NOISE, scene=None, env=None, speed=SPEED):
+def demo(seed, noise=NOISE, scene=None, env=None, speed=SPEED, episode_steps=600):
     """One recorded episode of scene `seed` (parts replaced by `scene`, see PlaceEnv.reset): (observations, actions,
     discounted returns), or None if it failed. env: record through this env's observations and physics instead of
-    a plain PlaceEnv (robust_bc.py: the randomized real-arm view); speed: how much faster than the script to play."""
-    env = env or PlaceEnv()
+    a plain PlaceEnv (robust_bc.py: the randomized real-arm view); speed: how much faster than the script to play;
+    episode_steps: the plain PlaceEnv's length (policy-slow: 840 at speed 1.0)."""
+    env = env or PlaceEnv(episode_steps=episode_steps)
     obs, _ = env.reset(seed=seed, options={"scene": scene})
     times, targets = script_timeline(seed, scene, env.model.actuator_forcerange)
     rng = np.random.default_rng(seed)
@@ -105,10 +106,12 @@ def demo(seed, noise=NOISE, scene=None, env=None, speed=SPEED):
     return np.array(observations), np.array(actions), returns
 
 
-def collect(n_scenes, workers=8, scenes=None, first_seed=DEMO_SEEDS):
+def collect(n_scenes, workers=8, scenes=None, first_seed=DEMO_SEEDS, speed=SPEED, episode_steps=600):
     """Try n_scenes scenes in parallel and keep the successful episodes. scenes: a list of n_scenes scene dicts
-    (fail2sim.py) to use instead of fully random ones. Returns a dict of arrays, one row per step."""
-    jobs = [(first_seed + i, NOISE, scenes[i] if scenes else None) for i in range(n_scenes)]   # demo() arguments
+    (fail2sim.py) to use instead of fully random ones; speed, episode_steps: as demo(). Returns a dict of arrays,
+    one row per step."""
+    jobs = [(first_seed + i, NOISE, scenes[i] if scenes else None, None, speed, episode_steps)   # demo() arguments
+            for i in range(n_scenes)]
     with Pool(workers) as pool:                       # one process per CPU core: each demo is an independent episode
         demos = [episode for episode in pool.starmap(demo, jobs) if episode is not None]
     obs, actions, returns = (np.concatenate(x) for x in zip(*demos))   # flatten episodes into one table of steps

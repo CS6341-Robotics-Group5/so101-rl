@@ -152,7 +152,7 @@ def check_scripted_place(n=10):
 
 
 def check_demo():
-    """The script replayed through policy actions (what train.py --bc copies) still places the vial."""
+    """The script replayed through policy actions (what robust_bc.py copies) still places the vial."""
     d = imitate.demo(imitate.DEMO_SEEDS + 1)
     assert d is not None, "sped-up scripted demo failed"
     obs, actions, _ = d

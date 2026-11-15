@@ -2,7 +2,7 @@
 
 LiftEnv shows the policy the true vial pose every step. On the real arm it comes from one camera detection before
 the episode, then from VialTracker. lift-v1 drops from 93 % to ~50 % in sim with that view (real.py run --sim), so
-TrackedLiftEnv trains with it: uv run python train.py --task lift-tracked --resume policy --pregrasp 0.3 ...
+TrackedLiftEnv trains with it: uv run python train.py --task lift-tracked --resume ../archive/lift/policy --pregrasp 0.3 ...
 
 How this fits: camera (vision.py) -> one vial pose -> VialTracker (here) -> policy observation -> joint targets ->
 LeRobot (real.py). The policy (a neural network trained with PPO, a reinforcement-learning method) expects the vial's

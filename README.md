@@ -10,7 +10,7 @@ One `.venv` for everything (`uv sync` at the repo root). The sim code is shared;
 | `lift_and_place/` | Pick a vial up and place it in the rack. `policy-slow/` is the policy to use (76 % on the real-arm path in sim); `real_place.py` runs it | this README |
 | [`lift/`](lift/README.md) | Grasp-and-lift only (`policy-tracked/`), plus the real-arm code both tasks use: `real.py` (arm connection, calibration, the 60 Hz loop), `vision.py` (camera), the calibration files | `lift/README.md` |
 
-`docs/` (project context, ledgers, specs) is shared. For the physical setup: [docs/workspace.md](docs/workspace.md) (measurements), [docs/real-ledger.md](docs/real-ledger.md) (lab sessions), and [`share/so101_lightbox.py`](share/so101_lightbox.py), a standalone MuJoCo scene of the lightbox with the arm, to give to anyone starting their own sim (`pip install mujoco && python share/so101_lightbox.py`).
+`docs/` (project context, ledgers) is shared. `archive/` holds retired policies and code, with why each was retired. For the physical setup: [docs/workspace.md](docs/workspace.md) (measurements), [docs/real-ledger.md](docs/real-ledger.md) (lab sessions), and [`share/so101_lightbox.py`](share/so101_lightbox.py), a standalone MuJoCo scene of the lightbox with the arm, to give to anyone starting their own sim (`pip install mujoco && python share/so101_lightbox.py`).
 
 ## Setup (macOS / Linux / Windows)
 1. Install git and uv (https://docs.astral.sh/uv/getting-started/installation/):
@@ -29,57 +29,35 @@ One `.venv` for everything (`uv sync` at the repo root). The sim code is shared;
    ```
 4. Read `so101/` in this order: `scene.py`, `env.py`, `lift.py`, `place.py`, `imitate.py`.
 
-## Training runs (lift_and_place)
+## Making the policies
 
-Run these from `lift_and_place/`; runs land in `lift_and_place/runs/`. Laptop: `uv run python train.py --task reach --envs 8 --steps 3e6 --seed 0` (about 5 min on an M-series Mac).
-
-Tasks: `--task reach`, `--task lift` or `--task place` (lift and place take hours: the lab machine, or a Mac overnight with `caffeinate -i` in front). Algorithm: `--algo ppo` (default) or `--algo sac`.
-
-Lift options: `--pregrasp 0.3` starts 30 % of episodes with the vial already grasped (without it, runs got stuck at reach-and-touch). `--resume runs/<folder>` keeps training that run's policy; `--steps` then counts the extra steps.
-
-Place, the recipe that works (place-v2 in `lift_and_place/policy/`: 94 % on the test scenes, 77.5 % with what the real arm knows): record the hand-written pick-and-place and copy it (behaviour cloning). Train a few seeds and keep the one that scores best on validation scenes (seeds 20000+), never on the test scenes.
+**Place** (`lift_and_place/`, behaviour cloning, CPU only): record the hand-written pick-and-place at its own speed, copy it into a network, keep the best of a few seeds on validation scenes (seeds 20000+), never on the test scenes. This is how `policy-slow/` was made:
 ```bash
-uv run python -m so101.imitate --demos 3000      # ~2270 successful demos -> demos/place.npz (~20 min)
-uv run python train.py --task place --envs 8 --steps 1e7 --seed 0 --bc demos/place.npz
+cd lift_and_place
+caffeinate -i uv run python robust_bc.py collect --demos 5000        # ~3850 kept -> demos/place_slow.npz (~1 h)
+uv run python robust_bc.py train --seed 0                            # copy + score; repeat for seeds 1-4
+uv run python robust_bc.py video policy-slow --scene 0               # film the script and the copy
 ```
-The copy is saved as `bc_model.zip` + `bc_vecnormalize.pkl` in the run folder before PPO starts, and its real test is printed. So far the PPO fine-tune only makes it worse (80 % → 46 %), so the copy is the policy. Without `--bc`, `--prescript 0.4` starts 40 % of episodes partway through the hand-written pick-and-place (reward alone; stalled at 12 %). Record every run in `docs/1-real2sim2real/place-ledger.md`.
+No RL after the copy: every PPO fine-tune of a copy made it worse (80 % → 46 %). To improve the policy from its failures, use `lift_and_place/failure_loop/` (the project's experiment). Record every run in `docs/1-real2sim2real/place-ledger.md`.
 
-### GPU machine (Linux + NVIDIA, e.g. the lab workstation)
-What the GPU does here: it trains the policy network (`--device cuda`) and renders the eval videos without a display (`MUJOCO_GL=egl`).
-The physics (MuJoCo) always runs on the CPU, one process per `--envs`, and that is most of the time. So set `--envs` to the number of CPU cores; the GPU adds a modest speed-up at best (the policy is a small 2×64 network).
+**Lift** (`lift/`, PPO): `uv run python train.py --task lift --pregrasp 0.3 --envs 8 --steps 5e7` and the tracked fine-tune; see [lift/README.md](lift/README.md). Hours on a laptop: use the lab machine, or `caffeinate -i` on a Mac overnight.
 
-One-time setup:
-```bash
-nvidia-smi                              # the NVIDIA driver must be installed; this lists the GPU
-sudo apt install libegl1 tmux           # EGL for headless rendering; tmux to keep runs alive
-uv sync                                 # on Linux this installs PyTorch with CUDA
-uv run python -c "import torch; print(torch.cuda.is_available())"    # expect True
-echo 'export MUJOCO_GL=egl' >> ~/.bashrc && source ~/.bashrc
-uv run python -m so101.place_checks     # expect eight "ok" lines
-```
-If `torch.cuda.is_available()` prints False, the driver is missing or too old for the installed PyTorch; update the driver (`nvidia-smi` shows the highest CUDA it supports).
+Old recipes (PPO place training, the 1.5x-speed copies, residual RL) are in [`archive/`](archive/README.md).
 
-Start a run:
+### Long runs on the lab machine (Linux)
+The physics (MuJoCo) runs on the CPU, one process per worker, and that is most of the time; set `--workers` / `--envs` to the number of cores (`nproc`). Headless video needs `sudo apt install libegl1` and `export MUJOCO_GL=egl`.
 ```bash
 tmux new -s train                       # a session that keeps running after you disconnect
-uv run python -m so101.imitate --demos 3000 && uv run python train.py --task place --envs $(nproc) --steps 1e7 --seed 0 --bc demos/place.npz --device cuda
+uv run python robust_bc.py collect --demos 5000 --workers $(nproc)
 ```
-- Detach (training keeps running): **Ctrl+b**, then **d**. Log out if you like.
-- Come back later: `tmux attach -t train`
-- Stop a run: **Ctrl+c** in the tmux session. The model is still saved and evaluated, so you can set `--steps` high and stop when the curve flattens.
-- `--resume runs/<folder>` works across machines and devices: copy the run folder over and add `--device cuda`.
+- Detach (it keeps running): **Ctrl+b**, then **d**. Come back: `tmux attach -t train`.
+- Lift PPO: Ctrl+C stops a run and still saves and evaluates it, so you can set `--steps` high. `--resume runs/<folder>` continues one.
 
-On a Mac, `--device mps` uses the Apple GPU, but for a network this small the CPU default is usually as fast or faster.
-
-Outputs land in `runs/<task>_s<seed>_<time>/`: `model.zip` + `vecnormalize.pkl` (keep both), `eval.mp4`, TensorBoard logs, and `checkpoints/` (a saved model every 1M steps).
-
-### Watch a run live
+### Watch a lift run live
 ```bash
 uv run tensorboard --logdir runs        # then open http://localhost:6006
 ```
-For the lab machine, connect with a tunnel so TensorBoard opens in your laptop's browser:
-`ssh -L 6006:localhost:6006 you@lab-machine`, run the tensorboard command there, then open http://localhost:6006 locally.
-Key curves: reach → `rollout/ep_rew_mean` rises toward 0 as the arm gets closer. Lift → `rollout/success_rate` (the reward passes 450 per episode once it starts grasping).
+From a laptop: `ssh -L 6006:localhost:6006 you@lab-machine`, run tensorboard there, open http://localhost:6006 locally. Key curve: `rollout/success_rate` (the reward passes 450 per episode once it starts grasping).
 
 ## Rules
 - `so101/*.py` are plain modules: edit them directly. (They were first written from notebooks, removed 2026-11-13; see git history.)

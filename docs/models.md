@@ -1,6 +1,10 @@
 # Models: reference card
 
-Every model and policy in this project, as of 2026-11-12. For whoever takes over.
+Every model and policy in this project, as of 2026-11-15. For whoever takes over.
+
+**Use:** place = `lift_and_place/policy-slow/`, lift only = `lift/policy-tracked/`. Retired policies and code moved to
+[`archive/`](../archive/README.md) on 2026-11-15 (lift-v1, place-v3, residual RL, lift-robust, the old place trainer);
+that README says why each was retired. Folder paths below are where each one lives now.
 
 Sources: [lift ledger](1-real2sim2real/lift-ledger.md), [place ledger](1-real2sim2real/place-ledger.md),
 [real-arm ledger](real-ledger.md), [policies.html](1-real2sim2real/policies.html), the policy READMEs, the run folders.
@@ -22,7 +26,7 @@ Numbers here are copied from those; "not recorded" means we couldn't find one.
 |---|---|---|
 | Sim, until 2026-10-15/16 | 2.94 N m (12 V STS3215 rating) | 2.94 N m |
 | Sim, from 2026-10-15 (place-v2) / 10-16 (lift-tracked v2) | 2.94 N m | 1.47 N m (LeRobot's 50 % limit, `scene.GRIP_FORCE`) |
-| Randomized sim (lift-robust, place residual) | 1.6–2.3 N m | 0.9–1.47 N m |
+| Randomized sim (lift-robust, place residual, `RobustPlaceEnv`) | 1.6–2.3 N m | 0.9–1.47 N m |
 | Old follower `lab_follower` | 12 V, 2.94 N m (STS3215 C018) | LeRobot 50 % |
 | New follower `lab_follower2` | 12 V, 2.94 N m | LeRobot 50 % |
 
@@ -35,17 +39,18 @@ demos and the LLM controller use the new one. The randomized sim's weaker servos
 |---|---|---|---|---|---|---|
 | reach | reach a point | PPO from scratch | 12 V (arm 2.94, gripper 2.94) | 0.3 cm mean final distance (prototype) | never run | superseded (tutorial) |
 | lift runs 1–7 | lift | PPO from scratch | 12 V, gripper 2.94 | 0–48 % test | never run | failed |
-| lift-v1 | lift | PPO from scratch (run 8) | 12 V, gripper 2.94 | 94 % true state (200 test) | not run directly | superseded |
+| lift-v1 | lift | PPO from scratch (run 8) | 12 V, gripper 2.94 | 94 % true state (200 test) | not run directly | superseded, archived |
 | lift-tracked v1 | lift | PPO fine-tune of lift-v1 | 12 V, gripper 2.94 | 63/100 real-arm view (old sim) | sessions 1–3 (see below) | superseded |
 | lift-tracked v2 | lift | PPO fine-tune of v1 | 12 V, gripper 1.47 | 61/100 real-arm view (test) | part of 19/52 | **current** lift |
-| lift-robust | lift | PPO fine-tune of v2, randomized | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 38 % / 12 % randomized (50 val); v2 on the same scenes 34 % / 10 % | none | no gain, not used |
+| lift-robust | lift | PPO fine-tune of v2, randomized | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 38 % / 12 % randomized (50 val); v2 on the same scenes 34 % / 10 % | none | no gain, archived |
 | place PPO runs 1–10 | pick and place | PPO from scratch / resumed | 12 V, gripper 2.94 | best 12 % true state (run 10) | never run | failed |
 | place run 11 | pick and place | BC copy + PPO fine-tune | 12 V, gripper 2.94 | copy 80 % → 46 % after PPO | never run | failed |
 | place-v1 | pick and place | BC of the script (run 12) | 12 V, gripper 2.94 | 94 % true (50 test), 67 % real-arm view (val) | 1/7 (10-15) | superseded |
 | place-v2 | pick and place | BC of the script | 12 V, gripper 1.47 | 77.5 % real-arm view, narrow (200 test) | not run on its own | superseded |
-| place-v3 | pick and place | BC, + failure-scene demos (cond. B) | 12 V, gripper 1.47 | 78.5 % real-arm view, narrow (200 test); 31 % on wide | most of 4/31 (10-20..28) | **current** (rack on its mark) |
-| place-wide | pick and place, anywhere | BC of the script | 12 V, gripper 1.47 | 54 % real-arm view, wide (200 test) | not recorded | **current** (rack anywhere) |
-| place residual | pick and place | residual PPO on frozen place-wide | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 2 % / 4 % randomized (base alone 66.5 % / 10.5 %, 200 val) | none | failed, not used |
+| place-v3 | pick and place | BC, + failure-scene demos (cond. B) | 12 V, gripper 1.47 | 78.5 % real-arm view, narrow (200 test); 31 % on wide | most of 4/31 (10-20..28) | superseded, archived |
+| place-wide | pick and place, anywhere | BC of the script | 12 V, gripper 1.47 | 54 % real-arm view, wide (200 test); 63.5 % `real_place.py --sim` | not recorded | superseded; kept as the baseline |
+| place-slow | pick and place, anywhere | BC of the script at its own speed | 12 V, gripper 1.47 | 77 % true state (200 val); 75–76 % `real_place.py --sim` | not yet | **current** place |
+| place residual | pick and place | residual PPO on frozen place-wide | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 2 % / 4 % randomized (base alone 66.5 % / 10.5 %, 200 val) | none | failed, archived |
 | SmolVLA | pick and place, from images | VLA fine-tune | 12 V (new follower demos) | n/a (no sim) | not yet | **training** (lab GPU) |
 | LLM controller | pick and place | one-shot prompting, no training | 12 V (new follower) | n/a | Sonnet 1/6, Haiku 0/1 | experiment |
 
@@ -53,8 +58,8 @@ Real place totals across policies: 5/38 up to 2026-10-28, then 0/5 on 2026-11-12
 (`docs/directions.md`, up to 2026-10-28), then 1/3 on 2026-11-12.
 
 **Hardware warning:** the old follower's shoulder-lift gears failed on 2026-11-12. Don't run any `--port` command on
-it until that servo is replaced, recalibrated (`lerobot-calibrate`, then `real.py zero` and `real.py touch`), and
-servo-side torque / acceleration limits are added. See [real-ledger.md](real-ledger.md), session 9.
+it until that servo is replaced and recalibrated (`lerobot-calibrate`, then `real.py zero` and `real.py touch`).
+Servo-side torque / acceleration limits and a temperature / current stop were added on 2026-11-13/15 (`lift/real.py`). See [real-ledger.md](real-ledger.md), session 9.
 
 ---
 
@@ -88,7 +93,7 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 
 ## lift-v1
 
-- **Folder:** `lift/policy/` = the 38M checkpoint of `lift/runs/lift_s0_20261004-113258` (lift ledger run 8).
+- **Folder:** `archive/lift/policy/` (was `lift/policy/`) = the 38M checkpoint of `lift/runs/lift_s0_20261004-113258` (lift ledger run 8).
 - **Method:** PPO from scratch.
 - **Training:** fresh, 50M steps, 2.2 h, `--pregrasp 0.3` (30 % of episodes start grasped), success height at the
   vial's lower end, action-change cost `SMOOTH = 0.1` from the start. Learning rate 3e-4 decaying to 0. Command
@@ -99,15 +104,15 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
   smoothness cost from the start. Open issues: curls the arm back toward the base; presses joints against limits;
   folds the wrist camera mount into the upper arm (it broke on 2026-10-08), now blocked by `real.py`'s
   self-collision guard.
-- **Run (from `lift/`):** sim `uv run python real.py run --sim --episodes 20` (`--truth` for the true vial pose).
-  Note `--policy` defaults to `policy` (this one); for the real arm use lift-tracked instead.
+- **Run (from `lift/`):** sim `uv run python real.py run --sim --episodes 20 --policy ../archive/lift/policy --truth`.
+- **Archived (2026-11-15):** it needs the true vial pose; lift-tracked is this policy fine-tuned on the real arm's view.
 - **Voltage:** 12 V, gripper 2.94.
 
 ## lift-tracked v1
 
 - **Folder:** `lift/runs/lift-tracked_s0_20261007-152658` (was `lift/policy-tracked/` until v2 replaced it).
 - **Method:** PPO fine-tune of lift-v1, 10M steps (38M → 48M) in `TrackedLiftEnv` (one noisy detection, then the
-  `VialTracker`). `train.py --task lift-tracked --resume policy ...` (other flags not recorded).
+  `VialTracker`). `train.py --task lift-tracked --resume policy ...` (then `lift/policy/`, now `archive/lift/policy/`; other flags not recorded).
 - **Results:** sim real-arm loop 63/100 (lift-v1: 51/100) in the old sim; 57/100 validation in the slow-jaw sim.
 - **Real (old follower):** session 1 (10-08): 2/11, 0/3, 0/7 logged by pose (many successes not logged). Session 2
   (10-14): 4/4 and 2/5 typed poses, then 5/10 with the camera. Session 3 (10-15): 5/9 with camera and video.
@@ -124,22 +129,21 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 - **Results (sim, real-arm view, narrow):** 61/100 test; 60/100 validation (v1: 57). Mostly holds v1's level under
   the slower jaw. With realistic per-episode errors (2026-11-12): 40 → 10 % (20 scenes).
 - **Real:** session 4 (10-20) 1/2; session 9 (11-12) 1/3 (policy folder not recorded). Total with v1: 19/52.
-- **Learned:** brittle to servo strength and calibration; see lift-robust.
+- **Learned:** brittle to servo strength and calibration; lift-robust tried to fix that, with no gain.
 - **Run (from `lift/`):**
-  - sim: `uv run python real.py run --sim --policy policy-tracked --episodes 20` (add `--camera sim` to find the vial in the rendered image)
+  - sim: `uv run python real.py run --sim --episodes 20` (`--policy policy-tracked` is the default) (add `--camera sim` to find the vial in the rendered image)
   - real: `uv run python real.py run --port /dev/tty.usbmodem5A7A0563651 --camera 0 --policy policy-tracked`
 - **Voltage:** arm 12 V (2.94), gripper 1.47.
 
-## lift-robust (not trained yet)
+## lift-robust (archived: no gain)
 
-- **Folder:** none yet. Code `lift/robust.py` (`RobustLiftEnv`). Queued to start after the place residual run
-  finishes (policies.html); no `lift/runs/lift-robust_*` folder exists on 2026-11-12.
-- **Method:** PPO fine-tune of lift-tracked v2 with domain randomization.
-- **Training (from `lift/`):** `uv run python train.py --task lift-robust --resume policy-tracked --pregrasp 0.3 --envs 8 --steps 2e7`.
-  Per episode: arm servos 1.6–2.3 N m, gripper 0.9–1.47, each arm joint reads off by N(0, 2°), shared 1 cm camera
-  offset on the vial, strain penalty when a target leads its joint by more than 0.1 rad.
-- **Results:** starting point (v2 in this randomization): 10 % on 20 scenes. Nothing else yet.
-- **Run:** evaluate in sim before the arm. Real-arm loading through `real.py run --policy <folder>`: not tested.
+- **Folder:** code `archive/lift/robust.py` (`RobustLiftEnv`; was `lift/robust.py`). Its `train.py --task lift-robust`
+  entry was removed on 2026-11-15.
+- **Method:** PPO fine-tune of lift-tracked v2 with domain randomization: per episode arm servos 1.6–2.3 N m, gripper
+  0.9–1.47, each arm joint reads off by N(0, 2°), shared 1 cm camera offset on the vial, strain penalty when a target
+  leads its joint by more than 0.1 rad. 20M steps.
+- **Results:** 38 % / 12 % (no randomization / randomized, 50 validation); lift-tracked v2 on the same scenes 34 % / 10 %.
+- **Why archived:** no real gain over lift-tracked v2 (real-ledger.md).
 - **Voltage:** 12 V arm; trained with weaker simulated servos (see the table at the top).
 
 ## Failed place runs: pure PPO (place ledger runs 1–10)
@@ -170,7 +174,8 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 - **Folder:** was `lift_and_place/policy/` (place ledger run 12); exact run folder not recorded.
 - **Method:** BC of the hand-written script, no PPO.
 - **Training (from `lift_and_place/`):** `uv run python -m so101.imitate --demos 3000` (2273 kept), then
-  `uv run python train.py --task place --steps 0 --bc demos/place.npz --seed 0`; best of 3 copies on validation.
+  `uv run python train.py --task place --steps 0 --bc demos/place.npz --seed 0` (that trainer is now
+  `archive/lift_and_place/train.py`); best of 3 copies on validation.
   New: episode progress (t / 600) as the 37th observation. Without it, copies varied 0–83 %.
 - **Results:** true state 94 % (47/50 test), 90 % (179/200). Real-arm view 67 % (200 validation, 2026-10-14).
   In the new scene (real rack, 50 % gripper): 0 %.
@@ -190,9 +195,9 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 - **Real:** no attempts recorded with v2 alone (place-v3 replaced it before the next session).
 - **Voltage:** arm 12 V, gripper 1.47.
 
-## place-v3 (current, rack on its mark)
+## place-v3 (archived)
 
-- **Folder:** `lift_and_place/policy/`, from `lift_and_place/runs/place_s1_20261017-152554`.
+- **Folder:** `archive/lift_and_place/policy/` (was `lift_and_place/policy/`), from `lift_and_place/runs/place_s1_20261017-152554`.
 - **Method:** BC; place-v2's demos + 752 demos in scenes rebuilt around 61 of place-v2's own sim failures (one round
   of the failure-guided loop, condition B): `fail2sim.py --from-sim 200`, then `loop.py`.
 - **Results (narrow, 200 test):** true 89.5 %, real-arm view **78.5 %**. Near-failure validation 62.5 % (v2: 58 %).
@@ -204,18 +209,17 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 - **Learned:** failure-scene data beats random data (one round, promising not proof). The script succeeds in only half
   the failure scenes, which caps the copy. Cap-toward-robot vials get gripped on the cap edge.
 - **Run (from `lift_and_place/`):**
-  - sim, real-arm view: `uv run python tracked_place.py --policy policy`
-  - sim, full loop: `uv run python real_place.py --sim --episodes 20`
-  - real: `uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --slot 0`
-    (optional `--rack FWD LEFT` to take the rack corner from the arm, `--pause-release`, `--tip-dz`)
+  - sim, real-arm view: `uv run python tracked_place.py --policy ../archive/lift_and_place/policy --steps 600`
+  - sim, full loop: `uv run python real_place.py --sim --episodes 20 --policy ../archive/lift_and_place/policy --steps 600`
+- **Archived (2026-11-15):** trained only for the rack on its mark (31 % with the rack anywhere); place-slow covers both.
 - **Voltage:** arm 12 V, gripper 1.47.
 
-## place-wide (current, rack anywhere)
+## place-wide (superseded; the baseline)
 
 - **Folder:** `lift_and_place/policy-wide/`, from `lift_and_place/runs/place_s1_20261019-071156`.
 - **Method:** BC of the script with vial and rack anywhere (`place.sample_place`: rack turned ±5°, slot 22–31 cm out).
 - **Training:** `python -m so101.imitate --demos 5000 --out demos/place_wide.npz` (2366 kept), then
-  `train.py --task place --steps 0 --bc demos/place_wide.npz --seed 1`; best of 3 copies (35.8 / **62.7** / 33.5 %
+  `train.py --task place --steps 0 --bc demos/place_wide.npz --seed 1` (now `archive/lift_and_place/train.py`); best of 3 copies (35.8 / **62.7** / 33.5 %
   real-arm view on 400 wide validation).
 - **Results:** wide test (200) 64 % true / **54 %** real-arm view; old narrow setup 71 % real-arm view. 2026-11-12:
   67.5 % on 40 wide validation scenes; with realistic per-episode errors **15 %** (arm servos alone 48 %, camera 32 %,
@@ -224,15 +228,39 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
 - **Learned:** the script places 0 % with the slot < 14 cm from the base and ~50 % of wide scenes overall: it caps the
   copy. Copies vary a lot by seed.
 - **Run (from `lift_and_place/`):**
-  - sim: `uv run python tracked_place.py --policy policy-wide`; `uv run python real_place.py --sim --episodes 20 --policy policy-wide`
-    (`--sim` uses PlaceEnv's own scene sampler)
-  - real: `uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --slot 0 --policy policy-wide`
+  - sim: `uv run python tracked_place.py --policy policy-wide --steps 600`; `uv run python real_place.py --sim --episodes 20 --policy policy-wide --steps 600`
+    (`--sim` uses PlaceEnv's own scene sampler; 63.5 % on 200, 2026-11-14)
+  - real: `uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --slot 0 --policy policy-wide --steps 600`
+- **Superseded (2026-11-14)** by place-slow: the 1.5x speed-up it was copied at was the brittle part. Kept as the
+  baseline the failure loop's results are compared against.
+
+## place-slow (current place)
+
+- **Folder:** `lift_and_place/policy-slow/`, from `lift_and_place/runs/robustbc_place_slow_s1_20261114-082455` (seed 1 of 5).
+- **Method:** BC of the script played at its own speed (place-wide: 1.5x) in 840-step (14 s) episodes, same wide scenes.
+  No PPO after the copy.
+- **Training (from `lift_and_place/`):** `caffeinate -i uv run python robust_bc.py collect --demos 5000` (3852 kept ->
+  `demos/place_slow.npz`), then `uv run python robust_bc.py train --seed 1`.
+- **Results (200 validation, real-arm view):** 77 % on an ideal arm, 16.5 % on randomized arms (`robust_bc.py eval
+  policy-slow`; place-wide 66.5 / 10.5 %). `real_place.py --sim`: 75–76 % (place-wide 63.5 %). Failure variations
+  (`failure_loop/loop.py`): 50 %.
+- **Real:** not yet run.
+- **Known flaws:** (1) the wrist-camera holder presses on the rack top (~20–30 N in sim) while lowering the vial into
+  the slot; the script does the same (place-ledger.md, 2026-11-15). (2) Vials with the cap pointing back at the arm:
+  0/12 on the real arm with older policies.
+- **Run (from `lift_and_place/`):** it must run 840 steps (its progress input is t / 840; `real_place.py`'s default).
+  - sim: `uv run python tracked_place.py`; `uv run python real_place.py --sim --episodes 20`
+  - real: `uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --slot 0`
+    (optional `--rack FWD LEFT` to take the rack corner from the arm, `--pause-release`, `--tip-dz`)
+  - improve from failures: `failure_loop/` (`fail2sim.py`, `loop.py`)
+- **Voltage:** arm 12 V, gripper 1.47.
 - **Voltage:** arm 12 V, gripper 1.47.
 
-## place residual (training overnight)
+## place residual (archived: failed)
 
 - **Folder:** `lift_and_place/runs/residual_s0_20261112-222209`, log `lift_and_place/runs/residual_train.log`.
-  Code `lift_and_place/residual.py`.
+  Code `archive/lift_and_place/residual.py` (was `lift_and_place/residual.py`; its randomized sim `RobustPlaceEnv`
+  now lives in `lift_and_place/tracked_place.py`).
 - **Method:** residual PPO. place-wide is frozen; PPO learns a correction added to its action
   (action = base + 0.3 × correction). Starts at zero, so step 0 is exactly place-wide and the copy can't erode.
   (The docstring's opening says place-v3; the code's base is `policy-wide`.)
@@ -240,11 +268,9 @@ servo-side torque / acceleration limits are added. See [real-ledger.md](real-led
   8 envs, seed 0, `--prescript 0.2`, 256×256 net, LR 1e-4 decaying to 0, `log_std_init -1`). Same randomization as
   lift-robust plus the camera offset on the rack; strain penalty 20 per rad² of target lead beyond 0.1 rad.
   Checkpoints every 1M steps.
-- **Results:** not finished. At ~4.3M of 40M steps the training-rollout success read 0.03 (0.16 at the start).
-  That's the training metric (randomized, with head starts), not a test score. Base alone, randomized: 15 %.
-- **Run (from `lift_and_place/`):** `uv run python residual.py check --episodes 40` (base alone, with and without
-  randomization); `uv run python residual.py eval runs/residual_s0_20261112-222209 --episodes 200`.
-  `real_place.py` can't run a residual policy yet.
+- **Results:** 2 % / 4 % placed (no randomization / randomized, 200 validation); place-wide alone 66.5 / 10.5 %. It
+  learned to hover over the slot: holding there paid every step, and success was too rare to outweigh it.
+- **Why archived:** failed; the failure loop (behaviour cloning on failure scenes) is the route the project takes.
 - **Voltage:** 12 V arm; trained with weaker simulated servos (see the table at the top).
 
 ## SmolVLA (training on the lab GPU)

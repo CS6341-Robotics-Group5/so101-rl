@@ -4,10 +4,13 @@ PlaceEnv shows the policy the true vial and rack pose every step. On the real ar
 detection before the episode, then from a tracker that assumes the vial moves rigidly with the tip once gripped
 (lift/tracked.py); the rack from one detection. This measures what that costs the place policy:
 
-    uv run python tracked_place.py                 # policy/ on validation scenes, each error source on its own
+    uv run python tracked_place.py                 # policy-slow/ on validation scenes, each error source on its own
+    uv run python tracked_place.py --policy policy-wide --steps 600
+
+RobustPlaceEnv (below) adds a randomized arm on top: weaker servos, joint calibration error, a camera offset.
 
 How this fits: the step between "works in sim" and "try the real arm". Pipeline: scene -> PlaceEnv -> scripted demo
--> behaviour cloning -> policy/ -> here (sim, real-arm view) -> real_place.py (real arm, reusing PlaceTracker).
+-> behaviour cloning (robust_bc.py) -> policy-slow/ -> here (sim, real-arm view) -> real_place.py (real arm, reusing PlaceTracker).
 Key ideas for a newcomer:
 - Privileged vs. realistic observations: PlaceEnv reads the vial's exact pose from the simulator. A real robot only
   has sensors, so the policy must be scored on the observation it will actually get. The env's dynamics, reward
@@ -18,6 +21,7 @@ Key ideas for a newcomer:
 import argparse
 from multiprocessing import Pool
 
+import mujoco
 import numpy as np
 
 from so101 import scene
@@ -133,6 +137,72 @@ class TrackedPlaceEnv(PlaceEnv):
                          self.t / self.episode_steps)
 
 
+# Randomized arm (domain randomization): each episode is a little wrong in the ways the real arm is. Used to score
+# policies (robust_bc.py eval's "randomized" line). Moved here from the archived residual.py (2026-11-15).
+ARM_FORCE, GRIP_FORCE = (1.6, 2.3), (0.9, 1.47)   # N m per episode; the real 12 V arm servos ~2.94, gripper 50 % = 1.47
+JOINT_ERR = np.radians(2.0)                        # per-joint calibration error (std)
+CAM_BIAS = 0.01                                    # m, one camera offset shared by the vial and the rack (std)
+STRAIN, LAG_FREE = 2.0, 0.1                        # penalty per rad^2 of target lead beyond 0.1 rad
+
+
+class RobustPlaceEnv(TrackedPlaceEnv):
+    """TrackedPlaceEnv (the real-arm view) plus per-episode randomization: weaker servos, joint calibration error,
+    a camera offset. info["strain"] says how far the joint targets ran ahead of the joints. dr=False: exactly
+    TrackedPlaceEnv (plus the strain number)."""
+
+    def __init__(self, dr=True, **kw):
+        self.dr, self.e = dr, np.zeros(6)          # e: this episode's calibration error per joint (rad)
+        super().__init__(**kw)
+        self.fk = mujoco.MjData(self.model)        # forward kinematics of the (mis)read angles
+
+    def reset(self, seed=None, options=None):
+        """A new scene, then a new random 'wrong world' for this episode (if dr)."""
+        super().reset(seed=seed, options=options)
+        if self.dr:
+            rng = self.np_random
+            # servo strength: actuator_forcerange caps each motor's torque at [-f, f]; arm joints 0-4, gripper 5
+            self.model.actuator_forcerange[:5] = np.outer(rng.uniform(*ARM_FORCE, 5), [-1, 1])
+            self.model.actuator_forcerange[5] = np.array([-1, 1]) * rng.uniform(*GRIP_FORCE)
+            # calibration: a fixed offset added to each arm joint's reading (not the gripper) for the whole episode
+            self.e = np.r_[rng.normal(0, JOINT_ERR, 5), 0]
+            # camera: one (x, y) offset moves both the detected vial and the detected rack slot
+            camera_bias = rng.normal(0, CAM_BIAS, 2)
+            self.tracker.pos[:2] += camera_bias
+            self.slot_seen = self.slot_seen + camera_bias
+            self.q_prev = self._q()                # re-read with the new calibration error
+        return self._obs(), {}
+
+    def _q(self):
+        """Joint angles as the policy sees them: quantised (TrackedPlaceEnv) plus the calibration error."""
+        return super()._q() + self.e
+
+    def _obs(self):
+        """As TrackedPlaceEnv._obs, but the tip pose comes from the misread angles, as on a miscalibrated real arm."""
+        if self.tracker is None:
+            return super()._obs()
+        data, joint_angles = self.data, self._q()
+        # copy the true state into the private MjData, overwrite the arm joints with the misread angles, and
+        # compute body/site poses only (mj_kinematics: no physics, no time step)
+        self.fk.qpos[:] = data.qpos
+        self.fk.qpos[self.qadr] = joint_angles
+        mujoco.mj_kinematics(self.model, self.fk)  # where the arm thinks the tip is
+        tip, tip_rotation = self.fk.site_xpos[self.tip].copy(), self.fk.site_xmat[self.tip].reshape(3, 3)
+        pos, axis = self.tracker.update(joint_angles, self.q_prev, data.ctrl, tip, tip_rotation)
+        joint_vel = (joint_angles - self.q_prev) / (SUBSTEPS / 240)   # finite difference over one policy step
+        self.q_prev = joint_angles
+        return place_obs(joint_angles, joint_vel, tip, pos, axis, self.prev_action,
+                         np.array([*self.slot_seen, RACK_TOP]), self.t / self.episode_steps)
+
+    def step(self, action):
+        """PlaceEnv's step, minus a strain penalty for targets that run far ahead of the joints."""
+        obs, reward, terminated, truncated, info = super().step(action)
+        # how far each arm joint's target (ctrl) is from where the joint really is (qpos)
+        lag = np.abs(self.data.ctrl[:5] - self.data.qpos[self.qadr][:5])
+        strain = float(np.sum(np.maximum(lag - LAG_FREE, 0) ** 2))   # only the part beyond LAG_FREE, squared
+        info["strain"] = strain
+        return obs, reward - STRAIN * strain, terminated, truncated, info
+
+
 def label(log, placed):
     """What happened, from the jaw readings alone (no force sensing): placed / missed grasp (closed on nothing
     before ever holding) / dropped (held, then closed on nothing) / not in slot (let go, but no standing vial there) /
@@ -150,7 +220,7 @@ def label(log, placed):
     return "not in slot" if (jaw_target[first_held:] > 0.3).any() else "never let go"
 
 
-def load_policy(folder="policy"):
+def load_policy(folder="policy-slow"):
     """obs -> action function for a saved place policy (model.zip + vecnormalize.pkl in folder)."""
     from stable_baselines3 import PPO
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
@@ -189,7 +259,7 @@ def run_episode(flags, seed, folder, scene=None):
     return placed, (1000 * np.median(env.err) if env.err else np.nan), label(log, placed), seen
 
 
-def measure(flags, episodes, folder="policy", workers=8):
+def measure(flags, episodes, folder="policy-slow", workers=8):
     """Placed fraction and median tracker error (mm) over `episodes` validation scenes, run in parallel."""
     with Pool(workers) as pool:        # same validation seeds for every case, so the rows compare like with like
         results = pool.map(episode, [(flags, VAL_SEEDS + i, folder) for i in range(episodes)])
@@ -200,15 +270,17 @@ def measure(flags, episodes, folder="policy", workers=8):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--episodes", type=int, default=200)
-    parser.add_argument("--policy", default="policy")
+    parser.add_argument("--policy", default="policy-slow")
+    parser.add_argument("--steps", type=int, default=840, help="episode length the policy was trained with "
+                        "(its progress input is t / steps): policy-slow 840, policy-wide 600")
     args = parser.parse_args()
-    off = dict(quant=False, detect=False, track=False, rack=False)
+    off = dict(quant=False, detect=False, track=False, rack=False, episode_steps=args.steps)
     cases = [("true state (PlaceEnv view)", off),
              ("12-bit joints only", {**off, "quant": True}),
              ("rack detection only", {**off, "rack": True}),
              ("tracker, perfect detection", {**off, "track": True}),
              ("tracker + vial detection", {**off, "track": True, "detect": True}),
-             ("everything (real-arm view)", dict(quant=True, detect=True, track=True, rack=True))]
+             ("everything (real-arm view)", {**off, "quant": True, "detect": True, "track": True, "rack": True})]
     for name, flags in cases:
         rate, err = measure(flags, args.episodes, args.policy)
         print(f"{name:30s} placed {100 * rate:5.1f} %   tracker error while held {err:5.1f} mm", flush=True)

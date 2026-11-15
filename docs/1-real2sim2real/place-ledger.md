@@ -148,3 +148,19 @@ Also found: the 4 mm sideways grip (`GRIP_SIDE`) isn't free: in the old check's 
 | 15 | place-wide: seed 1 → `lift_and_place/policy-wide/` | 60 % (30/50); 64 % (128/200) | 56 % (28/50); **54 % (108/200)** | 71 % (place-v3: 77 %) |
 
 `policy/` stays place-v3 for the rack on its mark. Next for wide: improve the script where it fails (close-in slots, the scenes it drops) so the teacher stops capping the copy; then the failure-guided loop on wide scenes.
+
+## Known flaw: the camera holder presses on the rack (2026-11-15)
+
+Seen in policy-slow's and policy-wide's demo videos. Measured in sim: once the vial is upright in the jaws, the bottom
+edge of the wrist-camera holder hangs only ~0.7 cm above the vial's bottom. So as soon as the vial is ~1 cm into the
+slot (success needs 3 cm), the holder lands on the rack's top or in a neighbouring hole, and the script keeps
+pushing down to put the vial 1.5 cm above the slot floor. Validation scenes 0-4: the script and policy-slow both
+press for ~1 s at 18-32 N, in 4 of 5 scenes (the script in 3). Over 120 scenes the script hits in 57 %, peak force median 10 N, max 94 N.
+
+Why nothing caught it: success (`place.is_placed`) only requires the rack not to move more than 1 cm, and the
+heavy rack doesn't move. No check, reward or eval measured arm-rack contact, and the videos were the first look at it.
+
+Fix tested (script only, 120 validation scenes, true state): let go with the vial's bottom 7.0 cm above the slot floor
+(0.5 cm into the 7.5 cm hole) instead of 1.5 cm, and let it drop in. Holder hits 57 % → **8 %**; script placed
+76 % → **86 %**. (6.0 cm: 49 % hits, 6.5 cm: 45 %; releasing from mid-hole doesn't help, the holder is already down.)
+Not applied yet: it needs new demos and new copies (policy-slow's demos are of the old script).

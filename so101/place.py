@@ -1,7 +1,7 @@
 """Vial pick-and-place into the rack.
 
 How this fits: this file is the task itself. Pipeline: scene (scene.py builds the MuJoCo world) -> PlaceEnv (here)
--> scripted demo (scripted_place, here) -> behaviour cloning (imitate.py, train.py --bc) -> policy/ -> tracked and
+-> scripted demo (scripted_place, here) -> behaviour cloning (imitate.py, lift_and_place/robust_bc.py) -> policy-slow/ -> tracked and
 real-arm evaluation (tracked_place.py, real_place.py). Key ideas for a newcomer:
 - Gymnasium env: reset() starts an episode and returns the first observation; step(action) advances one control
   step and returns (observation, reward, terminated, truncated, info). terminated = the task ended (here: placed);

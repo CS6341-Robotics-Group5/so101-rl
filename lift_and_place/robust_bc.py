@@ -1,22 +1,32 @@
-"""A place policy copied from the script at the script's own speed, on randomized arms. Plain script.
+"""Make a place policy: record the hand-written script at its own speed, copy it into a network. Plain script.
 
-    caffeinate -i uv run python robust_bc.py collect --demos 5000      # -> demos/place_robust.npz
-    uv run python robust_bc.py train --seed 0                          # -> runs/robustbc_s0_<time>
-    uv run python robust_bc.py eval runs/robustbc_s0_<time> --episodes 200
+    caffeinate -i uv run python robust_bc.py collect --demos 5000      # -> demos/place_slow.npz (~1 h)
+    uv run python robust_bc.py train --seed 0                          # -> runs/robustbc_place_slow_s0_<time>
+    uv run python robust_bc.py eval runs/robustbc_place_slow_s0_<time> --episodes 200
     uv run python robust_bc.py video policy-slow --scene 3             # videos/: the script, then its copy
 
-Why: place-wide copies the script played 1.5x faster, to fit a 10 s episode, on a full-strength arm. Replayed that
-way the script places 50 % of wide scenes, 37 % on a weaker arm (1.6-2.3 N m) and 2 % with a weak gripper as well. At its
-own speed it places 80 %, 75 % and 60 % (60 scenes each, 2026-11-13): the speed-up was the brittle part, and a copy
-can't beat what it copies. So here:
+This is how policy-slow was made (seed 1 of 5). Why speed 1.0: place-wide copied the script played 1.5x faster, to
+fit a 10 s episode. Replayed that way the script places 50 % of wide scenes, 37 % on a weaker arm (1.6-2.3 N m) and
+2 % with a weak gripper as well. At its own speed it places 80 %, 75 % and 60 % (60 scenes each, 2026-11-13): the
+speed-up was the brittle part, and a copy can't beat what it copies. So: speed 1.0 and a 14 s episode (STEPS). The
+policy's progress input is t / STEPS, so it must be run with STEPS too.
 
-- speed 1.0 and a 14 s episode (STEPS). The policy's progress input is t / STEPS, so it must be run with STEPS too
-- every recorded episode is one of residual.py's randomized arms (RobustPlaceEnv: arm and gripper strength, joint
-  reading error, camera offset), seen through the real-arm view. The script still plans from the true state, so
-  each row pairs what a wrong arm would sense with the move that worked on it
+Tried and archived (2026-11-15): recording the demos through randomized arms (--view full / forces / tracked) gave
+no gain over this plain recording; see archive/README.md.
 
-Errors the policy can sense (a weak motor shows as lag) it can learn to handle. Ones it can't (a camera offset)
-it only learns not to be thrown by; those need the calibration steps (docs/real-ledger.md).
+How this fits: so101/place.py has the task (PlaceEnv) and the hand-written script; so101/imitate.py turns script
+runs into demonstrations and copies them into a network. This file runs that pipeline: collect (record the script)
+-> train (copy it, then evaluate) -> a policy folder that tracked_place.py and real_place.py can load.
+failure_loop/loop.py reuses copy() to add demos where the policy failed.
+
+Key ideas for a newcomer:
+- Behaviour cloning (BC): supervised learning on (observation, action) pairs recorded from an expert, here the
+  script. No reward and no trial and error; the network just learns to output the expert's action for each input.
+- A copy is only as good as its demos, and it only knows the situations the demos visited. So the demos should be
+  recorded the way the policy will be run: same speed, same episode length.
+- Validation scenes (VAL_SEEDS): scene seeds used only for scoring, never for demos, so a score is not inflated
+  by scenes the copy has already seen.
+- multiprocessing.Pool: runs many independent episodes at once, one per CPU worker.
 """
 import argparse
 import os
@@ -25,62 +35,69 @@ from multiprocessing import Pool
 
 import numpy as np
 
-import residual
-from residual import RobustPlaceEnv
 from so101 import imitate
 from so101.place import PlaceEnv
-from tracked_place import VAL_SEEDS, load_policy
+from tracked_place import VAL_SEEDS, RobustPlaceEnv, load_policy
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 STEPS = 840        # 14 s at 60 Hz: the script's timeline at speed 1.0 is ~11.5 s, plus time to settle
-SPEED = 1.0
+SPEED = 1.0        # play the script at its own speed (imitate.py's default is 1.5x, to fit a 10 s episode)
 
 
-def record(job):
-    """One demo of scene `seed`, or None if the script failed there. job = (seed, view): what is recorded.
-    full: a randomized arm through the real-arm view. forces: only motor strength randomized. tracked: the
-    real-arm view, nothing randomized. plain: PlaceEnv's true state, as place-wide was recorded."""
-    seed, view = job
-    if view == "plain":
-        return imitate.demo(seed, env=PlaceEnv(episode_steps=STEPS), speed=SPEED)
-    if view == "forces":
-        residual.JOINT_ERR = residual.CAM_BIAS = 0   # ponytail: module globals; give RobustPlaceEnv switches if this stays
-    return imitate.demo(seed, env=RobustPlaceEnv(dr=view != "tracked", episode_steps=STEPS), speed=SPEED)
+def record(seed):
+    """One demo of scene `seed` (PlaceEnv's true state), or None if the script failed there."""
+    return imitate.demo(seed, env=PlaceEnv(episode_steps=STEPS), speed=SPEED)
 
 
 def collect(args):
+    """Try the script on --demos scenes, keep the ones it placed, and save every step of them to one .npz file."""
     with Pool(args.workers) as pool:
-        demos = [d for d in pool.map(record, [(imitate.DEMO_SEEDS + i, args.view) for i in range(args.demos)]) if d]
+        # DEMO_SEEDS + i: demo scenes never overlap training, test or validation scenes; `if d` drops failures
+        demos = [d for d in pool.map(record, [imitate.DEMO_SEEDS + i for i in range(args.demos)]) if d]
+    # each demo is (obs, actions, returns) per step; zip(*demos) groups them by kind, concatenate joins the episodes
     obs, actions, returns = (np.concatenate(x).astype(np.float32) for x in zip(*demos))
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     np.savez_compressed(args.out, obs=obs, actions=actions, returns=returns, episodes=len(demos), tried=args.demos)
     print(f"{len(demos)}/{args.demos} demos, {len(obs)} steps -> {args.out}")
 
 
-def train(args):
-    """Copy the demos into a fresh network (imitate.pretrain: supervised, no reward) and save it as a policy folder."""
+def copy(demos_file, seed):
+    """Copy the demos into a fresh network (imitate.pretrain: supervised, no reward) and save it as a policy folder.
+    Returns the folder (runs/robustbc_<demos>_s<seed>_<time>). Also used by failure_loop/loop.py."""
+    from stable_baselines3 import PPO
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
-    from train import make_model
-    name = os.path.splitext(os.path.basename(args.demos_file))[0]          # which demos: keeps parallel runs apart
-    out = os.path.join("runs", f"robustbc_{name}_s{args.seed}_{time.strftime('%Y%m%d-%H%M%S')}")
+    name = os.path.splitext(os.path.basename(demos_file))[0]               # which demos: keeps parallel runs apart
+    out = os.path.join(HERE, "runs", f"robustbc_{name}_s{seed}_{time.strftime('%Y%m%d-%H%M%S')}")
     os.makedirs(out)
     venv = VecNormalize(DummyVecEnv([PlaceEnv]), norm_reward=False)   # only supplies shapes and holds the obs scaling
-    model = make_model("ppo", venv, args.seed, out, "place_bc")
-    demos = np.load(args.demos_file)
-    loss, _ = imitate.pretrain(model, venv, demos)
-    venv.training = False
+    # An SB3 PPO model is just the container: its actor network (31 -> 256 -> 256 -> 6) is what pretrain fits, and
+    # PPO's own settings are never used (no RL after the copy; PPO fine-tunes only made copies worse). These are the
+    # settings every shipped copy was made with (the archived train.py's "place_bc"); keep them so seeds reproduce.
+    model = PPO("MlpPolicy", venv, gamma=0.98, device="cpu", seed=seed, tensorboard_log=out, verbose=1,
+                n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 1e-5 * progress_left, target_kl=0.01,
+                policy_kwargs=dict(net_arch=[256, 256], features_extractor_class=imitate.NoPrevAction))
+    demos = np.load(demos_file)
+    loss, _ = imitate.pretrain(model, venv, demos)   # loss: mean squared error between copied and demo actions
+    venv.training = False                     # freeze the input scaling at the demo statistics before saving it
     model.save(os.path.join(out, "model.zip"))
     venv.save(os.path.join(out, "vecnormalize.pkl"))
     print(f"copied {int(demos['episodes'])} demos ({len(demos['obs'])} steps): action error {loss:.4f} -> {out}", flush=True)
-    args.folder = out
+    return out
+
+
+def train(args):
+    """`train`: copy() the demos, then evaluate the copy."""
+    args.folder = copy(args.demos_file, args.seed)
     evaluate(args)
 
 
 def episode(job):
     """(placed, mean strain) for one validation scene. job = (policy folder, randomized?, seed)."""
     folder, dr, seed = job
+    # same episode length as the demos: the policy's progress input is t / STEPS
     policy, env = load_policy(folder), RobustPlaceEnv(dr=dr, episode_steps=STEPS)
     obs, _ = env.reset(seed=seed)
-    done, strain = False, []
+    done, strain = False, []   # strain: how far the joint targets ran ahead of the joints (RobustPlaceEnv)
     while not done:
         obs, _, terminated, truncated, info = env.step(policy(obs))
         strain.append(info["strain"])
@@ -89,6 +106,9 @@ def episode(job):
 
 
 def evaluate(args):
+    """Score policy folder args.folder on --episodes validation scenes, first on an ideal arm, then on randomized ones.
+    Both use the real-arm view (RobustPlaceEnv), so they show what the real arm's sensing costs and what its errors
+    cost on top."""
     for dr in (False, True):
         with Pool(args.workers) as pool:
             results = pool.map(episode, [(args.folder, dr, VAL_SEEDS + i) for i in range(args.episodes)])
@@ -112,6 +132,7 @@ def video(args):
     os.makedirs("videos", exist_ok=True)
     env = FilmedPlaceEnv(render_mode="rgb_array", episode_steps=STEPS)
     env.frames = []
+    # noise=0: the clean script (demos jiggle the executed action so the copy also sees small mistakes)
     placed = imitate.demo(seed, noise=0.0, env=env, speed=SPEED) is not None
     mediapy.write_video(f"videos/script_scene{args.scene}.mp4", env.frames, fps=60)
     frames, info = render.rollout(PlaceEnv(render_mode="rgb_array", episode_steps=STEPS), load_policy(args.folder), seed)
@@ -125,9 +146,8 @@ if __name__ == "__main__":
     parser.add_argument("cmd", choices=["collect", "train", "eval", "video"])
     parser.add_argument("folder", nargs="?", help="eval / video: a policy folder (model.zip + vecnormalize.pkl)")
     parser.add_argument("--demos", type=int, default=5000, help="collect: scenes to try")
-    parser.add_argument("--out", default="demos/place_robust.npz")
-    parser.add_argument("--view", choices=["full", "forces", "tracked", "plain"], default="full", help="collect: see record()")
-    parser.add_argument("--demos-file", default="demos/place_robust.npz")
+    parser.add_argument("--out", default="demos/place_slow.npz")
+    parser.add_argument("--demos-file", default="demos/place_slow.npz")
     parser.add_argument("--episodes", type=int, default=200)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--scene", type=int, default=0, help="video: which validation scene")

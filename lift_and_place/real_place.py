@@ -7,9 +7,9 @@
 Rack: on the mat, sides square with it, its near edge 11.2 cm in front of the mat's near edge, its right side 8 cm
 left of the centre line (the sim's spot; training moved it +-2 cm / +-1 cm). Slots: 0 near-right, 1 far-right,
 2 near-left, 3 far-left. The vial on the right half of the mat, at least 1 cm from the rack.
-Sim with the real-arm view (tracked_place.py): place-v2 places 77.5 % (docs/1-real2sim2real/place-ledger.md).
+Sim (this script's --sim, 200 validation scenes): policy-slow places 75-76 %, place-wide 63.5 %.
 
-How this fits: the last step of the pipeline (scene -> PlaceEnv -> scripted demo -> behaviour cloning -> policy/ ->
+How this fits: the last step of the pipeline (scene -> PlaceEnv -> scripted demo -> behaviour cloning -> policy-slow/ ->
 tracked_place.py -> here). The same control loop drives either the real arm (real.RealArm) or a sim stand-in
 (PlaceSimArm, --sim) behind one read()/write() interface, so the loop can be tested in sim before touching hardware.
 Key ideas for a newcomer:
@@ -17,7 +17,11 @@ Key ideas for a newcomer:
   angles -> tip pose, real.Kin), one camera detection of the vial, and PlaceTracker (vial pose while held).
 - Real-time control loop: 60 steps per second, each step read joints -> build observation -> policy -> new targets.
 - Safety layers wrap the policy's output: joint limits, targets kept close to the measured angles (LEAD), a
-  self-collision guard, and a stop if the grasp misses (one try).
+  self-collision guard, a stop if the grasp misses (one try), and the servo temperature / current guard
+  (real.HealthWatch). The servos also cap their own torque and acceleration (real.RealArm). Each layer can only hold
+  or shorten a move. Ctrl+C holds the arm where it is.
+- policy-slow (the default) was trained with 840-step episodes at speed 1.0; its last input is progress t / STEPS,
+  so an older policy needs --steps 600 (and --speed 0.8 to slow it on the arm).
 """
 import argparse
 import csv
@@ -45,19 +49,22 @@ class PlaceSimArm:
     realtime = False                   # run as fast as possible: no need to wait 1/60 s per step in sim
 
     def __init__(self, seed):
+        """A fresh PlaceEnv scene for `seed` (vial, rack, target slot); the arm starts near HOME."""
         self.env = PlaceEnv()
         self.env.reset(seed=seed)
         self.m, self.d = self.env.model, self.env.data   # MuJoCo model (fixed description) and data (current state)
 
-    def read(self):                    # joint angles rounded to encoder ticks, like the real servos report
+    def read(self):
+        """The 6 joint angles (rad), rounded to encoder ticks like the real servos' 12-bit readings."""
         return np.round(self.d.qpos[self.env.qadr] / TICK) * TICK
 
-    def write(self, target):           # set joint targets and advance physics by one policy step (1/60 s)
+    def write(self, target):
+        """Set the 6 joint targets and advance the physics by one policy step (1/60 s, longer if real.SPEED < 1)."""
         self.d.ctrl[:] = target
         mujoco.mj_step(self.m, self.d, nstep=round(SUBSTEPS / real.SPEED))   # real.SPEED: a slower loop
 
     def close(self):
-        pass
+        """Nothing to switch off in sim (RealArm.close asks you to hold the arm, then powers the motors down)."""
 
 
 class Guard(real.SelfGuard):
@@ -65,6 +72,7 @@ class Guard(real.SelfGuard):
     inside the 2 cm margin for half of every place episode, which held the arm and cut sim success 67 -> 30 %."""
 
     def __init__(self):
+        """SelfGuard's private scene and 2 cm margin, plus the one body pair to ignore."""
         super().__init__()
         self.skip = {self.m.body("moving_jaw_so101_v1").id, self.m.body("wrist").id}
 
@@ -80,11 +88,11 @@ class Guard(real.SelfGuard):
 
 
 def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None):
-    """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, 600 steps, and one grasp try.
+    """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, STEPS steps, and one grasp try.
     tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
     not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial).
     Returns the per-step log (joint angles, targets, actions, vial estimate, loop time) as arrays."""
-    kin, guard, tracker = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm)
+    kin, guard, tracker, watch = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm), real.HealthWatch()
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
@@ -92,6 +100,10 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
         for step in range(STEPS):
             step_start = time.perf_counter()
             joint_angles = arm.read()
+            problem = watch(arm, step)              # servo temperature / current (real arm only; see real.HealthWatch)
+            if problem:
+                arm.write(np.r_[joint_angles[:5], target[5]])   # hold where it is: the servos stop pushing
+                raise real.ServoStop(f"  servo guard: {problem}. Stopped; let the motors cool before the next run.")
             # seconds since the last reading, in training's time (see real.SPEED)
             dt = (step_start - prev_time) * real.SPEED if arm.realtime else real.DT
             # velocity from successive readings (servos give none)
@@ -130,6 +142,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
                 time.sleep(max(0, real.DT / real.SPEED - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
+    if arm.realtime:
+        print(f"  {watch.report()}")
     return {k: np.array(v) for k, v in log.items()}
 
 
@@ -142,6 +156,12 @@ def rack_pose(model, data):
 
 
 def main():
+    """Command line: run --episodes attempts (sim or real), judge each, and log them to real_runs/<time>/.
+
+    Each real attempt: park aside so the camera sees the mat -> you place the vial -> the camera finds the vial and the
+    rack -> HOME -> run_place (the policy, inside the safety layers) -> park -> the camera checks for a standing vial
+    and you confirm. trials.csv gets one row per attempt (scene + outcome), the input of failure_loop/fail2sim.py;
+    epNNN.npz keeps every step's joint angles, targets and actions."""
     global STEPS                       # set from --steps below
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sim", action="store_true", help="sim arm in PlaceEnv's scene (true vial pose, random slot)")
@@ -166,7 +186,7 @@ def main():
     os.makedirs(out)
     trials = open(os.path.join(out, "trials.csv"), "w", newline="")
     writer = csv.writer(trials)
-    # one row per attempt: the scene (all from the camera on the real arm) + the outcome. fail2sim.py reads this
+    # one row per attempt: the scene (all from the camera on the real arm) + the outcome. failure_loop/fail2sim.py reads this
     writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
                      "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
     # cam_state: filled by real.vial_from_args: the open camera (cap), its calibration (cam), the last frame
@@ -235,8 +255,9 @@ def main():
             print(f"  {'placed' if placed else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
     finally:
         if not args.sim and arm is not None:
-            real.to_park(arm)
-            arm.close()
+            if not isinstance(sys.exc_info()[1], real.ServoStop):   # after a servo-guard stop, don't move the arm again
+                real.to_park(arm)
+            arm.close()                     # asks you to support the arm, then switches the motors off
     print(f"\n{sum(results)}/{len(results)} placed -> {out}")
 
 

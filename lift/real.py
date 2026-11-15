@@ -1,4 +1,4 @@
-"""Run the lift-v1 policy on the real SO-101, or on a MuJoCo stand-in.
+"""Run the lift policy (policy-tracked) on the real SO-101, or on a MuJoCo stand-in.
 
   uv run python real.py run --sim --episodes 20            # the whole pipeline against MuJoCo, no hardware
   uv run python real.py run --sim --camera sim             # ... vial found in the rendered C920 image
@@ -69,6 +69,12 @@ ACCELERATION = 100                     # servo-side acceleration cap, in 100 ste
 # Two separate limits on each step's target: MAX_DELTA (from training, 0.05 rad) caps how far the policy may move
 # the target per step; LEAD caps how far the target may get ahead of where the joint really is (e.g. when the arm
 # is blocked and the policy keeps pushing). A position servo's force grows with that gap, so LEAD bounds it.
+TEMP_MAX = 60                          # deg C: stop the run if any servo is hotter (the servos cut out at 70)
+CURRENT_MAX = 1.8                      # A: stop if an arm joint draws more than this for HEALTH_STRIKES readings in a row
+# ponytail: CURRENT_MAX is ~80 % of what an STS3215 C018 draws at our 80 % torque cap (stall ~2.7 A at 12 V), not yet
+# measured on our arm. Each real episode prints its peaks: once a few normal runs are logged, set it just above them.
+HEALTH_EVERY = 15                      # policy steps between servo-health readings (4 a second; each is a bus round trip)
+HEALTH_STRIKES = 2                     # consecutive over-current readings before stopping (~0.5 s: not a brief spike)
 GRIP_OPEN = 0.8                        # jaw angle used to let go (as in the scripted grasp)
 MODEL = mujoco.MjModel.from_xml_path(scene.SCENE_XML)   # the sim scene, used here only for geometry (no physics)
 LO, HI = MODEL.actuator_ctrlrange.T.copy()   # per-joint target limits from the sim model (rad)
@@ -209,6 +215,14 @@ class RealArm:
         """Send 6 joint targets (sim rad); returns at once (the servos then move on their own)."""
         self.robot.send_action({f"{joint}.pos": float(value) for joint, value in zip(ARM, to_real(target, self.cal))})
 
+    def health(self):
+        """(temperature of each servo in deg C, current of each in A), read from the servos' own sensors."""
+        temps = self.robot.bus.sync_read("Present_Temperature", normalize=False)
+        currents = self.robot.bus.sync_read("Present_Current", normalize=False)
+        # current: units of 6.5 mA; bit 15 is the direction, so mask it off for the size
+        return (np.array([temps[joint] for joint in ARM], float),
+                np.array([(currents[joint] & 0x7FFF) * 0.0065 for joint in ARM]))
+
     def close(self):
         """Switch the motors off (after a prompt if they are holding the arm up) and disconnect."""
         if not self.limp:                           # motors are holding the arm: it drops when they switch off
@@ -218,6 +232,36 @@ class RealArm:
 
 
 # ---------- what the policy sees ----------
+
+class ServoStop(SystemExit):
+    """Raised by the control loop when HealthWatch trips: ends the run, and the cleanup skips the move to PARK."""
+
+
+class HealthWatch:
+    """Servo temperature and current guard for the real arm, checked every HEALTH_EVERY steps of an episode.
+    The servos protect themselves too (they cut out at 70 deg C or on long overload), but by then the run is lost and
+    the gears have taken the strain; this stops earlier. Call once per step; returns a reason to stop, or None.
+    On a stop the caller holds the arm where it is (target = measured angle: the servo stops pushing) and the run
+    ends, so the motors can cool before the next one."""
+
+    def __init__(self):
+        self.strikes, self.peak_temp, self.peak_current = 0, 0.0, 0.0
+
+    def __call__(self, arm, step):
+        if not arm.realtime or step % HEALTH_EVERY:       # sim arms have no sensors; read 4 times a second
+            return None
+        temps, currents = arm.health()
+        self.peak_temp, self.peak_current = max(self.peak_temp, temps.max()), max(self.peak_current, currents[:5].max())
+        if temps.max() > TEMP_MAX:
+            return f"{ARM[temps.argmax()]} at {temps.max():.0f} deg C (limit {TEMP_MAX})"
+        self.strikes = self.strikes + 1 if currents[:5].max() > CURRENT_MAX else 0   # gripper excluded: it squeezes
+        if self.strikes >= HEALTH_STRIKES:
+            return f"{ARM[currents[:5].argmax()]} drawing {currents[:5].max():.2f} A (limit {CURRENT_MAX})"
+        return None
+
+    def report(self):
+        return f"servo peaks: {self.peak_temp:.0f} deg C, {self.peak_current:.2f} A"
+
 
 class Kin:
     """Forward kinematics on a private MjData: joint angles -> tip position and orientation.
@@ -258,7 +302,7 @@ class SelfGuard:
         return any(body_a in ROBOT and body_b in ROBOT for body_a, body_b in contact_bodies)
 
 
-def load_policy(folder="policy"):
+def load_policy(folder="policy-tracked"):
     """obs (30 numbers) -> action (6 numbers in [-1, 1]: target change per joint, scaled by max_delta below)."""
     # The network was trained on normalised inputs ((obs - running mean) / std). Those statistics live in
     # vecnormalize.pkl; without them the network gets numbers on the wrong scale and behaves nonsensically.
@@ -312,7 +356,7 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
     one_try: end the episode when the jaw reopens after closing on nothing (a missed grasp); on the real arm the
     retries pressed into the mat."""
     closed = False
-    kin, tracker, guard = Kin(), VialTracker(*vial, real=True), SelfGuard()
+    kin, tracker, guard, watch = Kin(), VialTracker(*vial, real=True), SelfGuard(), HealthWatch()
     # the policy steers by nudging the previous *target* (not the measured angle), as in training
     target = arm.read().copy()
     prev_joint_angles, prev_step_start, prev_action = target.copy(), time.perf_counter(), np.zeros(6)
@@ -321,9 +365,13 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
     log = {key: [] for key in ("q", "target", "action", "vial", "dt")}
     try:
         # Control loop, once per 1/60 s: read joints -> build observation -> policy -> clamp target -> write -> sleep
-        for _ in range(STEPS):
+        for step in range(STEPS):
             step_start = time.perf_counter()
             joint_angles = arm.read()
+            problem = watch(arm, step)          # servo temperature / current (real arm only)
+            if problem:
+                arm.write(np.r_[joint_angles[:5], target[5]])   # hold where it is: the servos stop pushing
+                raise ServoStop(f"  servo guard: {problem}. Stopped; let the motors cool before the next run.")
             # real: the time that really passed, counted in training's time (a loop slowed by SPEED covers the
             # same angle per step as training did, so the speeds the policy sees stay the ones it learned on)
             step_dt = (step_start - prev_step_start) * SPEED if arm.realtime else DT
@@ -362,6 +410,8 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
                 time.sleep(max(0, DT / SPEED - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
+    if arm.realtime:
+        print(f"  {watch.report()}")
     return {key: np.array(values) for key, values in log.items()}
 
 
@@ -498,7 +548,8 @@ def cmd_run(args):
                   f"max {1000 * log['dt'].max():.1f} ms)")
     finally:
         if not args.sim and arm is not None:
-            to_park(arm)
+            if not isinstance(sys.exc_info()[1], ServoStop):   # after a servo-guard stop, don't move the arm again
+                to_park(arm)
             arm.close()
     print(f"\n{sum(results)}/{len(results)} lifted -> {out}")
     return results
@@ -615,7 +666,7 @@ def main():
     run_parser.add_argument("--sim", action="store_true", help="MuJoCo arm instead of the real one")
     run_parser.add_argument("--vial", type=float, nargs=3, metavar=("FWD_CM", "LEFT_CM", "CAP_DEG"))
     run_parser.add_argument("--camera", help="'sim' (rendered C920) or a camera index, e.g. 0")
-    run_parser.add_argument("--policy", default="policy", help="folder (in lift/) with model.zip + vecnormalize.pkl")
+    run_parser.add_argument("--policy", default="policy-tracked", help="folder (in lift/) with model.zip + vecnormalize.pkl")
     run_parser.add_argument("--episodes", type=int, default=1)
     run_parser.add_argument("--seed", type=int, default=10_000,
                             help="sim: first vial pose (10000+ were never trained on)")

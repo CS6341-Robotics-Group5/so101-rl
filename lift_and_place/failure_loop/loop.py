@@ -1,13 +1,19 @@
 """One round of the failure-guided Sim2Real2Sim loop for the place policy. Plain script.
 
-    uv run python loop.py real_runs/20261020-*                 # learn from these runs' failures (real: condition C)
-    uv run python loop.py real_runs/*-simfail                  # from sim failures (fail2sim.py --from-sim: condition B)
-    uv run python loop.py --uniform                            # same extra compute, random scenes (condition A)
-    ... --install                                              # also copy the chosen policy into policy/
+    cd lift_and_place
+    uv run python failure_loop/loop.py real_runs/20261020-*    # learn from these runs' failures (real: condition C)
+    uv run python failure_loop/loop.py real_runs/*-simfail     # from sim failures (fail2sim.py --from-sim: condition B)
+    uv run python failure_loop/loop.py --uniform               # same extra compute, random scenes (condition A)
+    ... --install                                              # also copy the chosen copy into policy-slow/
+
+Needs demos/place_slow.npz, the demonstrations policy-slow was copied from. demos/ is not in git; make it once with
+    caffeinate -i uv run python robust_bc.py collect --demos 5000      # ~1 h, keeps ~3850
+Recipe (policy-slow's): the script played at its own speed (robust_bc.SPEED) in 14 s episodes (robust_bc.STEPS), and
+copies made by robust_bc.copy. Every scene the copies are judged on uses that episode length too.
 
 How this fits: real_place.py (or fail2sim.py --from-sim) logs attempts -> fail2sim.py rebuilds the failed scenes
 in sim and varies them -> here the hand-written script is recorded in those scenes (extra demonstrations, added to
-the existing ones) -> train.py copies the combined demonstrations (behaviour cloning) a few times -> the copies are
+the existing ones) -> robust_bc.copy copies the combined demonstrations a few times (behaviour cloning) -> the copies are
 judged on validation scenes (ordinary random ones, and fresh variations of the failures) in the real-arm view ->
 the best one is reported (and installed with --install). Then back to the arm for the next round.
 
@@ -26,20 +32,19 @@ import argparse
 import glob
 import json
 import os
-import re
 import shutil
-import subprocess
 import sys
 import time
 
 import numpy as np
 
-import fail2sim
+import fail2sim                                                     # also puts lift_and_place/ on the import path
+from fail2sim import ROOT
+from robust_bc import SPEED, STEPS, copy
 from so101 import imitate
 from tracked_place import measure, run_episode
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ON = dict(quant=True, detect=True, track=True, rack=True)          # the real-arm view (tracked_place.py)
+ON = dict(quant=True, detect=True, track=True, rack=True, episode_steps=STEPS)   # the real-arm view (tracked_place.py)
 VAL_FAIL_SEEDS = 800_000                                           # fresh failure variations for judging copies
 
 
@@ -61,12 +66,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", nargs="*", help="run folders with trials.csv (globs are fine)")
     parser.add_argument("--uniform", action="store_true", help="extra demos from random scenes instead (condition A)")
-    parser.add_argument("--base", default="demos/place_v2.npz", help="the demonstrations the current policy came from")
+    parser.add_argument("--base", default="demos/place_slow.npz", help="the demonstrations the current policy came from")
+    parser.add_argument("--policy", default="policy-slow", help="the policy in use (a folder in lift_and_place/)")
     parser.add_argument("--extra", type=int, default=1500, help="extra demonstration scenes to try")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2], help="one copy per seed")
     parser.add_argument("--val", type=int, default=400, help="random validation scenes per copy")
     parser.add_argument("--val-fail", type=int, default=200, help="failure-variation scenes per copy")
-    parser.add_argument("--install", action="store_true", help="copy the best copy into policy/")
+    parser.add_argument("--install", action="store_true", help="copy the best copy into --policy's folder")
     args = parser.parse_args()
 
     rows = fail2sim.read_trials([path for pattern in args.runs for path in glob.glob(pattern)])
@@ -74,28 +80,26 @@ def main():
     if not args.uniform and not failures:
         sys.exit("no failures to learn from (give runs with trials.csv, or --uniform)")
     tag = time.strftime("%Y%m%d-%H%M%S") + ("-uniform" if args.uniform else f"-{len(failures)}fail")
-    out = os.path.join(HERE, "runs", f"loop_{tag}")
+    out = os.path.join(ROOT, "runs", f"loop_{tag}")
     os.makedirs(out)
     print(f"round {tag}: {len(rows)} logged attempts, {len(failures)} failures")
 
     # 1. extra demonstrations: variations of the failures (or random scenes), recorded from the hand-written script
     scenes = [None] * args.extra if args.uniform else fail2sim.mixture(failures, args.extra, 1.0, seed=1)
-    new = imitate.collect(args.extra, scenes=scenes, first_seed=700_000)   # only the successful episodes are kept
-    base = dict(np.load(os.path.join(HERE, args.base)))
+    # only the successful episodes are kept; same speed and length as the base demos
+    new = imitate.collect(args.extra, scenes=scenes, first_seed=700_000, speed=SPEED, episode_steps=STEPS)
+    base = dict(np.load(os.path.join(ROOT, args.base)))
     # append the new rows to the old table: observations, the script's actions, and the returns
     merged = {key: np.concatenate([base[key], new[key]]) for key in ("obs", "actions", "returns")}
     merged.update(episodes=int(base["episodes"]) + new["episodes"], tried=int(base["tried"]) + new["tried"])
-    demos = os.path.join(HERE, "demos", f"loop_{tag}.npz")
+    demos = os.path.join(ROOT, "demos", f"loop_{tag}.npz")
     np.savez_compressed(demos, **merged)
     print(f"extra demos: {new['episodes']}/{args.extra} kept; total {merged['episodes']} -> {demos}")
 
     # 2. copies, 3. judged on validation scenes only (never the test scenes)
     results = []
     for seed in args.seeds:
-        # --steps 0: behaviour cloning only, no PPO afterwards. train.py's printed output is captured as text
-        log = subprocess.run([sys.executable, "train.py", "--task", "place", "--envs", "8", "--steps", "0",
-                              "--seed", str(seed), "--bc", demos], cwd=HERE, capture_output=True, text=True).stdout
-        run = os.path.join(HERE, re.findall(r"-> (runs/\S+)", log)[-1])   # train.py ends with "-> runs/<folder>"
+        run = copy(demos, seed)                       # behaviour cloning only (robust_bc.copy), -> runs/<folder>
         placed_random, placed_failures = judge(run, failures, args.val, args.val_fail)
         results.append({"seed": seed, "run": run, "val": placed_random, "val_fail": placed_failures})
         print(f"  copy {seed}: random scenes {100 * placed_random:.1f} %, failure variations "
@@ -104,7 +108,7 @@ def main():
     # pick on the average of both (or random scenes alone for --uniform without failures)
     score = lambda result: np.nanmean([result["val"], result["val_fail"]])   # nanmean skips a missing number
     best = max(results, key=score)
-    current = judge(os.path.join(HERE, "policy"), failures, args.val, args.val_fail)   # the policy in use, same scenes
+    current = judge(os.path.join(ROOT, args.policy), failures, args.val, args.val_fail)   # the policy in use, same scenes
     report = {"tag": tag, "failures": len(failures), "extra_kept": new["episodes"], "copies": results,
               "best": best, "current_policy": {"val": current[0], "val_fail": current[1]}}
     json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1, default=float)
@@ -112,8 +116,8 @@ def main():
     print(f"best copy: seed {best['seed']} ({best['run']})")
     if args.install:
         for file_name in ("model.zip", "vecnormalize.pkl"):
-            shutil.copy(os.path.join(best["run"], file_name), os.path.join(HERE, "policy", file_name))
-        print("installed into policy/ (update policy/README.md)")
+            shutil.copy(os.path.join(best["run"], file_name), os.path.join(ROOT, args.policy, file_name))
+        print(f"installed into {args.policy}/ (update its README.md)")
 
 
 if __name__ == "__main__":

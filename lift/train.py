@@ -1,7 +1,8 @@
 """Headless training. Example: python train.py --task reach --envs 8 --steps 3e6 --seed 0
 
 Lift: add --pregrasp 0.3 (30 % of episodes start with the vial grasped). --task lift-tracked: the policy sees the
-vial the way the real arm does (tracked.py); fine-tune lift-v1 with --resume policy. --resume runs/<folder> continues an
+vial the way the real arm does (tracked.py); policy-tracked came from fine-tuning lift-v1 with
+--resume ../archive/lift/policy. --resume runs/<folder> continues an
 earlier run's policy; --steps then counts the extra steps.
 
 Ctrl+C stops early: the model is still saved and evaluated. A checkpoint is also saved every 1M steps.
@@ -33,11 +34,10 @@ from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 from so101 import checks, lift_checks, render, scene
 from so101.env import ReachEnv
 from so101.lift import LiftEnv
-from robust import RobustLiftEnv
 from tracked import TrackedLiftEnv
 
-TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50), "lift-tracked": (TrackedLiftEnv, 50),
-         "lift-robust": (RobustLiftEnv, 50)}   # env class, evaluation episodes; lift-robust: robust.py
+TASKS = {"reach": (ReachEnv, 20), "lift": (LiftEnv, 50), "lift-tracked": (TrackedLiftEnv, 50)}
+# env class, evaluation episodes. (lift-robust, a randomized-arm fine-tune, gave no gain: archive/lift/robust.py)
 
 
 def evaluate(model, obs_normalizer, env_cls, episodes):
@@ -75,8 +75,6 @@ PPO_SETTINGS = {
     "lift": dict(n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 3e-4 * progress_left),
 }
 PPO_SETTINGS["lift-tracked"] = PPO_SETTINGS["lift"]
-# (No "lift-robust" entry: that task is meant to be run with --resume, which loads the saved model and its
-# settings instead of calling make_model.)
 
 
 def make_model(algo, venv, seed, out, task="reach"):

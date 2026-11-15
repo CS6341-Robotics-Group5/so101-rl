@@ -1,4 +1,21 @@
-"""Checks for the real-arm code, all in sim (no hardware): `uv run python real_checks.py` (~2 min)."""
+"""Checks for the real-arm code, all in sim (no hardware): `uv run python real_checks.py` (~2 min).
+
+    cd lift && uv run python real_checks.py      # one "ok  check_..." line per passing check
+
+How this fits: real.py (calibration, control loop, safety guards) and vision.py (camera model, vial / rack / marker
+detection) normally run against hardware. Each check here builds a sim scene where the right answer is known exactly,
+runs the real-arm code on it, and asserts the answer comes out within tolerance. Run this after changing real.py or
+vision.py, before taking the code to the arm: a bug found in sim costs seconds, on the arm it can cost a part.
+
+Key ideas for a newcomer:
+- Ground truth: in sim we know every pose exactly (vial, rack, camera), so a detector's error is just
+  "detected minus true".
+- Rendering as a fake camera: render.render(..., "c920") draws the sim scene from the C920's pose, and
+  vision.sim_camera gives that camera's exact model. Vision code then runs on the image as it would on a photo.
+- PARK: the arm swung aside so the camera sees the whole mat; every detection happens there.
+- Round trip: converting a value to another unit system and back must return the original value.
+- An assert stops the run with a message on the first failed check; the checks after it don't run.
+"""
 import cv2
 import mujoco
 import numpy as np
@@ -10,40 +27,49 @@ from so101.lift import LiftEnv
 
 
 def _parked_scene(seed):
+    """A random lift scene (seed) with the arm at PARK: (env, C920 image in BGR, exact camera model)."""
     env = LiftEnv()
     env.reset(seed=seed)
-    env.data.qpos[:6] = env.data.ctrl[:] = real.PARK
-    mujoco.mj_step(env.model, env.data, nstep=60)
+    env.data.qpos[:6] = env.data.ctrl[:] = real.PARK   # place the arm there and hold it there (target = pose)
+    mujoco.mj_step(env.model, env.data, nstep=60)      # 0.25 s at 240 Hz: let everything settle
+    # MuJoCo renders RGB; OpenCV, and so vision.py, expects BGR
     img = cv2.cvtColor(render.render(env.model, env.data, "c920"), cv2.COLOR_RGB2BGR)
     return env, img, vision.sim_camera(env.model, env.data)
 
 
 def check_units_roundtrip():
+    """sim angles -> LeRobot units -> sim angles gives back the same angles, for 50 random calibrations."""
     rng = np.random.default_rng(0)
     for _ in range(50):
+        # a random calibration: per-joint direction (sign), zero offset (rad), and whether the gripper reads reversed
         cal = {"sign": list(rng.choice([-1, 1], 5)), "offset": list(rng.uniform(-0.5, 0.5, 5)),
                "grip_flip": bool(rng.integers(2))}
-        q = rng.uniform(real.LO, real.HI)
+        q = rng.uniform(real.LO, real.HI)       # random joint angles within the sim's limits
         assert np.allclose(real.to_sim(real.to_real(q, cal), cal), q), "LeRobot <-> sim conversion doesn't round-trip"
 
 
 def check_touch_fit():
     """Offsets off by a few degrees -> touching known spots recovers them."""
     rng, kin = np.random.default_rng(1), real.Kin()
-    true_c = np.radians([6, -3, 4, 8])
+    true_c = np.radians([6, -3, 4, 8])      # the hidden calibration error of the first 4 joints
+    # 6 touch poses: random angles for the 4 joints being fitted; wrist roll and gripper stay at 0
     qs = [np.r_[rng.uniform([-0.6, -0.3, 0.3, 0.6], [0.6, 0.4, 1.2, 1.4]), 0, 0] for _ in range(6)]
-    targets = [kin(q)[0] for q in qs]
+    targets = [kin(q)[0] for q in qs]       # where the tip truly is: the "marked spots"
+    # a miscalibrated arm would read each angle short by true_c; the fit must find true_c from these readings
     c, _, after = real.fit_offsets([q - np.r_[true_c, 0, 0] for q in qs], targets)
+    # within 0.2 deg of the truth, and the tip then lands within 1 mm of every spot
     assert np.allclose(c, true_c, atol=np.radians(0.2)) and np.abs(after).max() < 1e-3, f"fit gave {np.degrees(c)}"
 
 
 def check_vial_detection(n=20):
+    """vision.detect_vial on n rendered scenes: always finds the vial, the cap end right, median error under 8 mm."""
     errs = []
-    for seed in range(10_000, 10_000 + n):
+    for seed in range(10_000, 10_000 + n):      # test scenes (10000+), never used in training
         env, img, cam = _parked_scene(seed)
         found = vision.detect_vial(img, cam)
         assert found is not None, f"no vial found (seed {seed})"
         pos, axis = lift.vial_pose(env.model, env.data)
+        # dot product of two unit axes = cos(angle between them): > 0.95 means within ~18 deg, same direction
         assert found[1][:2] @ axis[:2] > 0.95, f"axis wrong or pointing at the wrong end (seed {seed})"
         errs.append(np.linalg.norm(found[0][:2] - pos[:2]))
     assert np.median(errs) < 0.008, f"median position error {1000 * np.median(errs):.1f} mm"
@@ -55,9 +81,9 @@ def check_rack_detection():
     for k, (dx, dy, deg) in enumerate([(0, 0, 0), (0.02, -0.01, 4), (-0.015, 0.01, -6)]):
         env, _, _ = _parked_scene(10_000 + k)
         corner, yaw = np.array([0.23 + dx, 0.08 + dy]), np.radians(deg)
-        quat = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+        quat = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]      # a turn of yaw about the vertical axis (w, x, y, z)
         scene.place_free_body(env.model, env.data, "rack", [*corner, scene.MAT_TOP], quat)
-        mujoco.mj_forward(env.model, env.data)
+        mujoco.mj_forward(env.model, env.data)          # update positions for the render without stepping time
         img = cv2.cvtColor(render.render(env.model, env.data, "c920"), cv2.COLOR_RGB2BGR)
         found = vision.detect_rack(img, vision.sim_camera(env.model, env.data))
         assert found is not None, f"no rack found (pose {k})"
@@ -69,19 +95,21 @@ def check_placed_detection():
     """After a place attempt: a vial standing in slot 0 (centred, 7 mm off, leaning 6 deg) is seen as placed, a vial
     lying on the mat next to the rack isn't."""
     corner = np.array([0.23, 0.08])
-    slot = vision.rack_slot(corner, 0, 0)
+    slot = vision.rack_slot(corner, 0, 0)       # rack unturned (yaw 0), slot 0
+    # cases: (shift off the slot centre in m, lean in deg, lying on the mat instead of standing in the slot)
     for k, (dx, lean, lying) in enumerate([(0, 0, False), (0.007, 0, False), (0.006, 6, False),
                                            (0, 0, True), (0, 0, True)]):
         env, _, _ = _parked_scene(10_000 + k)
         scene.place_free_body(env.model, env.data, "rack", [*corner, scene.MAT_TOP], [1, 0, 0, 0])
-        if lying:
+        if lying:                               # cases 3 and 4: two spots and headings on the mat beside the rack
             scene.place_free_body(env.model, env.data, "vial0", [[0.24, -0.02], [0.30, -0.10]][k - 3] + [scene.MAT_TOP + 0.02],
                                   lift.lying_quat([0.5, 1.5][k - 3]))
         else:
             a = np.radians(lean)
+            # dropped upright into the slot from 6 cm up, tilted by `lean` about the x axis
             scene.place_free_body(env.model, env.data, "vial0", [slot[0] + dx, slot[1], scene.MAT_TOP + 0.06],
                                   [np.cos(a / 2), np.sin(a / 2), 0, 0])
-        mujoco.mj_step(env.model, env.data, nstep=240)
+        mujoco.mj_step(env.model, env.data, nstep=240)  # 1 s: let the vial fall and come to rest
         img = cv2.cvtColor(render.render(env.model, env.data, "c920"), cv2.COLOR_RGB2BGR)
         d, _ = vision.detect_placed(img, vision.sim_camera(env.model, env.data), slot)
         placed = d is not None and d < vision.PLACED_TOL
@@ -89,23 +117,32 @@ def check_placed_detection():
 
 
 def check_marker_extrinsics():
-    """Paste the printed marker (with its white paper margin) into a render at a known spot; recover the camera."""
+    """Paste the printed marker (with its white paper margin) into a render at a known spot; recover the camera.
+
+    Extrinsics: where the camera is and which way it points (rotation R, translation t), as opposed to intrinsics
+    (focal length, lens distortion). A marker of known size at a known spot pins the pose down from one photo."""
     env, img, cam = _parked_scene(10_000)
-    fwd, left, margin = 0.20, 0.15, 0.01
-    marker = cv2.aruco.generateImageMarker(vision.ARUCO, 0, 200)
-    m = round(200 * margin / vision.MARKER)
+    fwd, left, margin = 0.20, 0.15, 0.01     # marker 20 cm forward, 15 cm left of the base axis; 1 cm paper margin
+    marker = cv2.aruco.generateImageMarker(vision.ARUCO, 0, 200)   # id 0 as a 200 x 200 pixel image
+    m = round(200 * margin / vision.MARKER)  # the margin in marker pixels
     paper = cv2.cvtColor(cv2.copyMakeBorder(marker, m, m, m, m, cv2.BORDER_CONSTANT, value=255), cv2.COLOR_GRAY2BGR)
     s = paper.shape[0]
+    # where the paper's 4 corners land in the image, through the true camera
     dst = vision.project(cam, vision.marker_corners(fwd, left, size=vision.MARKER + 2 * margin)).astype(np.float32)
+    # homography H: the perspective warp from the flat paper image onto those 4 image points
     H = cv2.getPerspectiveTransform(np.float32([[0, 0], [s, 0], [s, s], [0, s]]), dst)
     warped = cv2.warpPerspective(paper, H, img.shape[1::-1])
-    inside = cv2.warpPerspective(np.full((s, s), 255, np.uint8), H, img.shape[1::-1]) > 0
+    inside = cv2.warpPerspective(np.full((s, s), 255, np.uint8), H, img.shape[1::-1]) > 0   # mask: paper pixels
     img[inside] = warped[inside]
+    # the lens (intrinsics) is kept; the pose (R, t) is wiped and must be recovered from the marker alone
     est, err = vision.extrinsics(img, {**cam, "R": None, "t": None}, fwd, left)
     assert est is not None, "marker not found in the render"
+    # camera centre in world coordinates is -R^T t; compare estimated and true centres
     pos_err = np.linalg.norm(-est["R"].T @ est["t"] - (-cam["R"].T @ cam["t"]))
+    # angle of the rotation between the two orientations: trace(R) = 1 + 2 cos(angle)
     ang_err = np.degrees(np.arccos(np.clip((np.trace(est["R"] @ cam["R"].T) - 1) / 2, -1, 1)))
     assert pos_err < 0.015 and ang_err < 1.5, f"camera pose off by {1000 * pos_err:.0f} mm, {ang_err:.2f} deg"
+    # end to end: the recovered camera must still place the vial within 2 cm
     found = vision.detect_vial(img, est)
     true_pos = lift.vial_pose(env.model, env.data)[0]
     assert found is not None and np.linalg.norm(found[0][:2] - true_pos[:2]) < 0.02, "vial off with the recovered camera"
@@ -113,16 +150,18 @@ def check_marker_extrinsics():
 
 def check_loop_with_true_vial(n=10):
     """real.py's loop (encoder rounding, speeds from differences, target clamps, PARK -> HOME) on a sim arm, with the
-    true vial pose, using the deployed policy-tracked. (lift-v1 in policy/ was trained on the fast sim jaw: since the
+    true vial pose, using the deployed policy-tracked. (lift-v1, archive/lift/policy/, was trained on the fast sim jaw: since the
     gripper got the real 50 % torque limit it lifts ~4/10 here.)"""
     policy, ok = real.load_policy("policy-tracked"), 0
     for ep in range(n):
-        arm = real.SimArm(seed=10_000 + ep)
+        arm = real.SimArm(seed=10_000 + ep)     # same read / write interface as RealArm, MuJoCo underneath
         real.move(arm, real.PARK, 1.0)
-        real.move(arm, [*real.HOME[:5], 0.0], 2.0)
+        real.move(arm, [*real.HOME[:5], 0.0], 2.0)   # HOME with the jaw at 0, as each real episode starts
+        # vial: the true starting pose (no camera); floor None: no floor clamp; truth (the lambda): the policy gets
+        # the true vial pose every step instead of VialTracker's estimate, so only the loop itself is tested
         log = real.run_policy(arm, policy, lift.vial_pose(arm.m, arm.d), real.MAX_DELTA, None,
                               lambda: lift.vial_pose(arm.m, arm.d))
-        assert log["q"].shape == (real.STEPS, 6)
+        assert log["q"].shape == (real.STEPS, 6)    # a joint reading logged every step, none skipped
         ok += arm.lifted()
     assert ok >= 0.5 * n, f"only {ok}/{n} lifted through the real-arm loop"
 
@@ -133,9 +172,11 @@ def check_no_self_contact(n=8):
     for ep in range(n):
         arm = real.SimArm(seed=10_000 + ep)
         m, d, write = arm.m, arm.d, arm.write
+        # wrap the arm's write: after every step, fail if any contact is between two robot parts.
+        # (default arguments bind this episode's m, d, write; a plain closure would see the loop's latest values)
         def checked_write(target, m=m, d=d, write=write):
             write(target)
-            b = m.geom_bodyid[d.contact.geom[:d.ncon]]
+            b = m.geom_bodyid[d.contact.geom[:d.ncon]]   # (ncon, 2): the two bodies in each current contact
             assert not any(x in real.ROBOT and y in real.ROBOT for x, y in b), f"arm touched itself (seed {10_000 + ep})"
         arm.write = checked_write
         real.move(arm, real.PARK, 1.0)
@@ -144,10 +185,33 @@ def check_no_self_contact(n=8):
         real.to_park(arm)
 
 
+def check_servo_guard():
+    """real.HealthWatch with a fake arm: a hot servo stops at once, one current spike is ignored, two in a row stop,
+    and the gripper's squeeze never counts."""
+    class FakeArm:
+        realtime = True                                  # only real arms are watched
+        def __init__(self, readings):
+            self.readings = iter(readings)
+        def health(self):                                # (deg C per servo, A per servo), as RealArm.health
+            return next(self.readings)
+    calm = (np.full(6, 40.0), np.full(6, 0.5))
+    hot = (np.array([40, 40, 65, 40, 40, 40.0]), np.full(6, 0.5))
+    spike = (np.full(6, 40.0), np.array([0.5, 2.5, 0.5, 0.5, 0.5, 0.5]))
+    squeeze = (np.full(6, 40.0), np.array([0.5, 0.5, 0.5, 0.5, 0.5, 3.0]))
+    assert "elbow" in real.HealthWatch()(FakeArm([hot]), 0)
+    watch, arm = real.HealthWatch(), FakeArm([spike, calm, spike, spike])
+    results = [watch(arm, i * real.HEALTH_EVERY) for i in range(4)]
+    assert results[:3] == [None] * 3 and "shoulder_lift" in results[3], results
+    watch, arm = real.HealthWatch(), FakeArm([squeeze, squeeze])
+    assert watch(arm, 0) is None and watch(arm, real.HEALTH_EVERY) is None
+    assert watch(arm, 1) is None                         # between readings: no bus traffic, no verdict
+
+
 def run_all():
+    """Run every check in order; the first failure stops with its assert message."""
     for check in [check_units_roundtrip, check_touch_fit, check_vial_detection, check_rack_detection, check_placed_detection,
                   check_marker_extrinsics, check_loop_with_true_vial,
-                  check_no_self_contact]:
+                  check_no_self_contact, check_servo_guard]:
         check()
         print(f"ok  {check.__name__}")
 
