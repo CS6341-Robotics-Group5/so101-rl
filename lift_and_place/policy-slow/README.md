@@ -1,17 +1,30 @@
-# place-slow (2026-11-14)
+# place-slow (2026-11-16)
 
-Pick-and-place, same scenes as place-wide (vial anywhere on the mat within reach, rack anywhere). Behaviour cloning
-of the hand-written script, but recorded at the script's own speed (place-wide used 1.5x) in 14 s episodes:
-`robust_bc.py collect` (then `--view plain`; the other views are gone), 3852/5000 demos kept, 5 copies trained, this is seed 1
-(run `runs/robustbc_place_slow_s1_20261114-082455`).
+Pick-and-place, wide scenes (vial anywhere on the mat within reach, rack anywhere). Behaviour cloning of the
+hand-written script at its own speed in 14 s (840-step) episodes, with the script's two 2026-11-16 changes
+(`so101/place.py`):
+
+- **Wrist-camera holder on top** (`SIDES = (-1,)`): the jaw grips the vial so the holder rides above the grip once
+  the vial is upright. Before, it hung past the vial's bottom and pressed on the rack while lowering.
+- **Let go 3 cm above the slot floor** (`RELEASE_UP = 0.03`).
+
+Made with `robust_bc.py collect --demos 5000` (3624 kept -> `demos/place_slow.npz`), 3 copies, this is seed 0
+(run `runs/robustbc_place_slow_top_s0_20261116-070738`). The previous policy-slow is `archive/lift_and_place/policy-slow-v1/`.
+
+| | previous policy-slow | this one |
+|---|---|---|
+| placed, 400 validation scenes, real-arm view | 77 % | 66 % (seeds 0-2: 66, 66, 63) |
+| holder pressing on the rack, 100 validation scenes | 58 % | 6 % |
+| any gripper part on the rack | 64 % | 19 % |
+
+The script itself places 79 %; the copies lose ~13 points to it (the previous copy lost almost none). Room to gain:
+more seeds or demos, or `failure_loop/`.
+
+**Real arm: needs the wrist roll calibrated with its range centred on the sim's zero.** This grip turns wrist_roll to
+about +2.77 rad; `lab_follower`'s servo range currently ends at +1.61 rad, and `RealArm.write` clips there, so the
+arm would stop short. Recalibrate (`lerobot-calibrate`, wrist roll at the sim zero pose), then `real.py zero` and
+`touch`. Check with `real_place.py ... --dry-run` first: its servo-range line must pass.
 
 Run it with 840 steps per episode and speed 1.0 (real_place.py's defaults): its progress input is t / 840.
 
-| 200 scenes | place-wide | place-slow |
-|---|---|---|
-| validation, no randomization | 66.5 % | 70.5 % (seeds 0-4: 65.5-70.5) |
-| validation, randomized arm | 10.5 % | 13.0 % |
-| real_place.py --sim | 63.5 % (speed 0.8) | 76 % (speed 1.0) |
-
-`demo.mp4`: validation scene 0, placed (`robust_bc.py video policy-slow --scene 0`; that command also films the
-script on the same scene, for comparison).
+`demo.mp4`: validation scene 1, placed (`robust_bc.py video policy-slow --scene 1`; scene 0 fails for this copy).

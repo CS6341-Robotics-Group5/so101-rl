@@ -163,4 +163,12 @@ heavy rack doesn't move. No check, reward or eval measured arm-rack contact, and
 Fix tested (script only, 120 validation scenes, true state): let go with the vial's bottom 7.0 cm above the slot floor
 (0.5 cm into the 7.5 cm hole) instead of 1.5 cm, and let it drop in. Holder hits 57 % → **8 %**; script placed
 76 % → **86 %**. (6.0 cm: 49 % hits, 6.5 cm: 45 %; releasing from mid-hole doesn't help, the holder is already down.)
-Not applied yet: it needs new demos and new copies (policy-slow's demos are of the old script).
+Applied 2026-11-15 and retrained: copies scored 50-60 % (slow, 5 seeds) and 30-55 % (wide, 3 seeds) on 400 val, against
+77 %. The 7 cm drop costs placements. Not installed.
+
+**Fix used (2026-11-16): grip with the holder on top.** The holder sits 3-9 cm along the jaw's -y axis, and the script
+chose between two wrist sides 180 deg apart by camera height at the grasp. Forcing the side whose jaw y points to the
+vial's base (`place.SIDES = (-1,)`) puts the holder above the grip once upright. Script, 100 val scenes: gripper on the
+rack 61 % → 24 % (holder alone 8 %), placed 75 % → 77 % (release 1.5 cm) and 79 % (release 3 cm, used). Copies (3624
+demos, 3 seeds): 66 / 66 / 63 % on 400 val, real-arm view; seed 0 installed as policy-slow, holder on the rack 6 % of
+100 scenes (v1 58 %). Cost: wrist_roll at ~+2.77 rad, past `lab_follower`'s calibrated +1.61: recalibrate first.

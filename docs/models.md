@@ -49,7 +49,8 @@ demos and the LLM controller use the new one. The randomized sim's weaker servos
 | place-v2 | pick and place | BC of the script | 12 V, gripper 1.47 | 77.5 % real-arm view, narrow (200 test) | not run on its own | superseded |
 | place-v3 | pick and place | BC, + failure-scene demos (cond. B) | 12 V, gripper 1.47 | 78.5 % real-arm view, narrow (200 test); 31 % on wide | most of 4/31 (10-20..28) | superseded, archived |
 | place-wide | pick and place, anywhere | BC of the script | 12 V, gripper 1.47 | 54 % real-arm view, wide (200 test); 63.5 % `real_place.py --sim` | not recorded | superseded; kept as the baseline |
-| place-slow | pick and place, anywhere | BC of the script at its own speed | 12 V, gripper 1.47 | 77 % true state (200 val); 75–76 % `real_place.py --sim` | not yet | **current** place |
+| place-slow v1 | pick and place, anywhere | BC of the script at its own speed | 12 V, gripper 1.47 | 77 % real-arm view (400 val); 75–76 % `real_place.py --sim`; holder on the rack in 58 % | not run | superseded 2026-11-16, archived |
+| place-slow | pick and place, anywhere | BC of the script at its own speed, holder on top, release at 3 cm | 12 V, gripper 1.47 | 66 % real-arm view (400 val); holder on the rack in 6 % | not yet (needs wrist-roll recalibration) | **current** place |
 | place residual | pick and place | residual PPO on frozen place-wide | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 2 % / 4 % randomized (base alone 66.5 % / 10.5 %, 200 val) | none | failed, archived |
 | SmolVLA | pick and place, from images | VLA fine-tune | 12 V (new follower demos) | n/a (no sim) | not yet | **training** (lab GPU) |
 | LLM controller | pick and place | one-shot prompting, no training | 12 V (new follower) | n/a | Sonnet 1/6, Haiku 0/1 | experiment |
@@ -234,27 +235,33 @@ Servo-side torque / acceleration limits and a temperature / current stop were ad
 - **Superseded (2026-11-14)** by place-slow: the 1.5x speed-up it was copied at was the brittle part. Kept as the
   baseline the failure loop's results are compared against.
 
-## place-slow (current place)
+## place-slow (current place, 2026-11-16)
 
-- **Folder:** `lift_and_place/policy-slow/`, from `lift_and_place/runs/robustbc_place_slow_s1_20261114-082455` (seed 1 of 5).
-- **Method:** BC of the script played at its own speed (place-wide: 1.5x) in 840-step (14 s) episodes, same wide scenes.
-  No PPO after the copy.
-- **Training (from `lift_and_place/`):** `caffeinate -i uv run python robust_bc.py collect --demos 5000` (3852 kept ->
-  `demos/place_slow.npz`), then `uv run python robust_bc.py train --seed 1`.
-- **Results (200 validation, real-arm view):** 77 % on an ideal arm, 16.5 % on randomized arms (`robust_bc.py eval
-  policy-slow`; place-wide 66.5 / 10.5 %). `real_place.py --sim`: 75–76 % (place-wide 63.5 %). Failure variations
-  (`failure_loop/loop.py`): 50 %.
-- **Real:** not yet run.
-- **Known flaws:** (1) the wrist-camera holder presses on the rack top (~20–30 N in sim) while lowering the vial into
-  the slot; the script does the same (place-ledger.md, 2026-11-15). (2) Vials with the cap pointing back at the arm:
-  0/12 on the real arm with older policies.
+- **Folder:** `lift_and_place/policy-slow/`, from `lift_and_place/runs/robustbc_place_slow_top_s0_20261116-070738` (seed 0 of 3).
+- **Method:** BC of the script played at its own speed in 840-step (14 s) episodes, wide scenes. The script grips
+  with the wrist-camera holder on top (`place.SIDES = (-1,)`) and lets go 3 cm above the slot floor
+  (`place.RELEASE_UP`). No PPO after the copy.
+- **Training (from `lift_and_place/`):** `caffeinate -i uv run python robust_bc.py collect --demos 5000` (3624 kept ->
+  `demos/place_slow.npz`), then `uv run python robust_bc.py train --seed 0`.
+- **Results (real-arm view):** 66 % on 400 validation scenes (seeds 0-2: 66, 66, 63; v1 77 %). Holder pressing on the
+  rack: 6 % of 100 scenes (v1 58 %); any gripper part 19 % (v1 64 %). The script places 79 %: the copy loses ~13 points.
+- **Real:** not yet run. **Needs the wrist roll recalibrated** with its range centred on the sim zero: this grip turns
+  wrist_roll to ~+2.77 rad, `lab_follower`'s range ends at +1.61 (`RealArm.write` clips there). Check with `--dry-run`.
 - **Run (from `lift_and_place/`):** it must run 840 steps (its progress input is t / 840; `real_place.py`'s default).
   - sim: `uv run python tracked_place.py`; `uv run python real_place.py --sim --episodes 20`
+  - dry run (real arm and camera read, never driven): `uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --slot 0 --dry-run`
   - real: `uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --slot 0`
     (optional `--rack FWD LEFT` to take the rack corner from the arm, `--pause-release`, `--tip-dz`)
   - improve from failures: `failure_loop/` (`fail2sim.py`, `loop.py`)
 - **Voltage:** arm 12 V, gripper 1.47.
-- **Voltage:** arm 12 V, gripper 1.47.
+
+## place-slow v1 (archived 2026-11-16)
+
+- **Folder:** `archive/lift_and_place/policy-slow-v1/`, from `runs/robustbc_place_slow_s1_20261114-082455` (seed 1 of 5);
+  demos `demos/place_slow_v1.npz` (3852/5000).
+- **Results:** 77 % (400 val, real-arm view), 16.5 % randomized; `real_place.py --sim` 75–76 %; failure variations 50 %.
+- **Why archived:** its wrist-camera holder hung past the vial's bottom and pressed on the rack in 58 % of scenes
+  (up to ~30 N), copied from the script. Never run on the real arm.
 
 ## place residual (archived: failed)
 

@@ -127,6 +127,13 @@ def to_real(joint_angles, calibration):
 
 # ---------- arms: read() -> 6 joint angles (sim rad), write(target) ----------
 
+def servo_degrees(ranges):
+    """(5, 2) calibrated raw ranges (range_min, range_max steps) -> the same ranges in LeRobot degrees (degrees mode
+    measures from the middle of the range: deg = (steps - middle) * 360 / 4095)."""
+    ranges = np.asarray(ranges, float)
+    return (ranges - ranges.mean(axis=1, keepdims=True)) * 360 / 4095
+
+
 class SimArm:
     """MuJoCo stand-in with the real arm's interface: angles come through a 12-bit encoder, writes advance 1/60 s."""
     realtime = False
@@ -194,6 +201,11 @@ class RealArm:
             self.robot.disconnect()
             raise SystemExit("no real_cal.json yet: run `real.py zero` (and check signs with `mirror`) first")
         self.cal = load_cal()
+        # each arm servo's calibrated range in LeRobot degrees: write() clips to it. LeRobot doesn't clamp degree
+        # commands, and the sim allows some angles the real servo's range doesn't cover (wrist_roll above +1.61 rad
+        # with lab_follower's calibration, 2026-11-15); without the clip only the servo's limit register stops them
+        calibration = self.robot.calibration
+        self.servo_deg = servo_degrees([[calibration[j].range_min, calibration[j].range_max] for j in ARM[:5]])
         if not limp:
             # Servo-side limits, enforced by the motors themselves whatever this program sends. Both are RAM
             # registers: nothing permanent, and a power cycle restores the servo's own defaults.
@@ -212,8 +224,11 @@ class RealArm:
         return to_sim(self.raw(), self.cal)
 
     def write(self, target):
-        """Send 6 joint targets (sim rad); returns at once (the servos then move on their own)."""
-        self.robot.send_action({f"{joint}.pos": float(value) for joint, value in zip(ARM, to_real(target, self.cal))})
+        """Send 6 joint targets (sim rad), clipped into each servo's calibrated range; returns at once (the servos
+        then move on their own). The gripper's % is clipped by LeRobot itself."""
+        raw = to_real(target, self.cal)
+        raw[:5] = np.clip(raw[:5], self.servo_deg[:, 0], self.servo_deg[:, 1])
+        self.robot.send_action({f"{joint}.pos": float(value) for joint, value in zip(ARM, raw)})
 
     def health(self):
         """(temperature of each servo in deg C, current of each in A), read from the servos' own sensors."""
@@ -324,7 +339,8 @@ def move(arm, goal, seconds):
     Refused if any point on the way would make the arm touch itself (move it clear by hand, then retry)."""
     start = arm.read()
     # one waypoint per 1/60 s step, evenly spaced from start to goal (fraction 0 = start itself is skipped)
-    path = [start + fraction * (np.asarray(goal) - start)
+    # clipped into the joint limits: a reading can sit just past one (the jaw squeezing a vial), and goals copy readings
+    path = [np.clip(start + fraction * (np.asarray(goal) - start), LO, HI)
             for fraction in np.linspace(0, 1, max(int(seconds / DT), 1))[1:]]
     if any(TOUCH(waypoint) for waypoint in path):   # checked in sim before the real arm moves at all
         print("move refused: the path would make the arm touch itself.")
@@ -349,6 +365,136 @@ def to_park(arm):
     move(arm, [*HOME[:5], joint_angles[5]], 2.0)        # keep the jaw as it is (still holding) while moving
     move(arm, [*HOME[:5], GRIP_OPEN], 0.5)
     move(arm, [*PARK[:5], 0.0], 2.0)
+
+
+# ---------- command audit (sim and --dry-run) ----------
+
+# LeRobot's calibration for each servo (written by lerobot-calibrate). Its range_min / range_max are also written to
+# the servo's own position-limit registers, the last line of defence.
+# ponytail: LeRobot's default calibration folder; pass the path if HF_LEROBOT_CALIBRATION is ever set
+LEROBOT_CAL = os.path.expanduser("~/.cache/huggingface/lerobot/calibration/robots/so_follower/{}.json")
+
+
+class Audit:
+    """Wraps an arm and checks every command on its way to it. Report-only: run_policy's clamps do the holding; this
+    shows whether anything out of bounds got past them. Checks per command:
+    - finite: no NaN / inf
+    - joint limits: inside the sim model's ctrl range (LO / HI), which the policy was trained in
+    - lead: no arm-joint target more than LEAD from where that joint is right now
+    - step: no arm-joint target more than max_delta from both the previous command and where the joint is
+    - self-contact: the target pose doesn't make the arm touch itself
+    - servo range: in raw servo steps, as LeRobot would compute them (degrees mode: steps = deg * 4095 / 360 + the
+      middle of the calibrated range; LeRobot doesn't clamp degrees), inside each servo's calibrated range
+    """
+    CHECKS = ("finite", "joint limits", "lead", "step", "self-contact", "servo range")
+
+    def __init__(self, arm, robot_id="lab_follower", max_delta=MAX_DELTA):
+        """arm: any arm (SimArm, PlaceSimArm, ...). robot_id: whose LeRobot calibration to check servo ranges with."""
+        self.arm, self.cal, self.prev, self.n, self.max_delta = arm, load_cal(), None, 0, max_delta
+        self.bad = {name: [] for name in self.CHECKS}     # check -> list of (command number, how far over, joint)
+        path = LEROBOT_CAL.format(robot_id)
+        self.ranges = None                                # (5, 2): calibrated range_min, range_max per arm servo
+        if os.path.exists(path):
+            with open(path) as f:
+                lerobot = json.load(f)
+            self.ranges = np.array([[lerobot[j]["range_min"], lerobot[j]["range_max"]] for j in ARM[:5]], float)
+
+    def __getattr__(self, name):
+        return getattr(self.arm, name)                   # everything else (read, m, d, realtime, lifted ...) as is
+
+    def steps(self, target):
+        """Raw servo steps LeRobot would send for these targets (arm joints only)."""
+        return to_real(target, self.cal)[:5] * 4095 / 360 + self.ranges.mean(axis=1)
+
+    def write(self, target):
+        target = np.asarray(target, float)
+        found = {}                                        # check -> per-joint excess (> 0 = broken)
+        if not np.isfinite(target).all():
+            found["finite"] = np.where(np.isfinite(target), 0.0, np.inf)   # nothing else can be judged on a NaN
+        else:
+            found["joint limits"] = np.maximum(LO - target, target - HI)
+            now = self.arm.read()                         # where the joints are at this moment
+            found["lead"] = np.abs(target[:5] - now[:5]) - LEAD
+            if self.prev is not None:
+                # measured from the previous command or from the joint, whichever is closer: run_policy starts from
+                # the measured angle, and backing off toward the joint is always fine
+                found["step"] = np.minimum(np.abs(target[:5] - self.prev[:5]), np.abs(target[:5] - now[:5])) - self.max_delta
+            found["self-contact"] = np.array([1.0 if TOUCH(target) else 0.0])
+            if self.ranges is not None:
+                steps = self.steps(target)
+                found["servo range"] = np.maximum(self.ranges[:, 0] - steps, steps - self.ranges[:, 1])
+        for name, over in found.items():
+            if over.max() > 1e-6:                         # tolerance: float rounding at an exact limit
+                joint = ARM[int(np.argmax(over))] if name != "self-contact" else ""
+                self.bad[name].append((self.n, float(over.max()), joint))
+        self.prev, self.n = target.copy(), self.n + 1
+        self.arm.write(target)
+
+    def ok(self):
+        return not any(self.bad.values())
+
+    def report(self):
+        """One line per check: how many commands broke it and the worst excess (rad, or servo steps)."""
+        lines = [f"audit: {self.n} commands checked"]
+        for name in self.CHECKS:
+            if name == "servo range" and self.ranges is None:
+                lines.append(f"  {name:13s} not checked (no LeRobot calibration file)")
+            elif self.bad[name]:
+                worst = max(over for _, over, _ in self.bad[name])
+                joints = sorted({joint for _, _, joint in self.bad[name] if joint})
+                unit = "servo steps" if name == "servo range" else "rad"
+                lines.append(f"  {name:13s} FAILED {len(self.bad[name])}x (first at command {self.bad[name][0][0]}, "
+                             f"worst {worst:.3g} {unit} over{', ' + ', '.join(joints) if joints else ''})")
+            else:
+                lines.append(f"  {name:13s} ok")
+        return "\n".join(lines)
+
+
+def start_at(sim_arm, joint_angles):
+    """Pose a sim arm (SimArm, PlaceSimArm) at these joint angles, holding there: --dry-run starts from the real arm's
+    pose, so the first moves are the ones the real arm would make."""
+    env, data = sim_arm.env, sim_arm.d
+    data.qpos[env.qadr], data.qvel[env.vadr], data.ctrl[:] = joint_angles, 0.0, joint_angles
+    mujoco.mj_forward(sim_arm.m, data)
+
+
+def range_gaps(robot_id="lab_follower"):
+    """Arm joints whose sim limits (LO / HI, what the policy may command) reach past the servo's calibrated range,
+    as text lines. Those angles can't happen on the real arm: RealArm.write clips them."""
+    audit, cal, lines = Audit(None, robot_id), load_cal(), []
+    if audit.ranges is None:
+        return [f"  (no LeRobot calibration for {robot_id}: servo ranges not checked)"]
+    for j, (joint, (lo_deg, hi_deg)) in enumerate(zip(ARM, servo_degrees(audit.ranges))):
+        ends = sorted(cal["sign"][j] * np.radians([lo_deg, hi_deg]) + cal["offset"][j])   # in sim rad
+        if LO[j] < ends[0] - 0.01 or HI[j] > ends[1] + 0.01:
+            lines.append(f"  {joint}: the sim allows [{LO[j]:+.2f}, {HI[j]:+.2f}] rad, the servo's calibrated range "
+                         f"is [{ends[0]:+.2f}, {ends[1]:+.2f}]: commands outside it are clipped (recalibrate to fix)")
+    return lines
+
+
+def dry_run_start(real_arm, robot_id="lab_follower"):
+    """--dry-run: read the real arm once (never write to it) and report what a run would start from. Returns its
+    joint angles (sim rad)."""
+    joint_angles = real_arm.read()
+    temps, currents = real_arm.health()
+    print("DRY RUN: the real arm and camera are read; every command goes to a sim arm instead, and is audited.")
+    print(f"  real joints now (sim rad): {np.round(joint_angles, 3)}; servos {temps.max():.0f} C max, "
+          f"{currents.max():.2f} A max")
+    outside = np.maximum(LO - joint_angles, joint_angles - HI)
+    for joint, over in zip(ARM, outside):
+        if over > 0.02:      # a reading this far past a limit means a wrong calibration, not a real pose
+            print(f"  WARNING: {joint} reads {over:.2f} rad outside the sim's limits: check real_cal.json "
+                  f"(real.py zero / touch) before driving the arm")
+    for line in range_gaps(robot_id):
+        print(line)
+    return joint_angles
+
+
+def safe_action(action):
+    """The policy's output made safe to use: NaN / inf -> 0 (hold this step; a broken network output would otherwise
+    become a NaN target), and each value clipped to -1..1, so a step never moves a target more than max_delta."""
+    action = np.asarray(action, float)
+    return np.clip(np.where(np.isfinite(action), action, 0.0), -1, 1)
 
 
 def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
@@ -381,7 +527,7 @@ def run_policy(arm, policy, vial, max_delta, floor, truth=None, one_try=False):
             pos, axis = truth() if truth else tracker.update(joint_angles, prev_joint_angles, target, tip, tip_rotation)
             prev_joint_angles = joint_angles
             # built by the same function the training env uses, so the 30 numbers match in order and units
-            action = policy(lift.lift_obs(joint_angles, joint_velocities, tip, pos, axis, prev_action))
+            action = safe_action(policy(lift.lift_obs(joint_angles, joint_velocities, tip, pos, axis, prev_action)))
             # at most max_delta rad per step, within joint limits
             new_target = np.clip(target + max_delta * action, LO, HI)
             # Safety clamps below run after the policy, on its proposed target. Each one only ever holds or shortens
@@ -497,20 +643,27 @@ def describe(pos, axis):
 def cmd_run(args):
     """`real.py run`: episodes of PARK -> find vial -> HOME -> policy -> judge, logged to real_runs/<time>/."""
     policy = load_policy(args.policy)
-    out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if args.sim else ""))
+    # -sim / -dry-sim folders are sim results (gitignored), never mixed up with real trials
+    out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S")
+                       + ("-sim" if args.sim else "-dry-sim" if args.dry_run else ""))
     os.makedirs(out)
     trials = open(os.path.join(out, "trials.csv"), "w", newline="")
     writer = csv.writer(trials)
     writer.writerow(["episode", "vial_fwd_cm", "vial_left_cm", "cap_deg", "success", "note"])
     cam_state, results = {}, []
-    shadow = args.sim and (args.vial or args.camera not in (None, "sim"))      # sim arm, vial pose from the real world
+    sim_arm = args.sim or args.dry_run                  # the commands go to a MuJoCo arm
+    shadow = sim_arm and (args.vial or args.camera not in (None, "sim"))      # sim arm, vial pose from the real world
     # (a "shadow" run checks a real vial placement in sim first, before risking the real arm on it)
-    arm = None if args.sim else RealArm(args.port, args.id)
+    real_arm = None if args.sim else RealArm(args.port, args.id)   # --dry-run: connected, read, never written
+    arm = real_arm
     try:
         for ep in range(args.episodes):
-            if args.sim:
+            if sim_arm:
                 real_vial = vial_from_args(args, None, cam_state) if shadow else None
-                arm = SimArm(seed=args.seed + ep, vial=real_vial, video=ep == 0 or args.video)
+                sim = SimArm(seed=args.seed + ep, vial=real_vial, video=ep == 0 or args.video)
+                if args.dry_run:
+                    start_at(sim, dry_run_start(real_arm, args.id))
+                arm = Audit(sim, args.id, args.max_delta)   # checks every command (report after the episode)
                 move(arm, PARK, 1.0)
             else:
                 to_park(arm)
@@ -523,12 +676,15 @@ def cmd_run(args):
             # --truth: an upper bound for comparison (what the policy does with perfect vial knowledge, sim only)
             truth = (lambda: lift.vial_pose(arm.m, arm.d)) if (args.sim and args.truth) else None
             # video of the real camera during the policy (only when a real camera is open)
-            recorder = Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
+            recorder = (Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
+                        if "cap" in cam_state and not args.dry_run else None)
             log = run_policy(arm, policy, found, args.max_delta, args.floor, truth, one_try=not args.retry)
             if recorder:
                 recorder.close()
-            if args.sim:
+            if sim_arm:
                 ok, note = arm.lifted(), ""
+                to_park(arm)                                    # audit the way back too, as a real run ends
+                print(arm.report())
                 if arm.frames:
                     import mediapy
                     mediapy.write_video(os.path.join(out, f"ep{ep:03d}.mp4"), arm.frames, fps=30)
@@ -547,10 +703,11 @@ def cmd_run(args):
             print(f"  {'lifted' if ok else 'failed'} (loop dt mean {1000 * log['dt'].mean():.1f} ms, "
                   f"max {1000 * log['dt'].max():.1f} ms)")
     finally:
-        if not args.sim and arm is not None:
-            if not isinstance(sys.exc_info()[1], ServoStop):   # after a servo-guard stop, don't move the arm again
-                to_park(arm)
-            arm.close()
+        if real_arm is not None:
+            # after a servo-guard stop, don't move the arm again; a dry run never moved it
+            if not args.dry_run and not isinstance(sys.exc_info()[1], ServoStop):
+                to_park(real_arm)
+            real_arm.close()
     print(f"\n{sum(results)}/{len(results)} lifted -> {out}")
     return results
 
@@ -664,6 +821,8 @@ def main():
         subparser.add_argument("--id", default="lab_follower", help="the --robot.id used with lerobot-calibrate")
     run_parser = subparsers.choices["run"]
     run_parser.add_argument("--sim", action="store_true", help="MuJoCo arm instead of the real one")
+    run_parser.add_argument("--dry-run", action="store_true", help="with --port: read the real arm (and --camera / "
+                            "--vial), but send every command to a sim arm started from the real pose, and audit them")
     run_parser.add_argument("--vial", type=float, nargs=3, metavar=("FWD_CM", "LEFT_CM", "CAP_DEG"))
     run_parser.add_argument("--camera", help="'sim' (rendered C920) or a camera index, e.g. 0")
     run_parser.add_argument("--policy", default="policy-tracked", help="folder (in lift/) with model.zip + vecnormalize.pkl")
@@ -685,6 +844,8 @@ def main():
     args = parser.parse_args()
     if args.cmd == "run":
         SPEED, ARM_TORQUE, STEPS = args.speed, args.torque, args.steps
+    if args.cmd == "run" and args.sim and args.dry_run:
+        parser.error("--dry-run reads the real arm: use it with --port instead of --sim")
     if not (args.cmd == "run" and args.sim) and not args.port:
         parser.error("--port is needed for the real arm (lerobot-find-port)")
     {"run": cmd_run, "zero": cmd_zero, "touch": cmd_touch, "mirror": cmd_mirror}[args.cmd](args)

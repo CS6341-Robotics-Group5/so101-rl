@@ -3,6 +3,7 @@
     cd lift_and_place
     uv run python real_place.py --sim --episodes 20                      # whole loop on the sim arm first
     uv run python real_place.py --port PORT --camera 0 --slot 0           # real arm, vial from the camera
+    uv run python real_place.py --port PORT --camera 0 --slot 0 --dry-run # same inputs, but a sim arm moves: audit only
 
 Rack: on the mat, sides square with it, its near edge 11.2 cm in front of the mat's near edge, its right side 8 cm
 left of the centre line (the sim's spot; training moved it +-2 cm / +-1 cm). Slots: 0 near-right, 1 far-right,
@@ -37,7 +38,9 @@ import mujoco  # noqa: E402
 import real    # noqa: E402
 import vision  # noqa: E402
 
+from so101 import scene                                           # noqa: E402
 from so101.env import SUBSTEPS                                    # noqa: E402
+from so101.lift import lying_quat                                 # noqa: E402
 from so101.place import RACK_TOP, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
 from tracked_place import TICK, PlaceTracker, label, load_policy        # noqa: E402
 
@@ -48,10 +51,11 @@ class PlaceSimArm:
     """PlaceEnv's scene (vial + rack) behind real.py's arm interface."""
     realtime = False                   # run as fast as possible: no need to wait 1/60 s per step in sim
 
-    def __init__(self, seed):
-        """A fresh PlaceEnv scene for `seed` (vial, rack, target slot); the arm starts near HOME."""
+    def __init__(self, seed, scene_config=None):
+        """A fresh PlaceEnv scene for `seed` (vial, rack, target slot); the arm starts near HOME. scene_config:
+        replaces parts of it (PlaceEnv.reset), e.g. the vial and rack the camera found (--dry-run)."""
         self.env = PlaceEnv()
-        self.env.reset(seed=seed)
+        self.env.reset(seed=seed, options={"scene": scene_config})
         self.m, self.d = self.env.model, self.env.data   # MuJoCo model (fixed description) and data (current state)
 
     def read(self):
@@ -113,7 +117,9 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             pos, axis = tracker.update(joint_angles, prev_joint_angles, target, tip, tip_rotation)
             prev_joint_angles = joint_angles
             # same 37 inputs as in training; t / STEPS is the clock (episode progress)
-            action = policy(place_obs(joint_angles, joint_vel, tip, pos, axis, prev_action, slot_top, step / STEPS))
+            # safe_action: NaN -> hold, each value clipped to -1..1 (so a step moves a target at most max_delta)
+            action = real.safe_action(policy(place_obs(joint_angles, joint_vel, tip, pos, axis, prev_action, slot_top,
+                                                       step / STEPS)))
             # the action (each in -1..1) moves each joint's target by up to max_delta rad, inside the joint limits
             new_target = np.clip(target + max_delta * action, real.LO, real.HI)   # as PlaceEnv.step: nudge targets
             # keep each arm target within LEAD rad of the measured angle (targets may not run far ahead of the joint)
@@ -166,6 +172,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sim", action="store_true", help="sim arm in PlaceEnv's scene (true vial pose, random slot)")
     parser.add_argument("--port")
+    parser.add_argument("--dry-run", action="store_true", help="with --port: read the real arm and the camera, but "
+                        "send every command to a sim arm started from the real pose (the camera's scene), and audit them")
     parser.add_argument("--id", default="lab_follower")
     parser.add_argument("--camera", default="0", help="camera index for the vial")
     parser.add_argument("--slot", type=int, default=0, help="target slot: 0 near-right, 1 far-right, 2 near-left, 3 far-left")
@@ -180,9 +188,15 @@ def main():
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
     args = parser.parse_args()
+    if args.dry_run and (args.sim or not args.port):
+        parser.error("--dry-run reads the real arm: give --port (not --sim)")
+    if not args.sim and not args.port:
+        parser.error("--port is needed for the real arm (or use --sim)")
     real.SPEED, real.ARM_TORQUE, STEPS = args.speed, args.torque, args.steps
     policy = load_policy(os.path.join(HERE, args.policy))
-    out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S") + ("-sim" if args.sim else ""))
+    # -sim / -dry-sim folders are sim results (gitignored), never mixed up with real trials for fail2sim
+    out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S")
+                       + ("-sim" if args.sim else "-dry-sim" if args.dry_run else ""))
     os.makedirs(out)
     trials = open(os.path.join(out, "trials.csv"), "w", newline="")
     writer = csv.writer(trials)
@@ -190,17 +204,20 @@ def main():
     writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
                      "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
     # cam_state: filled by real.vial_from_args: the open camera (cap), its calibration (cam), the last frame
-    cam_state, results, arm = {}, [], None if args.sim else real.RealArm(args.port, args.id)
+    sim_arm = args.sim or args.dry_run                     # the commands go to a MuJoCo arm
+    real_arm = None if args.sim else real.RealArm(args.port, args.id)   # --dry-run: connected, read, never written
+    cam_state, results, arm = {}, [], real_arm
     try:
         for ep in range(args.episodes):
             if args.sim:
-                arm = PlaceSimArm(seed=20_000 + ep)              # validation scenes
+                arm = real.Audit(PlaceSimArm(seed=20_000 + ep), args.id, args.max_delta)   # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
                 corner, yaw = rack_pose(arm.m, arm.d)
                 top = np.array([*slot_xy(arm.d, slot), RACK_TOP])
                 real.move(arm, [*real.HOME[:5], 0.0], 1.0)
             else:
-                real.to_park(arm)
+                if not args.dry_run:
+                    real.to_park(arm)
                 input(f"\nEpisode {ep}: vial on the right half, rack on its mark, hands clear, then Enter. ")
                 vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
                 if vial is None:
@@ -219,18 +236,28 @@ def main():
                 rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
                 print(f"episode {ep}: {real.describe(*vial)}; rack corner {rack_fwd:.1f} fwd {rack_left:.1f} left, "
                       f"turned {np.degrees(yaw):.0f} deg; slot {slot}")
+                if args.dry_run:                    # the camera's scene, rebuilt in sim, the arm where the real one is
+                    sim = PlaceSimArm(20_000 + ep, {
+                        "vial_pos": np.array([*vial[0][:2], scene.MAT_TOP + 0.02]),
+                        "vial_quat": lying_quat(np.arctan2(vial[1][1], vial[1][0])),
+                        "rack_pos": corner, "rack_yaw": yaw, "slot": slot})
+                    real.start_at(sim, real.dry_run_start(real_arm, args.id))
+                    arm = real.Audit(sim, args.id, args.max_delta)
                 real.move(arm, [*real.HOME[:5], 0.0], 2.0)
-            rec = real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4")) if "cap" in cam_state else None
+            rec = (real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
+                   if "cap" in cam_state and not args.dry_run else None)
             snap = None
             if rec:                                 # at the pause: the held tube as the camera sees it (the recorder's
                 snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
                     os.path.join(out, f"ep{ep:03d}_pause_step{step}.jpg"), rec.frames[-1])
-            log = run_place(arm, policy, vial, top, args.max_delta, not args.sim, args.tip_dz / 100, args.pause_release,
+            log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, args.tip_dz / 100, args.pause_release,
                             snap)
             if rec:
                 rec.close()
-            if args.sim:                             # sim: the env's own success test
+            if sim_arm:                              # sim: the env's own success test
                 placed, note, dist = is_placed(arm.m, arm.d, slot, arm.env.slot0), "", np.nan
+                real.to_park(arm)                    # audit the way back too, as a real run ends
+                print(arm.report())
             else:                                    # real: swing aside, then the camera judges; a person confirms
                 real.to_park(arm)
                 dist, _ = vision.detect_placed(vision.grab(cam_state["cap"]), cam_state["cam"], top[:2])
@@ -254,10 +281,11 @@ def main():
             trials.flush()                           # write each row now, so a crash keeps the finished trials
             print(f"  {'placed' if placed else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
     finally:
-        if not args.sim and arm is not None:
-            if not isinstance(sys.exc_info()[1], real.ServoStop):   # after a servo-guard stop, don't move the arm again
-                real.to_park(arm)
-            arm.close()                     # asks you to support the arm, then switches the motors off
+        if real_arm is not None:
+            # after a servo-guard stop, don't move the arm again; a dry run never moved it
+            if not args.dry_run and not isinstance(sys.exc_info()[1], real.ServoStop):
+                real.to_park(real_arm)
+            real_arm.close()                # asks you to support the arm, then switches the motors off
     print(f"\n{sum(results)}/{len(results)} placed -> {out}")
 
 

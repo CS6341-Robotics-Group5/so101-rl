@@ -9,6 +9,7 @@ check out the commit before the archive (`git log -- archive/` shows it).
 
 | What | Was at | Why it's here | Use instead |
 |---|---|---|---|
+| `lift_and_place/policy-slow-v1/` | `lift_and_place/policy-slow/` | **place-slow v1** (2026-11-14): 77 % (400 val, real-arm view), but its wrist-camera holder pressed on the rack in 58 % of scenes, copied from the script. Archived 2026-11-16; its demos are `demos/place_slow_v1.npz` (not in git). | `lift_and_place/policy-slow/` |
 | `lift_and_place/policy/` | `lift_and_place/policy/` | **place-v3**: trained on the old narrow layout (rack on its mark). 78.5 % with the real-arm view there, ~31 % on today's scenes (rack anywhere). | `lift_and_place/policy-slow/` |
 | `lift/policy/` | `lift/policy/` | **lift-v1**: needs the true vial pose (94 % in sim), drops with the tracker. policy-tracked is lift-v1 fine-tuned on the real arm's view. | `lift/policy-tracked/` |
 | `lift_and_place/residual.py` | `lift_and_place/residual.py` | Residual RL: PPO learned a correction on top of frozen place-wide, in a randomized sim. 2 % placed (place-wide alone 66.5 %): it learned to hover over the slot. Its randomized sim, `RobustPlaceEnv`, is still used and now lives in `lift_and_place/tracked_place.py`. | `lift_and_place/failure_loop/` |

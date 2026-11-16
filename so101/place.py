@@ -34,6 +34,11 @@ SLOT_REACH = (0.22, 0.31)
 RACK_YAW = np.radians(5)
 VIAL_GAP = 0.02       # the lying vial at least 2 cm clear of the rack
 UP = np.array([0.0, 0.0, 1.0])
+SIDES = (-1,)         # wrist orientation: jaw y points toward the vial's base, so once upright the wrist-camera holder
+                      # (3-9 cm along the jaw's -y) rides above the grip instead of hanging past the vial's bottom. With
+                      # both sides (1, -1) the gripper pressed on the rack in 61 % of scenes (up to 57 N); with -1 only,
+                      # 24 % (holder alone 8 %), placed 77 % either way (100 scenes, 2026-11-16). It turns wrist_roll to
+                      # about +2.77 rad: the real servo must be calibrated with its range centred on the sim's zero.
 GRIP_ALONG = 0.035    # grip the vial 3.5 cm from its center, toward the cap
 GRIP_LOW = 0.005      # ... this far below its centre line (the jaws wrap more of it)
 GRIP_OPEN = 0.8       # jaw opening while approaching (rad)
@@ -47,6 +52,9 @@ RACK_MOVED = 0.01     # ... and the target slot moved less than 1 cm (no shoving
 PLACED = 1000.0       # success ends the episode with this one-time reward. Holding the vial in the slot pays up to
                       # 7 per step (~350 forever at gamma 0.98); letting go pays ~4.5 per step for the 5-16 steps
                       # it takes to settle. At 400, letting go won by only ~20 % and a PPO fine-tune drifted to holding.
+RELEASE_UP = 0.03     # let go with the vial's bottom 3 cm above the slot floor (4.5 cm into the 7.5 cm hole). With the
+                      # holder on top (SIDES) the script can go this low: placed 79 % (1.5 cm: 77 %, 100 scenes). The
+                      # old wrist side needed 7 cm (holder hanging below the vial), and the copies of that scored 50-60 %.
 HOVER = 0.03          # the 'down' reward starts 3 cm above the rack top
 SCRIPT_T = 16.0       # head starts stop the hand-written motion at a random moment up to here (s);
                       # scripted_hover is within 1.5 cm of the slot from ~8.2 s and done at 10.4 s, so about half start
@@ -157,7 +165,7 @@ def scripted_hover(model, data, slot_index, record=None):
     goal = pos + GRIP_ALONG * flat_axis + [0, 0, -GRIP_LOW]   # grip point: 3.5 cm toward the cap, a bit below centre
     z_turn = RACK_TOP + 0.04 + scene.VIAL_L / 2 + GRIP_ALONG      # tip height that keeps the upright vial clear
     options = []
-    for side in (1, -1):                # two wrist orientations, 180 deg apart: keep the one that can also turn cap-up
+    for side in SIDES:                  # two wrist orientations, 180 deg apart: keep the one that can also turn cap-up
         # tip frame as a rotation matrix (columns = the tip's x, y, z axes in world): x points down, jaw y along vial
         rotation = np.column_stack([down, side * flat_axis, np.cross(down, side * flat_axis)])
         grip_point = goal + GRIP_SIDE * rotation[:, 2]  # shifted toward the moving jaw: see GRIP_SIDE
@@ -208,9 +216,9 @@ def scripted_place(model, data, slot_index, record=None):
     This is the "expert" that behaviour cloning (imitate.py) copies."""
     side, joints, aim = scripted_hover(model, data, slot_index, record)
     sim, glide = _driver(model, data, record)
-    # tip height = vial bottom 1.5 cm above the floor + half the vial + the grip offset along it
-    joints, _ = ik_axis(model, np.array([*aim, SLOT_FLOOR + 0.015 + scene.VIAL_L / 2 + GRIP_ALONG]), side * UP, joints)
-    glide(joints, 1.0)                  # lower it in, 1.5 cm above the slot floor
+    # tip height = vial bottom RELEASE_UP above the floor + half the vial + the grip offset along it
+    joints, _ = ik_axis(model, np.array([*aim, SLOT_FLOOR + RELEASE_UP + scene.VIAL_L / 2 + GRIP_ALONG]), side * UP, joints)
+    glide(joints, 1.0)                  # lower it just into the hole, then let it drop
     sim(0.3)
     data.ctrl[5] = 0.8                  # let go
     sim(0.5)

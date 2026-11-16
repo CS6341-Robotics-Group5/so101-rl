@@ -10,7 +10,7 @@ The lift-only task, and the real-arm code that `../lift_and_place/real_place.py`
 | `real.py` | runs a policy on the real arm or on a MuJoCo stand-in: joint calibration, the 60 Hz loop, trial logs |
 | `vision.py` | C920 calibration and vial detection |
 | `tracked.py` | what the real arm knows about the vial (`VialTracker`), plus `TrackedLiftEnv` for training with that view |
-| `real_checks.py` | sim tests for the three files above: `uv run python real_checks.py` (expect nine `ok` lines) |
+| `real_checks.py` | sim tests for the three files above: `uv run python real_checks.py` (expect fourteen `ok` lines; includes bad-policy tests of every safeguard and of `--dry-run`) |
 | `real_cal.json` | this robot's joint conversion (LeRobot degrees → sim radians), from `real.py zero` + `real.py touch` |
 | `calibration/lab_follower.json` | backup of this robot's LeRobot motor calibration (see "Using another laptop") |
 | `touch_points.json` | raw readings from the last `real.py touch`, so the fit can be redone if a spot was mis-measured |
@@ -87,6 +87,10 @@ uv run python real.py touch --port PORT
 Mark 6 spots on the mat, measured **forward from the mat's near edge** and **left/right from the mat's true center line (22.85 cm from its left edge)**: (6, 0), (16, 0), (6, 12 right), (16, 12 right), (11, 6 right), (11, 6 left). For each, close the jaw, rest the jaw tips on the mark, press Enter. Expect a remaining error around 0.8 cm. It fits the offsets of the first four joints and saves the raw readings to `touch_points.json`. A 1.2 cm mistake in where we measured the center line showed up as a 3.4° base correction, so measure the marks carefully. The fit can't separate wrist from shoulder/elbow errors well when every touch uses a similar wrist angle; if the corrections swing by 10° or more between runs while the error stays about the same, keep the calibration that made the policy work. The previous offsets are in `touch_points.json` as `offset_used`.
 
 **5. Shadow run** (the real arm doesn't move): `uv run python real.py run --sim --vial 17.9 -6 -90 --policy policy-tracked` runs a sim arm with the vial where you measured it. Use it to check any new vial pose before trying it for real: if the sim can't lift it, the real arm won't.
+
+**6. Dry run** (the real arm is connected and read, never driven): `uv run python real.py run --port PORT --camera 0 --dry-run` (place: `real_place.py --port PORT --camera 0 --slot 0 --dry-run`). It reads the real arm's pose and servo temperatures, finds the vial (and rack) with the real camera, then runs the whole episode on a sim arm that starts where the real arm is. Every command is audited: finite, inside the joint limits, within LEAD of the joint, at most max_delta per step, no self-contact, and inside each servo's calibrated range in raw steps (LeRobot doesn't clamp degrees). It also lists joints the sim can command past the servo's calibrated range. Run it before the first real episode of a session. `--sim` runs are audited the same way.
+
+Calibration gap found 2026-11-15 (`lab_follower`): the servos' calibrated ranges don't cover the sim's at the top of `wrist_roll` (above +1.61 rad, ~70°) and `elbow_flex` (above +1.57 rad, ~7°). The place policy turns the wrist there for vials whose cap points back at the arm (the 0/12 case). `RealArm.write` now clips such commands, so the arm stops short instead. To really fix it, recalibrate with `lerobot-calibrate`, starting with the wrist roll centred at the sim's zero (`zero_pose.png`), then `real.py zero` and `touch`.
 
 ## Running the policy
 

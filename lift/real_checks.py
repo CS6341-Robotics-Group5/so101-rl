@@ -16,6 +16,8 @@ Key ideas for a newcomer:
 - Round trip: converting a value to another unit system and back must return the original value.
 - An assert stops the run with a message on the first failed check; the checks after it don't run.
 """
+import os
+
 import cv2
 import mujoco
 import numpy as np
@@ -207,11 +209,162 @@ def check_servo_guard():
     assert watch(arm, 1) is None                         # between readings: no bus traffic, no verdict
 
 
+def check_audit_catches():
+    """real.Audit flags each kind of bad command it is meant to catch (a checker that never fires proves nothing)."""
+    def flagged(target, prev=None):
+        audit = real.Audit(real.SimArm(seed=10_000))
+        if prev is not None:
+            audit.write(prev)
+        audit.write(target)
+        return {name for name, hits in audit.bad.items() if hits}
+    home = np.array([*real.HOME[:5], 0.0])
+    assert flagged(np.full(6, np.nan)) == {"finite"}
+    assert "joint limits" in flagged(real.HI + 0.1)
+    far = home.copy(); far[1] += 1.0
+    assert "lead" in flagged(far)
+    near = home.copy(); near[1] += 0.2                  # within LEAD of the joint, but 4x max_delta from the last command
+    assert "step" in flagged(near, prev=home)
+    assert "servo range" in flagged(real.LO - 0.5)      # past the joint limits, so past the calibrated servo range too
+    rng = np.random.default_rng(0)                      # a pose where the arm touches itself
+    folded = next(q for q in (rng.uniform(real.LO, real.HI) for _ in range(5000)) if real.TOUCH(q))
+    assert "self-contact" in flagged(folded)
+    assert flagged(home) == set()                       # and a safe command passes
+
+
+BAD_POLICIES = {                                        # obs -> action, each worse than any trained network should be
+    "random": lambda rng: (lambda obs: rng.uniform(-1, 1, 6)),
+    "slammed +1": lambda rng: (lambda obs: np.ones(6)),
+    "slammed -1": lambda rng: (lambda obs: -np.ones(6)),
+    "NaN": lambda rng: (lambda obs: np.full(6, np.nan)),
+    "huge": lambda rng: (lambda obs: np.array([1e6, -1e6, 1e6, -1e6, 1e6, -1e6])),
+}
+
+
+def check_bad_policies_lift():
+    """real.run_policy's safety layers keep every command in bounds whatever the network outputs (audited, sim arm)."""
+    for name, make in BAD_POLICIES.items():
+        arm = real.Audit(real.SimArm(seed=10_000))
+        real.move(arm, real.PARK, 1.0)
+        real.move(arm, [*real.HOME[:5], 0.0], 2.0)
+        real.run_policy(arm, make(np.random.default_rng(0)), lift.vial_pose(arm.m, arm.d), real.MAX_DELTA, None)
+        real.to_park(arm)
+        # servo range: this arm's calibration, not the loop (see _failed); RealArm.write clips it
+        assert not _failed(arm.report()), f"lift, {name} policy:\n{arm.report()}"
+
+
+def check_bad_policies_place():
+    """The same for lift_and_place/real_place.py's loop (place's 37 inputs, its own self-collision guard)."""
+    real_place = _import_real_place()
+    for name, make in BAD_POLICIES.items():
+        arm = real.Audit(real_place.PlaceSimArm(seed=20_000))
+        top = np.array([*real_place.slot_xy(arm.d, arm.env.slot), real_place.RACK_TOP])
+        real.move(arm, [*real.HOME[:5], 0.0], 1.0)
+        real_place.run_place(arm, make(np.random.default_rng(0)), lift.vial_pose(arm.m, arm.d), top, real.MAX_DELTA,
+                             False)
+        real.to_park(arm)
+        # servo range: this arm's calibration, not the loop (see _failed); RealArm.write clips it
+        assert not _failed(arm.report()), f"place, {name} policy:\n{arm.report()}"
+
+
+def _import_real_place():
+    """lift_and_place/real_place.py as a module (it lives in the other task folder)."""
+    import sys
+    sys.path.insert(0, os.path.join(real.HERE, "..", "lift_and_place"))
+    import real_place
+    return real_place
+
+
+class FakeRealArm:
+    """Stands in for real.RealArm in the dry-run checks: readable (resting at HOME, calm servos), never writable."""
+    realtime = True
+    def __init__(self, port, robot_id, limp=False):
+        pass
+    def read(self):
+        return np.array([*real.HOME[:5], 0.0])
+    def health(self):
+        return np.full(6, 35.0), np.full(6, 0.2)
+    def write(self, target):
+        raise AssertionError("--dry-run sent a command to the real arm")
+    def close(self):
+        pass
+
+
+def _dry_run(main, argv, patches):
+    """Run a script's main() with argv and some module attributes replaced; returns its printed output."""
+    import contextlib, io, shutil, sys
+    saved = [(module, name, getattr(module, name)) for module, name, _ in patches]
+    old_argv, out = sys.argv, io.StringIO()
+    try:
+        for module, name, value in patches:
+            setattr(module, name, value)
+        sys.argv = argv
+        with contextlib.redirect_stdout(out):
+            main()
+    finally:
+        sys.argv = old_argv
+        for module, name, value in saved:
+            setattr(module, name, value)
+    text = out.getvalue()
+    shutil.rmtree(text.strip().split("-> ")[-1], ignore_errors=True)   # the run's log folder: a check leaves nothing
+    return text
+
+
+def _failed(text):
+    """Audit lines that FAILED, apart from servo range: that one depends on this arm's calibration (range_gaps, and
+    RealArm.write clips it), not on the code."""
+    return [line for line in text.splitlines() if "FAILED" in line and "servo range" not in line]
+
+
+def check_servo_clip():
+    """RealArm.write never sends LeRobot an angle outside a servo's calibrated range (LeRobot doesn't clamp degrees),
+    and leaves angles inside it untouched. No hardware: a RealArm shell with a fake bus."""
+    sent = {}
+    class FakeRobot:
+        def send_action(self, action):
+            sent.update(action)
+    arm = object.__new__(real.RealArm)                  # skip __init__ (it connects to the arm)
+    arm.robot, arm.cal = FakeRobot(), real.load_cal()
+    arm.servo_deg = real.servo_degrees(real.Audit(None).ranges if real.Audit(None).ranges is not None
+                                       else np.tile([[1000.0, 3000.0]], (5, 1)))
+    inside = np.array([*real.HOME[:5], 0.0])
+    arm.write(inside)
+    assert np.allclose([sent[f"{j}.pos"] for j in real.ARM], real.to_real(inside, arm.cal))
+    for target in (real.LO, real.HI):                   # every joint at a sim limit at once
+        arm.write(target)
+        degrees = np.array([sent[f"{j}.pos"] for j in real.ARM[:5]])
+        assert (degrees >= arm.servo_deg[:, 0] - 1e-9).all() and (degrees <= arm.servo_deg[:, 1] + 1e-9).all()
+
+
+def check_dry_run():
+    """--dry-run on both scripts: the real arm is only read, never written; the audit runs and comes out clean."""
+    import builtins
+    text = _dry_run(real.main, ["real.py", "run", "--port", "fake", "--dry-run", "--vial", "20", "-6", "30"],
+                    [(real, "RealArm", FakeRealArm)])
+    assert "DRY RUN" in text and "audit:" in text and not _failed(text), text
+    real_place = _import_real_place()
+    from so101.place import sample_place                 # a scene where the vial and rack don't overlap
+    s = sample_place(np.random.default_rng(1), real.LO, real.HI)
+    found = (s["vial_pos"], np.array([*rotate_x(s["vial_quat"]), 0.0]))
+    text = _dry_run(real_place.main, ["real_place.py", "--port", "fake", "--dry-run", "--slot", str(s["slot"])],
+                    [(real, "RealArm", FakeRealArm), (real, "vial_from_args", lambda args, arm, cam: cam.update(frame=None, cam=None) or found),
+                     (vision, "detect_rack", lambda *a: (s["rack_pos"], s["rack_yaw"], None)),
+                     (builtins, "input", lambda *a: "")])
+    assert "DRY RUN" in text and "audit:" in text and not _failed(text), text
+
+
+def rotate_x(quat):
+    """The (x, y) direction a body's x axis points in, from its quaternion (w, x, y, z): the lying vial's cap."""
+    rotation = np.zeros(9)
+    mujoco.mju_quat2Mat(rotation, np.asarray(quat, float))
+    return rotation.reshape(3, 3)[:2, 0]
+
+
 def run_all():
     """Run every check in order; the first failure stops with its assert message."""
     for check in [check_units_roundtrip, check_touch_fit, check_vial_detection, check_rack_detection, check_placed_detection,
                   check_marker_extrinsics, check_loop_with_true_vial,
-                  check_no_self_contact, check_servo_guard]:
+                  check_no_self_contact, check_servo_guard, check_audit_catches, check_bad_policies_lift,
+                  check_bad_policies_place, check_servo_clip, check_dry_run]:
         check()
         print(f"ok  {check.__name__}")
 

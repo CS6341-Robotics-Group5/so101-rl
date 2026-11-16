@@ -7,7 +7,7 @@ One `.venv` for everything (`uv sync` at the repo root). The sim code is shared;
 | Folder | What | Start here |
 |---|---|---|
 | `so101/`, `assets/` | The shared sim: the MuJoCo scene, the arm model, `LiftEnv`, `PlaceEnv`, the hand-written script and behaviour cloning. `uv sync` installs `so101` into `.venv`, so `from so101 import ...` works from any folder | this README |
-| `lift_and_place/` | Pick a vial up and place it in the rack. `policy-slow/` is the policy to use (76 % on the real-arm path in sim); `real_place.py` runs it | this README |
+| `lift_and_place/` | Pick a vial up and place it in the rack. `policy-slow/` is the policy to use (66 % in sim with the real arm's errors; needs the wrist roll recalibrated, see its README); `real_place.py` runs it | this README |
 | [`lift/`](lift/README.md) | Grasp-and-lift only (`policy-tracked/`), plus the real-arm code both tasks use: `real.py` (arm connection, calibration, the 60 Hz loop), `vision.py` (camera), the calibration files | `lift/README.md` |
 
 `docs/` (project context, ledgers) is shared. `archive/` holds retired policies and code, with why each was retired. For the physical setup: [docs/workspace.md](docs/workspace.md) (measurements), [docs/real-ledger.md](docs/real-ledger.md) (lab sessions), and [`share/so101_lightbox.py`](share/so101_lightbox.py), a standalone MuJoCo scene of the lightbox with the arm, to give to anyone starting their own sim (`pip install mujoco && python share/so101_lightbox.py`).
@@ -34,8 +34,8 @@ One `.venv` for everything (`uv sync` at the repo root). The sim code is shared;
 **Place** (`lift_and_place/`, behaviour cloning, CPU only): record the hand-written pick-and-place at its own speed, copy it into a network, keep the best of a few seeds on validation scenes (seeds 20000+), never on the test scenes. This is how `policy-slow/` was made:
 ```bash
 cd lift_and_place
-caffeinate -i uv run python robust_bc.py collect --demos 5000        # ~3850 kept -> demos/place_slow.npz (~1 h)
-uv run python robust_bc.py train --seed 0                            # copy + score; repeat for seeds 1-4
+caffeinate -i uv run python robust_bc.py collect --demos 5000        # ~3600 kept -> demos/place_slow.npz (~1 h)
+uv run python robust_bc.py train --seed 0                            # copy + score; repeat for seeds 1-2
 uv run python robust_bc.py video policy-slow --scene 0               # film the script and the copy
 ```
 No RL after the copy: every PPO fine-tune of a copy made it worse (80 % → 46 %). To improve the policy from its failures, use `lift_and_place/failure_loop/` (the project's experiment). Record every run in `docs/1-real2sim2real/place-ledger.md`.
