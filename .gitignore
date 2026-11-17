@@ -9,6 +9,7 @@ lift/calib.jpg
 lift/frame.jpg
 lift/detect.jpg
 lift/mask.jpg
+lift/live.jpg
 lift/extrinsics.jpg
 MUJOCO_LOG.TXT
 demos/

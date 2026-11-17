@@ -5,6 +5,7 @@
   uv run python vision.py extrinsics --camera 0 --marker 20 15   # ArUco flat on the mat, centre 20 cm forward of
                                                           # the base axis and 15 cm left of it, top edge facing away
   uv run python vision.py detect --camera 0               # find the vial: prints its pose, writes detect.jpg + mask.jpg
+  uv run python vision.py live --camera 0                 # live.jpg ~5x/s with the mat outline: realign the camera
 
 The calibration lands in camera.json. Pictures are written to files (opencv here has no windows): open them in VS Code,
 which reloads them when they change. Positions typed by hand are measured from the centre of the rotating base (the
@@ -179,12 +180,18 @@ def marker_corners(fwd, left, z=scene.MAT_TOP, size=MARKER):
                      [centre_x - half, centre_y - half, z], [centre_x - half, centre_y + half, z]])
 
 
-def find_marker(img):
-    """Pixel corners (4, 2) of ArUco marker id 0 in the image, or None if it isn't seen."""
+def find_marker(img, marker_id=0):
+    """Pixel corners (4, 2) of ArUco marker marker_id in the image, or None if it isn't seen."""
     corners, ids, _ = cv2.aruco.ArucoDetector(ARUCO).detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
-    if ids is None or 0 not in ids.ravel():
+    if ids is None or marker_id not in ids.ravel():
         return None
-    return corners[list(ids.ravel()).index(0)].reshape(4, 2)
+    return corners[list(ids.ravel()).index(marker_id)].reshape(4, 2)
+
+
+def marker_ids(img):
+    """Ids of every ArUco marker (DICT_4X4_50) seen in the image."""
+    _, ids, _ = cv2.aruco.ArucoDetector(ARUCO).detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    return [] if ids is None else sorted(ids.ravel().tolist())
 
 
 def extrinsics(img, cam, fwd, left, size=MARKER):
@@ -427,12 +434,25 @@ def cmd_detect(args):
           f"Blob {info['length_mm']:.0f} x {info['width_mm']:.0f} mm.")
 
 
+def cmd_live(args):
+    """Rewrite live.jpg ~5 times a second with the sim's mat outline drawn on: open it in VS Code (it reloads on
+    change) and move the camera until the yellow outline sits on the mat edges. Ctrl-C to stop."""
+    cam, cap = load_camera(), open_camera(args.camera)
+    print("writing live.jpg (open it in VS Code); Ctrl-C to stop")
+    try:
+        while True:
+            cv2.imwrite(os.path.join(HERE, "live.jpg"), draw_mat(grab(cap), cam))
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        pass
+
+
 def main():
-    """Command line: vision.py targets | intrinsics | extrinsics | detect (see the module docstring)."""
+    """Command line: vision.py targets | intrinsics | extrinsics | detect | live (see the module docstring)."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="cmd", required=True)
     subparsers.add_parser("targets")
-    for name in ("intrinsics", "extrinsics", "detect"):
+    for name in ("intrinsics", "extrinsics", "detect", "live"):
         subparser = subparsers.add_parser(name)
         subparser.add_argument("--camera", type=int, default=0, help="OpenCV camera index (try 0, 1, 2)")
     subparsers.choices["intrinsics"].add_argument("--frames", type=int, default=20)
@@ -442,7 +462,7 @@ def main():
                                                   help="measured side of the black square, cm (if it printed scaled)")
     args = parser.parse_args()
     {"targets": cmd_targets, "intrinsics": cmd_intrinsics, "extrinsics": cmd_extrinsics,
-     "detect": cmd_detect}[args.cmd](args)
+     "detect": cmd_detect, "live": cmd_live}[args.cmd](args)
 
 
 if __name__ == "__main__":

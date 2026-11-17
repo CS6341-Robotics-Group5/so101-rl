@@ -278,3 +278,60 @@ with PPO in the same randomization (`lift/robust.py`, `train.py --task lift-robu
 **Next.** Replace the shoulder-lift servo (STS3215 C018, 12 V, 1:345); set ID 2; recalibrate that joint only;
 `real.py zero` and `touch`. Add servo-side limits on every connect (torque, current, acceleration, speed) and a
 wrist-roll wrap check. Lower `LEAD`. Evaluate the overnight policies in sim before the arm.
+
+## Session 11 · 2026-11-17 · follower 1: new shoulder servo, recalibration, new policy-slow on the arm (0/2)
+
+**Arm names from today.** A second leader arrived. Pairs are numbered by follower:
+
+| Name | LeRobot id | Was called | Used for |
+|---|---|---|---|
+| Follower 1 | `lab_follower` | old follower | Lift / place policies; SmolVLA demos from this session on |
+| Leader 1 | new today (id to be set at calibration) | — | Teleop for follower 1 |
+| Follower 2 | `lab_follower2` | new follower | The 30 demos of session 8, first SmolVLA test, LLM controller |
+| Leader 2 | `lab_leader` | the leader / new leader | Teleop for follower 2 |
+
+**Shoulder-lift servo replaced (follower 1).** STS3215 12 V 1:345. Set to ID 2 while connected alone, before
+mounting (`bus.setup_motor("shoulder_lift")`); first try found no motor: the 12 V supply was not plugged in.
+`lerobot-calibrate` three times, then `real.py zero`, `touch` twice, camera extrinsics.
+
+| Problem | Symptom | Cause / fix |
+|---|---|---|
+| Wrist roll range off by a quarter turn | `zero` read the roll at −87° | LeRobot centres the roll's full turn on the pose held at "middle of range". Hold the **zero pose** there (fixed jaw down, wrist camera on the robot's **right**; the README said left). Now 0.0°, range ±180°: covers the sim's ±2.8 rad |
+| Elbow range ends at +1.42 rad (sim +1.69) | Same in two calibrations | The real arm's stop. The policy asks for more in ~27 % of sim scenes; clipped |
+| Touch fit stuck at 1.3 cm rms | Two runs, same error; first run moved wrist +8.7°, lift −6.7° | All touches have the jaws down at mat height: wrist and shoulder/elbow offsets can't be told apart |
+| Mat outline 2–3 cm off in `detect.jpg` | Camera moved since October | `vision.py extrinsics --marker 23.5 -3.5 --size 17.5`: the print is 17.5 cm, not 10, and the square is not centred on the sheet (2 cm). New `vision.py live` shows the outline live. Camera at (24.7, 34.6, 40.4) cm |
+| First full run: user pulled the plug | "Shoulder pushed back into the body, elbow going backward" after the prompt | Not reproduced. Log lost (now saved before parking). Stepped runs (`--stop-after 10 / 30 / 60`) tracked the sim: lags 7–18°, as in every run since October |
+
+**Safety added.** Commands stop 3° short of each calibrated servo end (`SERVO_MARGIN`); `--stop-after N` runs N policy
+steps and holds; an early stop waits for Enter before parking; the episode log is saved before the arm moves again.
+The 10-step test used `--speed 0.5`: fine for a short test, but policy-slow needs speed 1.0 (sim, 100 scenes:
+66 % at 1.0, 38 % at 0.67, 22 % at 0.5).
+
+**New policy-slow on the arm: 0/2** (`20261117-140039` dropped, `20261117-140151` missed grasp; vial ~23 cm forward,
+cap away, slot 0). The dry run of the same scene placed. No command was out of range or clipped; servos peaked at
+37 °C and 0.23 A. In the second run the arm's own kinematics put the closing jaw 0.7 cm from the grip point and
+0.6 cm above the mat, and the release hover 3.9 cm above the rack top (as trained). Seen by eye: the jaws came down
+past the cap end, and over the rack the gripper was 2.5–4 cm lower than that. So the arm's idea of where its tip is
+was off by centimetres, in a pose-dependent way.
+
+**Sim: how much calibration error the policy tolerates** (new policy-slow, 100 validation scenes, full-strength
+servos): no error 67 %; joint offsets 2° + camera 1 cm: 15 %; 3° + 2.5 cm: 9 %. A servo-stiffness gap also exists
+(LeRobot sets P = 16; the sim's joints lag 2–3° where the real ones lag 11–18°), but every earlier real run had the
+same lag, including the placed ones.
+
+**Tried and dropped: an ArUco marker on the gripper** (4.5 cm, on the back of the wrist-camera board).
+- Shifting the vial / slot inputs by a measured camera-vs-arm difference made sim worse (15 % → 3 %): the policy
+  never saw a vial or slot at another height.
+- The C920 sees that face only with the jaws pointing down near the mat (40–50° off); in other reachable poses it is
+  > 50° away, and a jaws-down pose over the slot is out of reach in > 90 % of scenes. So it could correct the grasp,
+  not the release.
+- Kept: `real.py camcal` (hand-held poses with the marker; fits camera pose, marker position and lift / elbow /
+  wrist offsets together; sim-checked, not yet run on the arm).
+
+**Open problem (to research).** The pipeline is open-loop in metres: one photo, then joint angles. It needs camera
+pose, joint offsets and arm model right to ~1 cm at once. Ideas: touch points at other heights and wrist angles (the
+rack's top is a known 7.9 cm); a camera that always sees the gripper; closing the loop on the gripper in the image;
+training with calibration errors randomized; a policy from images (SmolVLA).
+
+**Next.** SmolVLA demos on follower 1 with leader 1 (leader on loan for a few days). Don't recalibrate follower 1
+after recording: the model learns its joint numbers.

@@ -3,6 +3,9 @@
 Fine-tune a pre-trained vision-language-action model on real teleoperated demos, then collect the next demos where it
 fails. Plan and comparison with the other directions: [../directions.md](../directions.md).
 
+**Arm names (from 2026-11-17):** follower 1 = `lab_follower` ("old follower" below), follower 2 = `lab_follower2`
+("new follower"); leader 2 = `lab_leader`; leader 1 arrived 2026-11-17 and pairs with follower 1.
+
 ## Status (2026-11-13)
 
 | Step | State |

@@ -91,17 +91,19 @@ class Guard(real.SelfGuard):
                    for body_a, body_b in body_pairs)
 
 
-def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None):
+def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None,
+              stop_after=None):
     """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, STEPS steps, and one grasp try.
     tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
     not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial).
+    stop_after: run only the first stop_after policy steps, then hold (a short, watched test on the real arm).
     Returns the per-step log (joint angles, targets, actions, vial estimate, loop time) as arrays."""
     kin, guard, tracker, watch = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm), real.HealthWatch()
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
     try:
-        for step in range(STEPS):
+        for step in range(STEPS if stop_after is None else min(STEPS, stop_after)):
             step_start = time.perf_counter()
             joint_angles = arm.read()
             problem = watch(arm, step)              # servo temperature / current (real arm only; see real.HealthWatch)
@@ -178,6 +180,7 @@ def main():
     parser.add_argument("--camera", default="0", help="camera index for the vial")
     parser.add_argument("--slot", type=int, default=0, help="target slot: 0 near-right, 1 far-right, 2 near-left, 3 far-left")
     parser.add_argument("--episodes", type=int, default=1)
+    parser.add_argument("--stop-after", type=int, help="run only this many policy steps, then hold (watched tests)")
     parser.add_argument("--policy", default="policy-slow", help="folder with model.zip + vecnormalize.pkl")
     parser.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
     parser.add_argument("--steps", type=int, default=STEPS, help="policy steps per episode; policy-slow 840, older policies 600")
@@ -251,7 +254,11 @@ def main():
                 snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
                     os.path.join(out, f"ep{ep:03d}_pause_step{step}.jpg"), rec.frames[-1])
             log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, args.tip_dz / 100, args.pause_release,
-                            snap)
+                            snap, args.stop_after)
+            np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
+            if not sim_arm and len(log["q"]) < STEPS:   # stopped early (--stop-after, Ctrl-C, missed grasp): wait for a person
+                real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
+                input("Holding. Hands clear, then Enter: the arm swings back to park. ")
             if rec:
                 rec.close()
             if sim_arm:                              # sim: the env's own success test
@@ -271,7 +278,6 @@ def main():
             what = label(log, placed)
             print(f"  {what}")
             results.append(placed)
-            np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)
             vial_fwd, vial_left = 100 * (vial[0][:2] - real.PAN_XY)
             rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
             writer.writerow([ep, slot, f"{vial_fwd:.1f}", f"{vial_left:.1f}",

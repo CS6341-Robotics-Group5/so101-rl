@@ -1,6 +1,9 @@
 # Models: reference card
 
-Every model and policy in this project, as of 2026-11-15. For whoever takes over.
+Every model and policy in this project, as of 2026-11-17. For whoever takes over.
+
+**Arm names (from 2026-11-17):** follower 1 = `lab_follower` ("old follower" below), follower 2 = `lab_follower2`
+("new follower"); leader 2 = `lab_leader`, leader 1 = the leader added 2026-11-17 for follower 1.
 
 **Use:** place = `lift_and_place/policy-slow/`, lift only = `lift/policy-tracked/`. Retired policies and code moved to
 [`archive/`](../archive/README.md) on 2026-11-15 (lift-v1, place-v3, residual RL, lift-robust, the old place trainer);
@@ -50,7 +53,7 @@ demos and the LLM controller use the new one. The randomized sim's weaker servos
 | place-v3 | pick and place | BC, + failure-scene demos (cond. B) | 12 V, gripper 1.47 | 78.5 % real-arm view, narrow (200 test); 31 % on wide | most of 4/31 (10-20..28) | superseded, archived |
 | place-wide | pick and place, anywhere | BC of the script | 12 V, gripper 1.47 | 54 % real-arm view, wide (200 test); 63.5 % `real_place.py --sim` | not recorded | superseded; kept as the baseline |
 | place-slow v1 | pick and place, anywhere | BC of the script at its own speed | 12 V, gripper 1.47 | 77 % real-arm view (400 val); 75–76 % `real_place.py --sim`; holder on the rack in 58 % | not run | superseded 2026-11-16, archived |
-| place-slow | pick and place, anywhere | BC of the script at its own speed, holder on top, release at 3 cm | 12 V, gripper 1.47 | 66 % real-arm view (400 val); holder on the rack in 6 % | not yet (needs wrist-roll recalibration) | **current** place |
+| place-slow | pick and place, anywhere | BC of the script at its own speed, holder on top, release at 3 cm | 12 V, gripper 1.47 | 66 % real-arm view (400 val); holder on the rack in 6 % | 0/2 (11-17) | **current** place |
 | place residual | pick and place | residual PPO on frozen place-wide | 12 V; trained with weaker servos (arm 1.6–2.3, gripper 0.9–1.47) | 2 % / 4 % randomized (base alone 66.5 % / 10.5 %, 200 val) | none | failed, archived |
 | SmolVLA | pick and place, from images | VLA fine-tune | 12 V (new follower demos) | n/a (no sim) | not yet | **training** (lab GPU) |
 | LLM controller | pick and place | one-shot prompting, no training | 12 V (new follower) | n/a | Sonnet 1/6, Haiku 0/1 | experiment |
@@ -245,7 +248,9 @@ Servo-side torque / acceleration limits and a temperature / current stop were ad
   `demos/place_slow.npz`), then `uv run python robust_bc.py train --seed 0`.
 - **Results (real-arm view):** 66 % on 400 validation scenes (seeds 0-2: 66, 66, 63; v1 77 %). Holder pressing on the
   rack: 6 % of 100 scenes (v1 58 %); any gripper part 19 % (v1 64 %). The script places 79 %: the copy loses ~13 points.
-- **Real:** not yet run. **Needs the wrist roll recalibrated** with its range centred on the sim zero: this grip turns
+- **Real (2026-11-17, follower 1, recalibrated):** 0/2 (dropped; missed grasp). Commands in range; the arm's tip was
+  centimetres from where its kinematics said (real-ledger.md, session 11).
+- **Calibration:** needs the wrist roll calibrated with its range centred on the sim zero: this grip turns
   wrist_roll to ~+2.77 rad, `lab_follower`'s range ends at +1.61 (`RealArm.write` clips there). Check with `--dry-run`.
 - **Run (from `lift_and_place/`):** it must run 840 steps (its progress input is t / 840; `real_place.py`'s default).
   - sim: `uv run python tracked_place.py`; `uv run python real_place.py --sim --episodes 20`

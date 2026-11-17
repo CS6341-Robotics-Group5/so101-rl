@@ -359,12 +359,40 @@ def rotate_x(quat):
     return rotation.reshape(3, 3)[:2, 0]
 
 
+def check_camcal_fit():
+    """camcal's fit recovers a known camera, marker spot and joint offset errors from synthetic sightings.
+
+    The true camera is the sim's C920; the marker sits 3-5 cm off the tip; the joint readings are off by a few
+    degrees on lift / elbow / wrist flex. The fit starts from a camera 2 cm and ~2 deg off, as from a rough extrinsics."""
+    rng = np.random.default_rng(0)
+    model, data = real.MODEL, mujoco.MjData(real.MODEL)
+    cam = vision.sim_camera(model, data)
+    kin = real.Kin()
+    offset, error = np.array([-0.03, 0.04, -0.02]), np.array([0.04, -0.05, 0.06])   # m in the tip frame; rad
+    true_q = [np.r_[rng.uniform(-0.6, 0.6), rng.uniform(-0.3, 1.0), rng.uniform(-1.0, 0.8), rng.uniform(0.3, 1.5),
+                    rng.uniform(-1, 1), 0.0] for _ in range(15)]
+    readings = [q - np.r_[0, error, 0, 0] for q in true_q]         # what the miscalibrated arm would report
+    pixels = [vision.project(cam, [kin(q)[0] + kin(q)[1] @ offset])[0] for q in true_q]
+    # touch spots: the true tip on mat points, read through the same joint errors
+    touch_true = [np.r_[0.0, 0.2, 0.2, 1.0, 0, 0], np.r_[0.4, 0.4, 0.0, 1.2, 0, 0], np.r_[-0.4, -0.1, 0.6, 1.3, 0, 0]]
+    touch_targets = [kin(q)[0] for q in touch_true]
+    touch_readings = [q - np.r_[0, error, 0, 0] for q in touch_true]
+    tilt = cv2.Rodrigues(np.radians([1.5, -1.0, 1.0]))[0]          # a rough starting camera: ~2 deg and 2 cm off
+    start = {**cam, "R": tilt @ cam["R"], "t": np.ravel(cam["t"]) + [0.02, -0.01, 0.01]}
+    est, est_offset, corrections, marker_err, touch_err = real.fit_camcal(start, readings, pixels, touch_readings, touch_targets)
+    assert np.abs(marker_err).max() < 0.5 and np.abs(touch_err).max() < 0.5, "fit residuals too large"
+    assert np.abs(corrections - error).max() < np.radians(0.5), f"offsets {np.degrees(corrections)} vs {np.degrees(error)}"
+    assert np.abs(est_offset - offset).max() < 0.003, f"marker spot {est_offset} vs {offset}"
+    centre = lambda c: -c["R"].T @ np.ravel(c["t"])
+    assert np.linalg.norm(centre(est) - centre(cam)) < 0.005, "camera position not recovered"
+
+
 def run_all():
     """Run every check in order; the first failure stops with its assert message."""
     for check in [check_units_roundtrip, check_touch_fit, check_vial_detection, check_rack_detection, check_placed_detection,
                   check_marker_extrinsics, check_loop_with_true_vial,
                   check_no_self_contact, check_servo_guard, check_audit_catches, check_bad_policies_lift,
-                  check_bad_policies_place, check_servo_clip, check_dry_run]:
+                  check_bad_policies_place, check_servo_clip, check_dry_run, check_camcal_fit]:
         check()
         print(f"ok  {check.__name__}")
 

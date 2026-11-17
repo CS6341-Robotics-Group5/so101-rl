@@ -63,6 +63,10 @@ Do this every session. Calibration lives in `real_cal.json` (in the repo) and in
    ```
    Put the vial anywhere in the trained area before each attempt (or type a pose with `--vial 18 -10 0` instead of `--camera 0`). After each attempt the prompt suggests lifted or not from the jaw reading; Enter accepts it. Add a note when it fails. Each attempt is recorded to `real_runs/<time>/ep###.mp4`. After a missed grasp the attempt stops (`--retry` lets it try again; on the real arm retries press into the mat).
 
+**Camera moved?** `uv run python vision.py live --camera 0` rewrites `live.jpg` 5 times a second with the mat outline: nudge the camera until it sits on the mat edges, or redo `vision.py extrinsics` (the big printed marker is 17.5 cm: `--size 17.5`; measure to the black square's centre).
+
+**First run after any change:** `real_place.py ... --stop-after 30` runs 30 policy steps and holds (then 60, then the full run). Ctrl-C holds the arm and keeps the log.
+
 **Recalibrate** (`real.py touch`) if the robot was moved or re-clamped, a printed part was replaced, a servo horn came off, or the arm crashed into something. Redo `lerobot-calibrate` + `zero` + `touch` only if a servo was removed or turned off its horn.
 
 ## One-time calibration
@@ -76,7 +80,7 @@ uv run lerobot-calibrate --robot.type=so101_follower --robot.port=PORT --robot.i
 ```
 The motors go limp: hold the arm. For "middle of range", hold the pose in `zero_pose.png`, then sweep every joint through its full range. Note: LeRobot reports degrees from the middle of the range you sweep (not from the pose you hold), and the gripper as 0–100 %.
 
-**2. Zero offsets.** `uv run python real.py zero --port PORT`: hold the zero pose again, press Enter. Match `zero_gripper.png` for the wrist roll: jaws opening up-down, **fixed jaw on the bottom, moving jaw on top, wrist camera pointing to the robot's left**. Getting the roll 90° wrong is easy and shows up in `mirror` as a gripper turned a quarter turn.
+**2. Zero offsets.** `uv run python real.py zero --port PORT`: hold the zero pose again, press Enter. Match `zero_gripper.png` for the wrist roll: jaws opening up-down, **fixed jaw on the bottom, moving jaw on top, wrist camera on the robot's right** (as in the sim since its holder was turned 180° to match the real one). Getting the roll 90° wrong is easy and shows up in `mirror` as a gripper turned a quarter turn.
 
 **3. Directions.** `uv run mjpython real.py mirror --port PORT`: move one joint at a time; the sim arm must turn the same way. If one doesn't, flip its `"sign"` in `real_cal.json` and redo step 2. Jaw readings should be about −0.17 closed, 1.7 open, and 0.01–0.18 closed on a vial (`HOLD_Q` in `tracked.py`). Ours: −0.16, 1.71, 0.13.
 

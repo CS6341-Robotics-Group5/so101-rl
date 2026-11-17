@@ -69,6 +69,8 @@ ACCELERATION = 100                     # servo-side acceleration cap, in 100 ste
 # Two separate limits on each step's target: MAX_DELTA (from training, 0.05 rad) caps how far the policy may move
 # the target per step; LEAD caps how far the target may get ahead of where the joint really is (e.g. when the arm
 # is blocked and the policy keeps pushing). A position servo's force grows with that gap, so LEAD bounds it.
+SERVO_MARGIN = 3.0                     # deg: commands stop this short of each calibrated end, which is where the joint
+                                       # hit its hard stop when ranges were recorded by hand (no pushing into the stop)
 TEMP_MAX = 60                          # deg C: stop the run if any servo is hotter (the servos cut out at 70)
 CURRENT_MAX = 1.8                      # A: stop if an arm joint draws more than this for HEALTH_STRIKES readings in a row
 # ponytail: CURRENT_MAX is ~80 % of what an STS3215 C018 draws at our 80 % torque cap (stall ~2.7 A at 12 V), not yet
@@ -227,7 +229,7 @@ class RealArm:
         """Send 6 joint targets (sim rad), clipped into each servo's calibrated range; returns at once (the servos
         then move on their own). The gripper's % is clipped by LeRobot itself."""
         raw = to_real(target, self.cal)
-        raw[:5] = np.clip(raw[:5], self.servo_deg[:, 0], self.servo_deg[:, 1])
+        raw[:5] = np.clip(raw[:5], self.servo_deg[:, 0] + SERVO_MARGIN, self.servo_deg[:, 1] - SERVO_MARGIN)
         self.robot.send_action({f"{joint}.pos": float(value) for joint, value in zip(ARM, raw)})
 
     def health(self):
@@ -754,6 +756,106 @@ def fit_offsets(joint_readings, targets, iters=60):
     return corrections, residuals(np.zeros(4)).reshape(-1, 3), residuals(corrections).reshape(-1, 3)
 
 
+CAMCAL_JOINTS = [1, 2, 3]   # offsets camcal refines: shoulder lift, elbow, wrist flex. Not the pan: turning the whole arm
+                            # about the base axis looks exactly like turning the camera about it, so the two can't be told
+                            # apart (touch sets the pan). Not the wrist roll: zero sets it, and a centred marker barely shows it.
+
+
+def fit_camcal(cam, readings, pixels, touch_readings, touch_targets, iters=60):
+    """Camera pose, the marker's spot on the gripper, and joint offset corrections, fitted together so that the
+    marker's position from forward kinematics projects onto where the camera saw it.
+
+    readings: joint angles (n, 6) with the marker seen at pixels (n, 2); touch_readings / touch_targets: the touch
+    spots (jaw tips resting on known mat points), which tie heights to the mat. Residuals: pixels for the marker, mm
+    for the touches (1 px is about 1 mm on the mat, so they weigh alike). Damped Gauss-Newton (Levenberg-Marquardt)
+    from the current camera.json. Returns (new cam, marker offset in the tip frame (m), corrections (3,) rad for
+    CAMCAL_JOINTS, marker residuals (n, 2) px, touch residuals (m, 3) mm)."""
+    import vision
+    kin = Kin()
+    params = np.r_[vision.cv2.Rodrigues(cam["R"])[0].ravel(), np.ravel(cam["t"]), np.zeros(3), np.zeros(3)]
+
+    def unpack(params):
+        new_cam = {**cam, "R": vision.cv2.Rodrigues(params[:3])[0], "t": params[3:6].reshape(np.shape(cam["t"]))}
+        return new_cam, params[6:9], params[9:12]
+
+    def corrected(joint_angles, corrections):
+        joint_angles = np.array(joint_angles, float)
+        joint_angles[CAMCAL_JOINTS] += corrections
+        return joint_angles
+
+    def residuals(params):
+        new_cam, offset, corrections = unpack(params)
+        marker = []
+        for joint_angles, pixel in zip(readings, pixels):
+            tip, rotation = kin(corrected(joint_angles, corrections))
+            marker.append(vision.project(new_cam, [tip + rotation @ offset])[0] - pixel)
+        touch = [1000 * (kin(corrected(joint_angles, corrections))[0] - target)
+                 for joint_angles, target in zip(touch_readings, touch_targets)]
+        return np.concatenate([np.ravel(marker), np.ravel(touch)])
+
+    damping = 1e-3
+    for _ in range(iters):
+        residual = residuals(params)
+        J = np.column_stack([(residuals(params + 1e-6 * nudge) - residual) / 1e-6 for nudge in np.eye(len(params))])
+        with np.errstate(all="ignore"):   # ponytail: numpy 2 + macOS Accelerate warns spuriously on matmul
+            normal = J.T @ J
+        step = np.linalg.solve(normal + damping * np.diag(np.diag(normal)) + 1e-9 * np.eye(len(params)), J.T @ residual)
+        if np.sum(residuals(params - step) ** 2) < np.sum(residual ** 2):
+            params, damping = params - step, damping / 3      # better: keep it, trust the linear model more
+        else:
+            damping *= 5                                      # worse: take smaller, more cautious steps
+    new_cam, offset, corrections = unpack(params)
+    final = residuals(params)
+    return new_cam, offset, corrections, final[:2 * len(readings)].reshape(-1, 2), final[2 * len(readings):].reshape(-1, 3)
+
+
+def cmd_camcal(args):
+    """`real.py camcal`: calibrate the camera and the arm together from an ArUco marker taped on the gripper. Hold the
+    limp arm in --poses poses over the mat, the marker facing the camera, Enter at each. No rulers: the fit finds the
+    camera pose, where the marker sits on the gripper, and the shoulder-lift / elbow / wrist-flex offsets."""
+    import vision
+    arm = RealArm(args.port, args.id, limp=True)
+    cam, capture = vision.load_camera(), vision.open_camera(int(args.camera))
+    seen = vision.marker_ids(vision.grab(capture))
+    print(f"Markers in view now: {seen or 'none'} (using id {args.marker_id}).\n"
+          f"Hold the arm in {args.poses} poses spread over the mat: near and far, left and right, the gripper 2-20 cm\n"
+          "above the mat, tilted differently each time, the marker always facing the camera. Hold still, press Enter.")
+    readings, pixels = [], []
+    while len(readings) < args.poses:
+        input(f"  pose {len(readings) + 1}/{args.poses}: hold still, Enter ")
+        joint_angles, img = arm.read(), vision.grab(capture)
+        corners = vision.find_marker(img, args.marker_id)
+        if corners is None:
+            print("    marker not seen: turn it toward the camera (and keep fingers off it), then Enter again")
+            continue
+        readings.append(joint_angles)
+        pixels.append(corners.mean(0))                     # the marker's centre (corner average), in pixels
+    arm.close()
+    with open(os.path.join(HERE, "camcal_points.json"), "w") as file:   # raw data: refit later without the arm
+        json.dump({"q": [list(q) for q in readings], "pixels": [list(p) for p in pixels],
+                   "offset_used": load_cal()["offset"], "marker_id": args.marker_id}, file, indent=1)
+    calibration = load_cal()
+    touch = json.load(open(os.path.join(HERE, "touch_points.json")))
+    # touch readings were taken with older offsets: re-express them with today's (sim angle = raw angle + offset)
+    shift = np.r_[np.array(calibration["offset"]) - np.array(touch["offset_used"]), 0.0]
+    touch_readings = [np.array(q) + shift for q in touch["q"]]
+    touch_targets = [np.array([MAT_EDGE + fwd / 100, left / 100, scene.MAT_TOP]) for fwd, left in touch["spots_cm"]]
+    new_cam, offset, corrections, marker_err, touch_err = fit_camcal(cam, readings, pixels, touch_readings, touch_targets)
+    for i, err in enumerate(marker_err):
+        print(f"  pose {i + 1:2d}: marker off by {np.linalg.norm(err):4.1f} px")
+    position = -new_cam["R"].T @ np.ravel(new_cam["t"])
+    print(f"marker {np.linalg.norm(marker_err, axis=1).mean():.1f} px mean, touch spots {np.linalg.norm(touch_err, axis=1).mean() / 10:.1f} cm mean\n"
+          f"offset corrections (deg) lift/elbow/wrist flex: {np.degrees(corrections).round(1)}; marker sits "
+          f"{100 * offset.round(3)} cm from the tip (tip frame); camera at {100 * position.round(3)} cm")
+    if input("Save camera.json and real_cal.json? [y/N] ").lower().startswith("y"):
+        new_cam.pop("shift", None)                         # an offset measured against the old pose no longer applies
+        vision.save_camera(new_cam)
+        calibration["offset"] = list(np.array(calibration["offset"]) + np.r_[0, corrections, 0])
+        with open(CAL_JSON, "w") as file:
+            json.dump(calibration, file, indent=1)
+        print("saved. Check with vision.py live (outline on the mat) and mirror (tip on a marked spot).")
+
+
 def cmd_touch(args):
     """`real.py touch`: touch marked mat spots with the limp arm, then refine the joint offsets by least squares."""
     arm = RealArm(args.port, args.id, limp=True)
@@ -811,11 +913,11 @@ def cmd_mirror(args):
 
 
 def main():
-    """Command line: real.py run | zero | touch | mirror (see the module docstring)."""
+    """Command line: real.py run | zero | touch | mirror | camcal (see the module docstring)."""
     global SPEED, ARM_TORQUE, STEPS    # set from --speed / --torque / --steps below
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "zero", "touch", "mirror"):
+    for name in ("run", "zero", "touch", "mirror", "camcal"):
         subparser = subparsers.add_parser(name)
         subparser.add_argument("--port", help="from lerobot-find-port, e.g. /dev/tty.usbmodem5A7A0123451")
         subparser.add_argument("--id", default="lab_follower", help="the --robot.id used with lerobot-calibrate")
@@ -848,7 +950,11 @@ def main():
         parser.error("--dry-run reads the real arm: use it with --port instead of --sim")
     if not (args.cmd == "run" and args.sim) and not args.port:
         parser.error("--port is needed for the real arm (lerobot-find-port)")
-    {"run": cmd_run, "zero": cmd_zero, "touch": cmd_touch, "mirror": cmd_mirror}[args.cmd](args)
+    camcal_parser = subparsers.choices["camcal"]
+    camcal_parser.add_argument("--camera", default="0", help="camera index")
+    camcal_parser.add_argument("--marker-id", type=int, default=0, help="the ArUco id of the marker on the gripper")
+    camcal_parser.add_argument("--poses", type=int, default=15)
+    {"run": cmd_run, "zero": cmd_zero, "touch": cmd_touch, "mirror": cmd_mirror, "camcal": cmd_camcal}[args.cmd](args)
 
 
 if __name__ == "__main__":
