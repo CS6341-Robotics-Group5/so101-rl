@@ -361,12 +361,29 @@ def move(arm, goal, seconds):
             time.sleep(max(0, DT - (time.perf_counter() - step_start)))    # sleep out the rest of the 1/60 s
 
 
+# Swings between HOME and PARK go through raised copies of both (shoulder lift, elbow, wrist flex): the direct swing
+# passed 1.3 cm from the rack once the rack sat 3 cm nearer the base (2026-11-18, it hit and tore the rack's tape);
+# raised, the gap stays >= 7 cm in sim (HOME itself is 7 cm away).
+SWING_RAISE = np.array([0.0, -0.4, -0.6, -0.6, 0.0])
+
+
+def swing(arm, goal, seconds=2.0):
+    """Move to goal (6 joint angles); a big pan turn (> 0.3 rad) goes up, across and down instead of straight."""
+    start = arm.read()
+    if abs(goal[0] - start[0]) < 0.3:
+        return move(arm, goal, seconds)
+    up = lambda q: np.r_[np.clip(np.asarray(q[:5]) + SWING_RAISE, LO[:5], HI[:5]), goal[5]]
+    move(arm, up(start), 1.0)
+    move(arm, up(goal), seconds)
+    move(arm, goal, 1.0)
+
+
 def to_park(arm):
-    """From wherever (e.g. holding the vial up): open the jaw over HOME, then swing aside."""
+    """From wherever (e.g. holding the vial up): open the jaw over HOME, then swing aside (raised)."""
     joint_angles = arm.read()
-    move(arm, [*HOME[:5], joint_angles[5]], 2.0)        # keep the jaw as it is (still holding) while moving
+    swing(arm, [*HOME[:5], joint_angles[5]])            # keep the jaw as it is (still holding); raised if turning far
     move(arm, [*HOME[:5], GRIP_OPEN], 0.5)
-    move(arm, [*PARK[:5], 0.0], 2.0)
+    swing(arm, [*PARK[:5], 0.0])
 
 
 # ---------- command audit (sim and --dry-run) ----------

@@ -335,3 +335,145 @@ training with calibration errors randomized; a policy from images (SmolVLA).
 
 **Next.** SmolVLA demos on follower 1 with leader 1 (leader on loan for a few days). Don't recalibrate follower 1
 after recording: the model learns its joint numbers.
+
+## Session 12 · 2026-11-18 · why calibration never ends, and a design that needs less of it
+
+**SmolVLA demos.** 50 teleop demos on follower 1 with leader 1 (`lab_leader1`; calibration backed up in
+`lift/calibration/lab_leader1.json`), merged as `yfshaikh/so101_place_f1` (31,320 frames, front + wrist cameras).
+Training on the lab GPU from the follower-2 model (`smolvla/train.sh`, `NAME=smolvla_place_f1`, ~6 h). The first try
+died at step 274 when the user logged out; restarted while logged in.
+
+**The front camera moves.** Registering each demo's first frame onto demo 0's view (ORB features on the mat,
+homography) shows the C920 moved four times during the 50 demos: 0–4 px, ~11 px, ~5 px, then ~40 px for the last 8.
+Today it also came up at 640×360 instead of 640×480, which makes the outline wrong (replug fixed it). After the
+registration the rack is found at the same spot in all 50 demos (23.5, 8.8 cm, within 2 mm), so **realigning the
+camera from the mat itself works** (no marker, no extrinsics run).
+
+**Calibration from the demos (tried; not installed).** Grasp moments (jaws stop closing) and release moments (jaws
+start opening) from the gripper trace, vial and rack from each demo's first frame. All 50 vials went into slot 0
+(checked in the last frames). Fit: joint offsets (pan, lift, elbow, wrist flex) + where the vial sits in the jaws.
+
+| | Current calibration | Fitted | Fit on half, tested on the other half |
+|---|---|---|---|
+| Release, xy | 2.9 cm (2.6 cm forward bias) | 1.0 cm | 1.1–1.2 cm |
+| Grasp, across the vial | 1.3 cm | 1.0 cm | 0.9–1.1 cm |
+| Grasp, height | 1.1 cm | 0.6 cm | 0.5–0.6 cm |
+
+Corrections: elbow +3 to +6°, wrist flex −8 to −11°, pan −2°. Applied to yesterday's two failed runs, they predict
+the grasp 1.5–2 cm further forward and 1–1.5 cm lower than the arm believed (matches the overshoot), but almost no
+change at the release (seen: 2.5–4 cm low). So it explains part of the failure, not all of it.
+
+**Why calibration never ends.** policy-slow turns one photo into absolute joint targets, so camera pose, joint
+offsets and arm model must agree to ~1 cm, every session, everywhere on the mat. The errors are small one by one:
+1° at the shoulder is ~6 mm at the jaws, a 1° camera tilt ~9 mm on the mat, plus printed-part tolerances, ~1° gear
+play and gravity sag. They stack, and they change with the pose.
+
+**Options considered** (research notes + course slides, 2026-11-17/18):
+
+| Option | Fixes calibration? | Fail2Sim / RL in sim? | Verdict |
+|---|---|---|---|
+| ArUco marker on the gripper, seen by the front camera | Would, if visible | Yes | Dropped: the camera sees no gripper face in grasp poses; over the slot such poses are out of reach; shifting inputs made sim worse (15 % → 3 %) |
+| SmolVLA from teleop demos | Yes (pixels in, joints out) | No (not state-based) | Running as its own direction (3); not the Fail2Sim handoff |
+| MimicGen | No: still one photo → absolute targets | Yes | Doesn't address this problem; stays direction 2 |
+| Human corrections (TRANSIC, DAgger) | Yes | Partly | Needs many hours on the leader, which is on loan for days |
+| Calibration from demos | Partly (above) | Yes | Explains the grasp error, not the release |
+| Accurate camera via a marker on the rack | Camera half only | Yes | Kept as a part: the arm's own errors remain (2–4 cm) |
+| Rack movable, marker seen by both cameras | Yes, in principle | Yes | Later: the wrist camera sees the rack only when pointed at it, not at the grasp |
+| **Fixed rack + taught slot + wrist-camera grasp check** | **Yes** | **Yes** | **Chosen** (direction 4) |
+
+**Why the chosen one works.** The arm doesn't need to be accurate, only consistent: sent back to the same
+readings, it lands in the same place, whatever the offsets. With the rack fixed to the arm's base, the slot is a
+pose: hand-guide the jaws onto a vial standing in slot 0 once, record the readings, and tell the policy the slot is
+where the arm *believes* its jaws were (`real_place.py --teach`, then `--taught`). The vial moves each time, so the grasp still needs cameras: the
+front camera roughly (a few cm), then the wrist camera, which always shows the jaw tips at the same pixels, centres
+the vial between them (12 demo frames checked: consistent). Everything stays state-based, so the policy can still be
+fine-tuned with RL in sim.
+
+**Taught slot in sim** (policy-slow, 100 validation scenes; same errors as session 11):
+
+| Errors | Slot from the camera | Taught slot, xy + height | Taught slot, xy only |
+|---|---|---|---|
+| None | 67 % | 67 % | — |
+| Joints 2°, camera 1 cm | 15 % | 0 % | 26 % |
+| Joints 3°, camera 2.5 cm | 9 % | 0 % | 13 % |
+
+Teaching the height broke the policy: in training the slot's height never varied (std 2.5 mm), so a taught height
+1 cm off is far outside what it has seen (the same lesson as the marker). `--taught` now gives the taught xy and
+keeps the height at the rack top, so it does not fix the release height. The rest of the gap is the grasp: next,
+the wrist-camera check.
+
+Which error costs more (taught slot, 100 scenes): joints 2° with an exact camera 37 %; exact joints with the camera
+1 cm off 56 %; both 26 %; neither 67 %. Joint error is the bigger loss, and a perfect camera (e.g. a rack marker)
+would lift 26 % only to ~37 %: the arm can't follow a correct position accurately. The wrist check targets that.
+
+**Wrist-camera grasp check in sim** (taught slot + check; 100 scenes). Modelled as the vial's true position in the
+true jaw frame (3 mm noise), measured whenever the jaws are within 10 cm of the vial and not yet holding it; the
+policy gets the vial at "believed jaws + that offset", so vial-relative-to-jaws is right whatever the offsets.
+
+| Errors | Camera slot | Taught slot | + check, xy only | + check, xyz |
+|---|---|---|---|---|
+| Joints 2°, camera 1 cm | 15 % | 26 % | 45 % | **69 %** |
+| Joints 3°, camera 2.5 cm | 9 % | 13 % | 25 % | **55 %** |
+
+With the check correcting height too, the 2° / 1 cm case is back to the no-error 67 %. Unlike the marker (which
+shifted the vial in the world, out of what training saw), this keeps vial-relative-to-jaws consistent, which the
+policy did see. Idealized: perfect wrist-camera geometry and detection, no occlusion. On the real arm it needs a vial
+detector in the wrist image and the camera's mount pose on the jaws (one-time; the 50 demos' grasp frames show the
+vial where a good grasp has it).
+
+**Taught slot on the real arm: a 22° pitch error.** `--teach` twice (jaws around a vial in slot 0, holder on top;
+the second time resting level on the rack top). Taught xy within 1 cm of the camera's slot 0 (21.9 / 22.0 fwd,
+12.3 / 12.0 left vs 22.8, 11.9). But the arm believed the jaws pointed 22° down and sat 2.9 cm below the rack top,
+with the jaws physically level on it. With the zero-pose offsets only (before `touch`) it is still 14°.
+`mirror` in the zero pose read pan −7°, lift +4°, elbow −7°, wrist flex +12° (all should be 0), and the user saw
+the sim forearm / wrist bent while the real ones were straight. So the elbow and wrist-flex offsets in
+`real_cal.json` are 7–12° off: the zero pose was held a little off, and `touch` (jaws-down poses only, which can't
+see pitch) moved wrist flex a further 9°. Fitting touch + the level pose together needed −22 / +32 / −30° on
+lift / elbow / wrist (touch rms 1.3 → 2.0 cm): not plausible, not installed. The sim tests above assumed 2–3°
+errors; a 22° tilt is beyond what the wrist check fixes (position, not angle). Fix in progress: redo `zero`
+carefully, skip `touch`, check with `mirror`. The user also saw the arm base sitting a little ahead of the lightbox
+edge compared with the sim: to measure (sim: pan axis 7.9 cm behind the mat's near edge).
+
+**Two calibration layers (and why SmolVLA is unaffected).**
+
+| Layer | File | Maps | Used by | Changed by |
+|---|---|---|---|---|
+| 1. LeRobot | `~/.cache/.../calibration/robots/so_follower/lab_follower.json`, leader's `lab_leader1.json` | Motor encoder counts → LeRobot degrees | Teleop, SmolVLA demos and rollout, our scripts (underneath) | `lerobot-calibrate` |
+| 2. Ours | `lift/real_cal.json` | LeRobot degrees → sim angles | policy-slow, `real.py`, `real_place.py` only | `real.py zero` / `touch` |
+
+`real.py zero` only rewrites layer 2. SmolVLA never uses layer 2, so it is unaffected. During yesterday's demos the
+follower looked a little bent when the leader was held straight: a layer-1 mismatch between leader 1 and follower 1.
+It is the same in all 50 demos, and SmolVLA learns the follower's own commands and readings (the leader is not used
+at rollout), so the demos are fine. Don't re-run `lerobot-calibrate` on follower 1 or leader 1 while SmolVLA is in
+use: new demos would carry a different mismatch from the old ones.
+
+**`zero` redone (no `touch`).** Zero pose read [5.5, 0.9, 14.3, −0.4, −4.9] LeRobot degrees; `mirror` then read
+~0 for every joint in the zero pose (pan +3°, elbow −3°). Jaws level on the rack top: pitch −7.4° (was −22°), tip
+9.1 cm above the mat (rack top 7.9 cm). The remaining 7° is within what the hand-held pose can tell.
+
+**First taught run (`20261118-154701`): missed the grasp.** Vial 23.0 fwd, −4.4 left, cap at 1°. The jaws came down a
+little more than a vial's width to the vial's left; the release looked on target (seen by eye on the way). The
+first attempt (`20261118-154543`) lost the servo bus ("no status packet") before moving; a reconnect fixed it.
+The camera's slot 0 was 2.3 cm left of (and 2.2 cm behind) the taught slot, so the camera's positions sit ~2–3 cm
+left of the arm's frame there, matching the miss. `--taught` now shifts the vial by the same offset (a one-point
+camera-to-arm correction that comes free with the teach).
+
+**Rack moved into policy-slow's range.** Two taught dry runs failed "not in slot": in the arm's frame the taped rack
+sat ~3 cm forward and 1.5 cm right of the spot policy-slow trained around (±2 / ±1 cm). The real rack was where the
+sim has it (camera: corner 19.3 fwd, 8.9 left); the arm's view of it was off. Slid the rack ~3 cm toward the base
+and 1.5 cm left, re-taught: slot top 21.9 fwd, 10.7 left, +0.7 cm (target 21.5 / 11.0). The dry run of a vial at
+17 fwd / −11 left placed.
+
+**Second taught real run: unplugged.** The vial had been moved to 25.9 fwd / −3.6 left, a scene the dry run had not
+checked (near full reach). The jaws brushed the rack while the base turned, before reaching out; the grasp came in
+too high; the user unplugged at near-full extension. The log was lost (saved only at episode end). Changes: every
+real run now replays its own scene in sim first and asks before driving the arm if the sim fails; a run that dies
+mid-episode saves `epNNN_partial.npz`.
+
+**Rack hit by the park swing (`20261118-160827`, `--stop-after 200`).** Preview placed; on the arm the gripper hit
+the rack three times while the base turned (before reaching out), hard enough to tear the rack off its tape. In sim,
+with the rack where the arm believes it, the scripted HOME ↔ PARK swing passes 1.3 cm from the rack (the policy's
+200 steps stayed ≥ 3.5 cm away). Moving the rack 3 cm toward the base put it in that swing's path. Fix
+(`real.swing`): big pan turns go up (shoulder lift −0.4, elbow −0.6, wrist flex −0.6 rad), across, then down;
+closest approach on the route is now 7.0 cm in sim, the same as HOME itself. The sim preview checks placement, not
+rack contact.

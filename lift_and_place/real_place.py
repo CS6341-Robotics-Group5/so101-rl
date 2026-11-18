@@ -4,6 +4,12 @@
     uv run python real_place.py --sim --episodes 20                      # whole loop on the sim arm first
     uv run python real_place.py --port PORT --camera 0 --slot 0           # real arm, vial from the camera
     uv run python real_place.py --port PORT --camera 0 --slot 0 --dry-run # same inputs, but a sim arm moves: audit only
+    uv run python real_place.py --port PORT --teach                       # hand-guide the arm to slot 0 once, record it
+    uv run python real_place.py --port PORT --camera 0 --taught           # slot from the taught pose, not the camera
+
+Taught slot (2026-11-18): with the rack fixed to the arm's base, the slot is a pose, not a camera reading. The policy
+is told the slot is where the arm *believes* its jaws were when they held a vial standing in it, so a constant
+calibration error cancels (the arm goes back to the same readings) instead of putting the release cm off.
 
 Rack: on the mat, sides square with it, its near edge 11.2 cm in front of the mat's near edge, its right side 8 cm
 left of the centre line (the sim's spot; training moved it +-2 cm / +-1 cm). Slots: 0 near-right, 1 far-right,
@@ -26,6 +32,7 @@ Key ideas for a newcomer:
 """
 import argparse
 import csv
+import json
 import os
 import sys
 import time
@@ -41,9 +48,14 @@ import vision  # noqa: E402
 from so101 import scene                                           # noqa: E402
 from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.lift import lying_quat                                 # noqa: E402
-from so101.place import RACK_TOP, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
+from so101.place import GRIP_ALONG, GRIP_LOW, RACK_TOP, SLOT_FLOOR, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
 from tracked_place import TICK, PlaceTracker, label, load_policy        # noqa: E402
 
+TAUGHT_JSON = os.path.join(HERE, "taught_slot.json")
+LIVE_LOG = {}                          # the running episode's log lists (run_place), saved by main() on a crash
+# where the grip point sits above the rack's top when a vial stands on the slot floor, gripped as the policy grips it
+# (GRIP_ALONG from its centre toward the cap): 1.0 cm
+TAUGHT_ABOVE = SLOT_FLOOR + scene.VIAL_L / 2 + GRIP_ALONG - RACK_TOP
 STEPS = 840                            # 14 s, as policy-slow was trained (policy-wide / policy: --steps 600)
 
 
@@ -102,6 +114,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     log = {k: [] for k in ("q", "target", "action", "vial", "dt")}
+    LIVE_LOG.clear()
+    LIVE_LOG.update(log)                     # same lists: main() saves them if this episode dies (e.g. unplugged)
     try:
         for step in range(STEPS if stop_after is None else min(STEPS, stop_after)):
             step_start = time.perf_counter()
@@ -155,6 +169,38 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
     return {k: np.array(v) for k, v in log.items()}
 
 
+def taught_top(calibration):
+    """The slot's top centre as this arm believes it, from the pose recorded by --teach (raw readings, so a later
+    `real.py zero` re-reads them with the new offsets). The script's grip puts the jaw tip GRIP_LOW past the vial's
+    centre line, along the jaws (tip frame x). Returns (slot top as the policy gets it, believed height (m)): the height
+    stays RACK_TOP because training never varied it (std 2.5 mm), and a taught 1 cm off sent sim to 0 % (2026-11-18)."""
+    with open(TAUGHT_JSON) as f:
+        raw = np.array(json.load(f)["raw"])
+    tip, rotation = real.Kin()(real.to_sim(raw, calibration))
+    top = tip - GRIP_LOW * rotation[:, 0] - [0, 0, TAUGHT_ABOVE]
+    return np.array([top[0], top[1], RACK_TOP]), top[2]
+
+
+def cmd_teach(args):
+    """--teach: the arm goes limp; you hold it with a vial standing in the slot, gripped as the policy grips it."""
+    arm = real.RealArm(args.port, args.id, limp=True)
+    print("The arm is limp now: hold it.\n"
+          "1. Stand a vial (cap up) on the floor of the target slot, centred in the hole.\n"
+          "2. Bring the open jaws around it from the side: jaws level (horizontal), the wrist-camera holder on TOP.\n"
+          "3. Height: jaws centred about 1 cm above the rack's top edge.\n"
+          "4. Depth: jaw tips just past the vial's middle (about 1 cm short of its far side).\n"
+          "5. Squeeze the jaws gently onto the vial and hold still, the vial still standing straight.")
+    input("Holding still? Enter to record. ")
+    raw = arm.raw()
+    arm.close()
+    with open(TAUGHT_JSON, "w") as f:
+        json.dump({"raw": [float(v) for v in raw], "robot_id": args.id, "date": time.strftime("%Y-%m-%d %H:%M")}, f, indent=1)
+    top, height = taught_top(real.load_cal())
+    fwd, left = 100 * (top[:2] - real.PAN_XY)
+    print(f"saved {TAUGHT_JSON}\nthe arm believes the slot top is {fwd:.1f} cm fwd, {left:.1f} cm left, "
+          f"{100 * (height - RACK_TOP):+.1f} cm from the sim rack top; gripper read {raw[5]:.0f} %. Lower the arm to rest.")
+
+
 def rack_pose(model, data):
     """The sim rack's near-right corner (x, y) and turn (rad)."""
     rack_body = data.body("rack")
@@ -188,9 +234,15 @@ def main():
     parser.add_argument("--torque", type=float, default=real.ARM_TORQUE, help="arm servos' torque cap, 0-1")
     parser.add_argument("--rack", type=float, nargs=2, metavar=("FWD_CM", "LEFT_CM"),
                         help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
+    parser.add_argument("--teach", action="store_true", help="record the taught slot pose (limp arm, by hand), then exit")
+    parser.add_argument("--taught", action="store_true", help="slot from the --teach pose instead of the camera (rack fixed to the base); the vial is shifted by the same camera-vs-arm offset")
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
     args = parser.parse_args()
+    if args.teach:
+        if not args.port:
+            parser.error("--teach needs --port")
+        return cmd_teach(args)
     if args.dry_run and (args.sim or not args.port):
         parser.error("--dry-run reads the real arm: give --port (not --sim)")
     if not args.sim and not args.port:
@@ -235,18 +287,42 @@ def main():
                 if args.rack:                       # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
                     corner = np.array(args.rack) / 100 + real.PAN_XY
                 top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])   # the target slot's top centre
+                if args.taught:
+                    camera_top = top
+                    top = taught_top(real.load_cal())[0]
+                    print(f"taught slot: {100 * (top - camera_top).round(3)} cm from the camera's slot {slot} (x, y, z)")
+                    corner = corner + (top - camera_top)[:2]   # the rack where the arm says it is (the dry run's sim rack)
+                    # the same camera-vs-arm shift, measured at the rack, applied to the vial (2026-11-18: the first
+                    # taught run reached ~3 cm left of the vial, as the camera's slot was 2.3 cm left of the taught one)
+                    vial = (vial[0] + np.r_[(top - camera_top)[:2], 0], vial[1])
                 # PAN_XY: the shoulder-pan axis, so these read as cm forward / left of the arm's base
                 rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
                 print(f"episode {ep}: {real.describe(*vial)}; rack corner {rack_fwd:.1f} fwd {rack_left:.1f} left, "
                       f"turned {np.degrees(yaw):.0f} deg; slot {slot}")
-                if args.dry_run:                    # the camera's scene, rebuilt in sim, the arm where the real one is
-                    sim = PlaceSimArm(20_000 + ep, {
-                        "vial_pos": np.array([*vial[0][:2], scene.MAT_TOP + 0.02]),
-                        "vial_quat": lying_quat(np.arctan2(vial[1][1], vial[1][0])),
-                        "rack_pos": corner, "rack_yaw": yaw, "slot": slot})
+                # the camera's scene, rebuilt in sim, the arm where the real one is
+                scene_sim = lambda: PlaceSimArm(20_000 + ep, {
+                    "vial_pos": np.array([*vial[0][:2], scene.MAT_TOP + 0.02]),
+                    "vial_quat": lying_quat(np.arctan2(vial[1][1], vial[1][0])),
+                    "rack_pos": corner, "rack_yaw": yaw, "slot": slot})
+                if args.dry_run:
+                    sim = scene_sim()
                     real.start_at(sim, real.dry_run_start(real_arm, args.id))
                     arm = real.Audit(sim, args.id, args.max_delta)
-                real.move(arm, [*real.HOME[:5], 0.0], 2.0)
+                else:                               # preview: this exact scene in sim first (2026-11-18: a real run
+                    sim = scene_sim()               # went to a far vial the earlier dry run hadn't checked)
+                    real.start_at(sim, real_arm.read())
+                    preview = real.Audit(sim, args.id, args.max_delta)
+                    real.swing(preview, [*real.HOME[:5], 0.0])
+                    run_place(preview, policy, vial, top, args.max_delta, False)
+                    LIVE_LOG.clear()                # the preview's log is not a real episode's
+                    # servo range: the folded rest pose sits ~1 deg past the elbow's end and is clipped on the arm
+                    flagged = [k for k, v in preview.bad.items() if v and k != "servo range"]
+                    ok = is_placed(sim.m, sim.d, slot, sim.env.slot0) and not flagged
+                    print(f"  sim preview of this scene: {'placed' if ok else 'FAILS'}"
+                          f"{' (audit: ' + ', '.join(flagged) + ')' if flagged else ''}")
+                    if not ok and input("  Move the vial and rerun, or type 'run' to drive the real arm anyway: ") != "run":
+                        continue
+                real.swing(arm, [*real.HOME[:5], 0.0])   # from PARK: raised, clear of the rack
             rec = (real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
                    if "cap" in cam_state and not args.dry_run else None)
             snap = None
@@ -287,6 +363,9 @@ def main():
             trials.flush()                           # write each row now, so a crash keeps the finished trials
             print(f"  {'placed' if placed else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
     finally:
+        if LIVE_LOG.get("q") and not os.path.exists(os.path.join(out, f"ep{ep:03d}.npz")) and not sim_arm:
+            np.savez(os.path.join(out, f"ep{ep:03d}_partial.npz"), **LIVE_LOG)   # died mid-episode: keep what ran
+            print(f"partial log saved: ep{ep:03d}_partial.npz ({len(LIVE_LOG['q'])} steps)")
         if real_arm is not None:
             # after a servo-guard stop, don't move the arm again; a dry run never moved it
             if not args.dry_run and not isinstance(sys.exc_info()[1], real.ServoStop):
