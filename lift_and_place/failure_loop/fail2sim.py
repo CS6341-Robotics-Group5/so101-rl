@@ -1,7 +1,7 @@
 """Failures -> sim scenes around them: the failure-guided half of the Sim2Real2Sim loop.
 
     cd lift_and_place
-    uv run python failure_loop/fail2sim.py real_runs/20261020-*     # what failed in these runs, and where
+    uv run python failure_loop/fail2sim.py real_runs/20261119-*     # what failed in these runs, and where
     uv run python failure_loop/fail2sim.py --from-sim 400           # log policy-slow's own sim failures (condition B)
 
 How this fits: real_place.py logs every attempt to trials.csv: the scene as the camera saw it (vial pose, rack pose,

@@ -5,7 +5,7 @@ detection before the episode, then from a tracker that assumes the vial moves ri
 (lift/tracked.py); the rack from one detection. This measures what that costs the place policy:
 
     uv run python tracked_place.py                 # policy-slow/ on validation scenes, each error source on its own
-    uv run python tracked_place.py --policy policy-wide --steps 600
+    uv run python tracked_place.py --policy policy-slow --steps 840
 
 RobustPlaceEnv (below) adds a randomized arm on top: weaker servos, joint calibration error, a camera offset.
 

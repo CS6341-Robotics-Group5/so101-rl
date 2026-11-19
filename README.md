@@ -1,16 +1,38 @@
-# SO-101 RL in MuJoCo
+# SO-101 pick-and-place: sim-to-real
 
-Code for our Sim2Real2Sim project. Background: `docs/project-context.md`.
+Pick a lying vial up and stand it in a rack with an SO-101 arm. Background: `docs/project-context.md`.
+Everything older (lift-only PPO, retired policies, side experiments) is on the branch `yusuf-full`.
 
-One `.venv` for everything (`uv sync` at the repo root). The sim code is shared; each task folder has its own scripts and policies. `cd` into a task folder before running its scripts:
+## Two policies, one task
 
-| Folder | What | Start here |
+| | SmolVLA (foundation model) | `policy-slow` (trained in sim) |
 |---|---|---|
-| `so101/`, `assets/` | The shared sim: the MuJoCo scene, the arm model, `LiftEnv`, `PlaceEnv`, the hand-written script and behaviour cloning. `uv sync` installs `so101` into `.venv`, so `from so101 import ...` works from any folder | this README |
-| `lift_and_place/` | Pick a vial up and place it in the rack. `policy-slow/` is the policy to use (66 % in sim with the real arm's errors; needs the wrist roll recalibrated, see its README); `real_place.py` runs it | this README |
-| [`lift/`](lift/README.md) | Grasp-and-lift only (`policy-tracked/`), plus the real-arm code both tasks use: `real.py` (arm connection, calibration, the 60 Hz loop), `vision.py` (camera), the calibration files | `lift/README.md` |
+| What | Vision-language-action model fine-tuned on 50 teleop demos | Behaviour clone of a scripted expert in MuJoCo (37 numbers in, joint targets out) |
+| Real arm (follower 1) | **2/2 placed** (2026-11-19) | grasps ~3 cm left of the vial, no place yet |
+| Needs | the cameras and arm exactly as in the demos | camera + joint calibration (`lift/camera.json`, `lift/real_cal.json`) |
+| Improve it with | more demos where it fails | RL / Fail2Sim in sim: `lift_and_place/failure_loop/` |
+| Start here | [docs/3-foundation-model/README.md](docs/3-foundation-model/README.md) | this README, then `lift_and_place/policy-slow/README.md` |
 
-`docs/` (project context, ledgers) is shared. `archive/` holds retired policies and code, with why each was retired. For the physical setup: [docs/workspace.md](docs/workspace.md) (measurements), [docs/real-ledger.md](docs/real-ledger.md) (lab sessions), and [`share/so101_lightbox.py`](share/so101_lightbox.py), a standalone MuJoCo scene of the lightbox with the arm, to give to anyone starting their own sim (`pip install mujoco && python share/so101_lightbox.py`).
+**Why policy-slow misses on the real arm (2026-11-19):** it gets the vial's position in robot coordinates and
+moves there through the arm's joint angles. In the grasp pose (arm stretched, wrist rolled ~160°) the cheap servos
+and hand calibration put the jaws ~3 cm from where the model thinks they are. Both cameras agree with a tape
+measure to ~1.5 cm, so it isn't the cameras. The fix in progress: measure the vial from the **wrist camera**
+(ArUco markers taped on the cap, `lift/vial_markers.png`, `lift/vial_cap_strips.png`) close to the grasp, so the
+error cancels; this needs a wrist camera mount tilted to see the cap during the grasp, then retraining policy-slow
+with the vial measured from the jaw. Full lab history: [docs/real-ledger.md](docs/real-ledger.md).
+
+## Folders
+
+| Folder | What |
+|---|---|
+| `so101/`, `assets/` | The sim: MuJoCo scene, arm model, `PlaceEnv`, the scripted expert, behaviour cloning |
+| `lift_and_place/` | `policy-slow/`, `robust_bc.py` (make it), `tracked_place.py` (sim with the real arm's view), `real_place.py` (run it on the arm), `failure_loop/` (real failures → sim scenes → retrain), `real_runs/` (every real attempt) |
+| `lift/` | Real-arm and camera code both use: `real.py` (connection, calibration, 60 Hz loop), `vision.py` (cameras, ArUco), plus every calibration file. Setup and calibration steps: [lift/README.md](lift/README.md) |
+| `smolvla/` | SmolVLA training script |
+| `docs/` | Project context, workspace measurements, lab ledger, the place training ledger |
+
+Arms: follower 1 = `lab_follower` + leader 1 (`lab_leader1`); follower 2 = `lab_follower2` + `lab_leader`.
+LeRobot calibration backups for all four are in `lift/calibration/`.
 
 ## Setup (macOS / Linux / Windows)
 1. Install git and uv (https://docs.astral.sh/uv/getting-started/installation/):
@@ -40,9 +62,13 @@ uv run python robust_bc.py video policy-slow --scene 0               # film the 
 ```
 No RL after the copy: every PPO fine-tune of a copy made it worse (80 % → 46 %). To improve the policy from its failures, use `lift_and_place/failure_loop/` (the project's experiment). Record every run in `docs/1-real2sim2real/place-ledger.md`.
 
-**Lift** (`lift/`, PPO): `uv run python train.py --task lift --pregrasp 0.3 --envs 8 --steps 5e7` and the tracked fine-tune; see [lift/README.md](lift/README.md). Hours on a laptop: use the lab machine, or `caffeinate -i` on a Mac overnight.
-
-Old recipes (PPO place training, the 1.5x-speed copies, residual RL) are in [`archive/`](archive/README.md).
+**Run policy-slow on the real arm** (follower 1, from `lift_and_place/`; calibration and camera checks first, see
+[lift/README.md](lift/README.md)). Vial on bare mat (not on tape), cap markers on, rack anywhere on the left half:
+```bash
+uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --dry-run            # sim arm, real cameras
+uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651 --camera 0 --taught --vial-look # real
+```
+`--sim --episodes 20` runs the same loop on a sim arm. Every real attempt is logged to `real_runs/<time>/`.
 
 ### Long runs on the lab machine (Linux)
 The physics (MuJoCo) runs on the CPU, one process per worker, and that is most of the time; set `--workers` / `--envs` to the number of cores (`nproc`). Headless video needs `sudo apt install libegl1` and `export MUJOCO_GL=egl`.
@@ -51,13 +77,6 @@ tmux new -s train                       # a session that keeps running after you
 uv run python robust_bc.py collect --demos 5000 --workers $(nproc)
 ```
 - Detach (it keeps running): **Ctrl+b**, then **d**. Come back: `tmux attach -t train`.
-- Lift PPO: Ctrl+C stops a run and still saves and evaluates it, so you can set `--steps` high. `--resume runs/<folder>` continues one.
-
-### Watch a lift run live
-```bash
-uv run tensorboard --logdir runs        # then open http://localhost:6006
-```
-From a laptop: `ssh -L 6006:localhost:6006 you@lab-machine`, run tensorboard there, open http://localhost:6006 locally. Key curve: `rollout/success_rate` (the reward passes 450 per episode once it starts grasping).
 
 ## Rules
 - `so101/*.py` are plain modules: edit them directly. (They were first written from notebooks, removed 2026-11-13; see git history.)

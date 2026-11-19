@@ -188,7 +188,8 @@ def check_no_self_contact(n=8):
 
 
 def check_servo_guard():
-    """real.HealthWatch with a fake arm: a hot servo stops at once, one current spike is ignored, two in a row stop,
+    """real.HealthWatch with a fake arm: a hot servo stops on the second hot reading in a row
+    (one bad temperature read is ignored: a false 150 C on 2026-11-19), one current spike is ignored, two in a row stop,
     and the gripper's squeeze never counts."""
     class FakeArm:
         realtime = True                                  # only real arms are watched
@@ -200,7 +201,8 @@ def check_servo_guard():
     hot = (np.array([40, 40, 65, 40, 40, 40.0]), np.full(6, 0.5))
     spike = (np.full(6, 40.0), np.array([0.5, 2.5, 0.5, 0.5, 0.5, 0.5]))
     squeeze = (np.full(6, 40.0), np.array([0.5, 0.5, 0.5, 0.5, 0.5, 3.0]))
-    assert "elbow" in real.HealthWatch()(FakeArm([hot]), 0)
+    watch, arm = real.HealthWatch(), FakeArm([hot, hot])
+    assert watch(arm, 0) is None and "elbow" in watch(arm, real.HEALTH_EVERY)
     watch, arm = real.HealthWatch(), FakeArm([spike, calm, spike, spike])
     results = [watch(arm, i * real.HEALTH_EVERY) for i in range(4)]
     assert results[:3] == [None] * 3 and "shoulder_lift" in results[3], results

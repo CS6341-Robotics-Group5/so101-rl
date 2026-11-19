@@ -12,7 +12,7 @@ speed-up was the brittle part, and a copy can't beat what it copies. So: speed 1
 policy's progress input is t / STEPS, so it must be run with STEPS too.
 
 Tried and archived (2026-11-15): recording the demos through randomized arms (--view full / forces / tracked) gave
-no gain over this plain recording; see archive/README.md.
+no gain over this plain recording; see archive/README.md on the branch yusuf-full.
 
 How this fits: so101/place.py has the task (PlaceEnv) and the hand-written script; so101/imitate.py turns script
 runs into demonstrations and copies them into a network. This file runs that pipeline: collect (record the script)

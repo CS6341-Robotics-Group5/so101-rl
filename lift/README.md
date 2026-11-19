@@ -1,20 +1,21 @@
-# Lift: grasp a lying vial and lift it 5 cm (sim + real SO-101)
+# Real-arm code, cameras and calibration
 
-The lift-only task, and the real-arm code that `../lift_and_place/real_place.py` also uses. The sim (`so101/`, `assets/`, `view.py`) is at the repo root, shared with `../lift_and_place/`.
+The real-arm code that `../lift_and_place/real_place.py` uses, and how to calibrate the arm and cameras. The folder
+is named after the first task (grasp and lift only); its policy `policy-tracked/` stays because `real.py run` and
+`real_checks.py` use it, but the project's task is pick-and-place (`../lift_and_place/`). The sim (`so101/`, `assets/`, `view.py`) is at the repo root, shared with `../lift_and_place/`.
 
 | | |
 |---|---|
 | `policy-tracked/` | lift-v1 fine-tuned with the real arm's view of the vial: **use this one on the real arm** (63 vs 51 % in sim with the tracker) |
-| `train.py` | lift training (`--task lift`, `lift-tracked`); the sim it trains in is `../so101/` |
-| `runs/` | all lift training runs (lift-v1 is from `runs/lift_s0_20261004-113258`, git-ignored) |
 | `real.py` | runs a policy on the real arm or on a MuJoCo stand-in: joint calibration, the 60 Hz loop, trial logs |
 | `vision.py` | C920 calibration and vial detection |
 | `tracked.py` | what the real arm knows about the vial (`VialTracker`), plus `TrackedLiftEnv` for training with that view |
 | `real_checks.py` | sim tests for the three files above: `uv run python real_checks.py` (expect fourteen `ok` lines; includes bad-policy tests of every safeguard and of `--dry-run`) |
 | `real_cal.json` | this robot's joint conversion (LeRobot degrees → sim radians), from `real.py zero` + `real.py touch` |
-| `calibration/lab_follower.json` | backup of this robot's LeRobot motor calibration (see "Using another laptop") |
+| `calibration/*.json` | backups of every arm's LeRobot motor calibration (see "Using another laptop") |
+| `wrist_camera.json` | wrist camera lens |
+| `vial_markers.png`, `vial_cap_strips.png` | ArUco markers for the vial cap (end disc, side strip); printed at 90 %, sizes in `vision.py` |
 | `touch_points.json` | raw readings from the last `real.py touch`, so the fit can be redone if a spot was mis-measured |
-| `real_runs/` | logs of every real attempt: `trials.csv` + one `.npz` per episode |
 | `zero_pose.png`, `zero_gripper.png` | the pose to hold when calibrating (whole arm; gripper close-up) |
 | `checkerboard.png`, `aruco.png` | camera calibration targets, for a paper printer at 100 % |
 
@@ -37,7 +38,7 @@ The policy never sees images. Each step it gets 30 numbers: joint angles, joint 
 | **`policy-tracked/`**: lift-v1 fine-tuned 10M steps with the tracker's view | **63** |
 | `policy-tracked/` with the self-collision guard (50 poses) | 60 |
 
-lift-v1 learned with perfect vial feedback and relies on it to recover from slips, so it drops with the tracker; fine-tuning with the tracker's view (`TrackedLiftEnv`, `train.py --task lift-tracked --resume ../archive/lift/policy`) recovers part of that. lift-v1 itself is now in `archive/lift/policy/`. Other findings that shape how the real arm is run:
+lift-v1 learned with perfect vial feedback and relies on it to recover from slips, so it drops with the tracker; fine-tuning with the tracker's view (`TrackedLiftEnv`) recovers part of that. Other findings that shape how the real arm is run:
 - **No floor clamp.** While grasping, the policy aims the tip 3–17 cm *below* the mat; pressing into the mat is how the position servos squeeze. Any floor cut success to 60–80 %, so `--floor` is off.
 - **Self-collision guard (always on).** The policy learned to lift by folding the arm until the wrist camera mount pressed on the upper arm (24 of 30 sim episodes). On the real arm that snapped the mount off. Targets that bring two robot parts within 2 cm are now refused (`SELF_MARGIN`); slow moves to HOME/PARK are refused if their path would touch.
 - **Run at full speed.** Slowing the policy down breaks it: `--max-delta 0.025` lifted 5/30 in sim, 0.035 lifted 15/30, the default 0.05 lifted 20/30.

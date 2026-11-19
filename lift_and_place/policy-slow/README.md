@@ -9,7 +9,7 @@ hand-written script at its own speed in 14 s (840-step) episodes, with the scrip
 - **Let go 3 cm above the slot floor** (`RELEASE_UP = 0.03`).
 
 Made with `robust_bc.py collect --demos 5000` (3624 kept -> `demos/place_slow.npz`), 3 copies, this is seed 0
-(run `runs/robustbc_place_slow_top_s0_20261116-070738`). The previous policy-slow is `archive/lift_and_place/policy-slow-v1/`.
+(run `runs/robustbc_place_slow_top_s0_20261116-070738`).
 
 | | previous policy-slow | this one |
 |---|---|---|

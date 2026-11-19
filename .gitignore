@@ -24,3 +24,4 @@ lift_and_place/outputs/
 oneshot/runs/**/*.mp4
 oneshot/runs/**/*.jpg
 .DS_Store
+lift/outputs/
