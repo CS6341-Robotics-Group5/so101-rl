@@ -41,6 +41,9 @@ LYING_Z = scene.MAT_TOP + 0.0158      # centre height of a vial lying on the mat
 BOARD, SQUARE = (9, 6), 0.020         # checkerboard inner corners, square size (m)
 MARKER = 0.10                         # ArUco side (m), DICT_4X4_50 id 0
 ARUCO = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+_params = cv2.aruco.DetectorParameters()
+_params.adaptiveThreshWinSizeMax, _params.adaptiveThreshConstant = 73, 3   # washed-out prints (wrist cam over the rack)
+DETECTOR = cv2.aruco.ArucoDetector(ARUCO, _params)
 MM = 0.001                            # top-down image: 1 pixel = 1 mm
 # Top-down view covers the mat, 1.5 cm in from its edges (the white lightbox floor around it would look like a vial)
 X0, X1 = scene.MAT_CENTER[0] - scene.MAT_HALF[0] + 0.015, scene.MAT_CENTER[0] + scene.MAT_HALF[0] - 0.015
@@ -182,7 +185,7 @@ def marker_corners(fwd, left, z=scene.MAT_TOP, size=MARKER):
 
 def find_marker(img, marker_id=0):
     """Pixel corners (4, 2) of ArUco marker marker_id in the image, or None if it isn't seen."""
-    corners, ids, _ = cv2.aruco.ArucoDetector(ARUCO).detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    corners, ids, _ = DETECTOR.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
     if ids is None or marker_id not in ids.ravel():
         return None
     return corners[list(ids.ravel()).index(marker_id)].reshape(4, 2)
@@ -190,7 +193,7 @@ def find_marker(img, marker_id=0):
 
 def marker_ids(img):
     """Ids of every ArUco marker (DICT_4X4_50) seen in the image."""
-    _, ids, _ = cv2.aruco.ArucoDetector(ARUCO).detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    _, ids, _ = DETECTOR.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
     return [] if ids is None else sorted(ids.ravel().tolist())
 
 
@@ -273,10 +276,11 @@ def cmd_targets(args):
 
 def cmd_intrinsics(args):
     """Lens calibration: collect still checkerboard views, fit K and dist, save them to camera.json."""
-    cap = open_camera(args.camera)
-    # the board's inner corners in its own frame (flat, z = 0, SQUARE apart): the known 3D points of every view
-    board_points = np.zeros((BOARD[0] * BOARD[1], 3), np.float32)
-    board_points[:, :2] = np.indices(BOARD).T.reshape(-1, 2) * SQUARE
+    cap = open_camera(args.camera, *args.res)
+    board, square = tuple(args.board), args.square / 1000
+    # the board's inner corners in its own frame (flat, z = 0, square apart): the known 3D points of every view
+    board_points = np.zeros((board[0] * board[1], 3), np.float32)
+    board_points[:, :2] = np.indices(board).T.reshape(-1, 2) * square
     # object_points / image_points: per kept view, the board's 3D corners and where they were seen (pixels)
     object_points, image_points, last, prev = [], [], 0, None
     print(f"Hold the checkerboard in view at different distances and tilts, pausing still at each. Collecting "
@@ -284,7 +288,7 @@ def cmd_intrinsics(args):
     while len(image_points) < args.frames:
         img = grab(cap)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        ok, corners = cv2.findChessboardCorners(gray, BOARD)
+        ok, corners = cv2.findChessboardCorners(gray, board)
         # only views where the board is held still: a moving board blurs and was the main source of error
         still = ok and prev is not None and np.abs(corners - prev).max() < 3.0
         prev = corners if ok else None
@@ -296,12 +300,14 @@ def cmd_intrinsics(args):
             image_points.append(corners)
             last = time.time()
             print(f"  view {len(image_points)}/{args.frames}")
-        cv2.drawChessboardCorners(img, BOARD, corners, ok)
+        cv2.drawChessboardCorners(img, board, corners, ok)
         cv2.imwrite(os.path.join(HERE, "calib.jpg"), img)
     height, width = gray.shape
     # square pixels and a plain lens model: with free fx/fy and k3, few views fit a wrong answer at low RMS
     # (session 2: fy = 2.1 fx, k3 = 25, vial off by 2 cm)
-    flags = cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_ASPECT_RATIO | cv2.CALIB_FIX_K3 | cv2.CALIB_ZERO_TANGENT_DIST
+    flags = cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_ASPECT_RATIO | cv2.CALIB_ZERO_TANGENT_DIST
+    if not args.wide:                  # the 120 deg wrist lens bends too much for k1, k2 alone: --wide frees k3
+        flags |= cv2.CALIB_FIX_K3
     # starting guess for K: focal length = image width (roughly a 53 deg view), centre = middle of the image
     calib = lambda objects, images: cv2.calibrateCamera(
         objects, images, (width, height), np.array([[width, 0, width / 2], [0, width, height / 2], [0, 0, 1.0]]), None,
@@ -316,6 +322,11 @@ def cmd_intrinsics(args):
     rms, K, dist, _, _ = calib([object_points[i] for i in keep], [image_points[i] for i in keep])
     print(f"{width}x{height}, focal {K[0, 0]:.0f} px, kept {len(keep)}/{len(view_errors)} views. "
           f"RMS reprojection error {rms:.2f} px (under 0.5 is good, over 1 means redo it)")
+    if args.out:                       # e.g. the wrist camera: its own file, camera.json untouched
+        with open(os.path.join(HERE, args.out), "w") as f:
+            json.dump({"K": K.tolist(), "dist": dist.ravel().tolist(), "size": [width, height], "rms": rms}, f, indent=1)
+        print(f"saved {args.out}")
+        return
     cam = load_camera() if os.path.exists(CAMERA_JSON) else {}
     save_camera({**cam, "K": K, "dist": dist.ravel(), "size": [width, height]})
     print(f"saved {CAMERA_JSON}; next: extrinsics")
@@ -456,6 +467,12 @@ def main():
         subparser = subparsers.add_parser(name)
         subparser.add_argument("--camera", type=int, default=0, help="OpenCV camera index (try 0, 1, 2)")
     subparsers.choices["intrinsics"].add_argument("--frames", type=int, default=20)
+    subparsers.choices["intrinsics"].add_argument("--res", type=int, nargs=2, default=(640, 480), metavar=("W", "H"))
+    subparsers.choices["intrinsics"].add_argument("--board", type=int, nargs=2, default=BOARD, metavar=("COLS", "ROWS"),
+                                                  help="inner corners (squares minus one) each way")
+    subparsers.choices["intrinsics"].add_argument("--square", type=float, default=1000 * SQUARE, help="square side, mm")
+    subparsers.choices["intrinsics"].add_argument("--out", help="save here instead of camera.json (e.g. wrist_camera.json)")
+    subparsers.choices["intrinsics"].add_argument("--wide", action="store_true", help="fit k3 too (wide-angle lens)")
     subparsers.choices["extrinsics"].add_argument("--marker", type=float, nargs=2, required=True,
                                                   metavar=("FWD_CM", "LEFT_CM"))
     subparsers.choices["extrinsics"].add_argument("--size", type=float, default=100 * MARKER,

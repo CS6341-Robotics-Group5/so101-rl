@@ -187,11 +187,14 @@ class RealArm:
     of a few ms, which is why the 60 Hz loop below measures its own timing."""
     realtime = True                                 # real time passes on its own: the loop must sleep to keep 60 Hz
 
-    def __init__(self, port, robot_id, limp=False):
-        """port: the USB serial device; robot_id: LeRobot calibration name; limp: torque off, to move it by hand."""
+    def __init__(self, port, robot_id, limp=False, p_gain=16):
+        """port: the USB serial device; robot_id: LeRobot calibration name; limp: torque off, to move it by hand.
+        p_gain: servo position P (LeRobot's 16; factory 32). At 16 with no I term the pan stopped ~6 deg short of
+        its target for the last 40 steps before a grasp (2026-11-19), so the jaws closed 3 cm left of the sim's."""
         from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
         self.robot = SO101Follower(SO101FollowerConfig(port=port, id=robot_id, use_degrees=True,
-                                                       disable_torque_on_disconnect=False))
+                                                       disable_torque_on_disconnect=False,
+                                                       position_p_coefficient=p_gain))
         self.robot.connect(calibrate=False)        # torque on: the arm holds where it is
         if not self.robot.is_calibrated:
             raise SystemExit(f"no LeRobot calibration for id '{robot_id}': run lerobot-calibrate first")
@@ -262,14 +265,16 @@ class HealthWatch:
     ends, so the motors can cool before the next one."""
 
     def __init__(self):
-        self.strikes, self.peak_temp, self.peak_current = 0, 0.0, 0.0
+        self.strikes, self.hot, self.peak_temp, self.peak_current = 0, 0, 0.0, 0.0
 
     def __call__(self, arm, step):
         if not arm.realtime or step % HEALTH_EVERY:       # sim arms have no sensors; read 4 times a second
             return None
         temps, currents = arm.health()
         self.peak_temp, self.peak_current = max(self.peak_temp, temps.max()), max(self.peak_current, currents[:5].max())
-        if temps.max() > TEMP_MAX:
+        # two readings in a row: a lone bad packet read 150 deg C on a cool gripper (2026-11-19) and stopped a run
+        self.hot = self.hot + 1 if temps.max() > TEMP_MAX else 0
+        if self.hot >= 2:
             return f"{ARM[temps.argmax()]} at {temps.max():.0f} deg C (limit {TEMP_MAX})"
         self.strikes = self.strikes + 1 if currents[:5].max() > CURRENT_MAX else 0   # gripper excluded: it squeezes
         if self.strikes >= HEALTH_STRIKES:

@@ -477,3 +477,66 @@ with the rack where the arm believes it, the scripted HOME ↔ PARK swing passes
 (`real.swing`): big pan turns go up (shoulder lift −0.4, elbow −0.6, wrist flex −0.6 rad), across, then down;
 closest approach on the route is now 7.0 cm in sim, the same as HOME itself. The sim preview checks placement, not
 rack contact.
+
+**Correction (same day).** The rack move above was based on a stale docstring ("training moved it ±2 / ±1 cm"):
+policy-slow trained with the rack anywhere on the mat (turned ≤ 5°, target slot 22–31 cm from the pan axis,
+`sample_place`). Both taught slots were in range (26.3 and 24.4 cm), so the two dry-run fails were ordinary policy
+misses, and moving the rack only brought it into the park swing's path. No wide retrain is needed for a movable
+rack. Next session: rack back further out, re-teach.
+
+**Rack marker read by the wrist camera (auto-teach, first try).** 4.5 cm ArUco (DICT_4X4_50 id 1) taped over slot 3;
+slot 0 re-taught at 24.7 fwd, 10.4 left (26.8 cm out). `real_place.py --marker-check` (limp arm, wrist camera on the
+marker; slot 0 = marker centre − (6, 6) cm along the rack; wrist camera pose = the sim's `wrist_cam` at the arm's
+readings). With the spec-sheet lens (102° horizontal → focal 518 px, no distortion): slot 0 1–6 cm from the teach
+across 13 free-hand angles, marker 3–10 cm above the rack top. Checkerboard lens fit (`vision.py intrinsics --camera
+1 --res 1280 720 --wide --out wrist_camera.json`, 9×6 inner corners, 23 mm, 20/25 views, 0.69 px): **focal 1027 px**,
+strong barrel distortion (k1 −0.47). At 720p the camera uses the middle of its sensor (~64° across, not 102°).
+Re-read with it (5 captures where the marker was found, `lift/wrist_captures/20261118-165239`): slot 0 within
+0.7–2.6 cm of the teach, consistently ~+1.7 fwd / +1.3 left, marker 4–6 cm low. A mount-correction fit did not
+generalise (held-out 1–4 cm, 20 px left): what remains is the arm's joint error, which differs per look angle.
+Next: read the marker from one standard look pose above the rack, so that error repeats and cancels like the teach.
+Marker detection fails when the marker is near the image edge (strong distortion) or cut off: keep it central.
+
+## Session 13 prep · 2026-11-19
+
+**Wrist-camera grasp check: not ready.** Two tries on the demo wrist videos (`so101_place_f1`, frames just before
+each grasp). (1) Wrist image warped onto the mat plane + the front camera's vial detector: vial found in 13/20, but
+its position scatters ±1.8 cm against where the jaws closed (a 3 cm thick vial a few cm from the lens is too
+sensitive to the arm's height error). (2) Pixel offset of the vial from the jaws, scaled by its 3 cm width: the
+demos give no tight "centred" target (centre column 480–580 px, spread ~1 cm; the moving jaw pushes the vial
+against the fixed one, so people aim off-centre). The target must come from the policy's own grasps. Real runs
+now record the wrist camera (`epNNN_wrist.mp4` + frame times; the episode log has `t`) as data for it.
+
+**Marker check from a fixed look pose** (`real_place.py --marker-check --look`): the arm drives itself (raised
+route) to a pose with the wrist camera aimed at the marker centre from 22 cm, ≥ 15 cm above (straight down is out of
+reach over the rack). Sim: marker at pixel (677, 377), ≥ 7 cm from the rack on the way.
+
+## Session 13 · 2026-11-19 (lab)
+
+**Marker look check.** The look-pose solver started from the arm's current pose and once found an elbow-backwards
+pose straight up (unplugged). It now always solves from HOME and refuses aim errors over 0.3 cm. The wrist camera
+saw the marker only after the ArUco threshold was loosened (`adaptiveThreshWinSizeMax` 73, constant 3: the print
+looks grey under the lightbox). Nine readings agreed to 1 mm / 0.2°, but sat 2.9 / 4.5 cm off the hand teach (the
+ruler agreed with the teach). The height was right, so the error is a sideways turn of the view (~13°): the camera
+mount or the wrist joints differ from the model. A correction saved in the look pan's frame (`--save-fix`,
+`marker_fix.json`, −1.1 / −5.2 cm) held after moving the rack 5 cm: marker vs a fresh teach agreed to 1.5 cm, about
+the teach's own spread (two teaches put a 5 cm ruler move at ~6 cm).
+
+**Taught runs (policy-slow).** The "unnatural" motion is the policy's normal reach (up, out, down with the wrist
+rolled ~135°); a sim replay from the same start matches it step for step. One run was stopped at step 90 by a single
+150 °C reading on a cool gripper: the temperature guard now needs two readings in a row. Every grasp missed left.
+In the 11:51 run the pan sat 6° short of its target for the 40 steps before closing (3 cm at the tip). I blamed the
+servo P gain (LeRobot 16, factory 32) and added `--p-gain`; P 32 tracked within 1° but shook, P 24 lagged 1.4°. The
+logs of every real run since October then showed the pan never more than ~0.5° short at P 16, so the gain was not the
+cause: something blocked the pan in that one run (likely the jaw against the vial, or the cable). Stay at P 16.
+
+**Camera vs arm on the same vial (`--vial-check`).** Wall camera reading vs the limp arm gripping the vial, at three
+spots: arm − camera = (−0.4, −1.6), (+1.7, −2.4), (−0.8, +0.9) cm (fwd, left). The disagreement is 1–3 cm and
+changes with position, so no fixed shift fixes it, and it explains much of the left misses (the arm reaches where
+the camera says; the arm puts the vial further right). The wall camera itself had not moved (`vision.py live`).
+
+**Wrist view.** The wrist camera sees the blue cap beside the jaws 40 steps before closing, so it can correct in
+time. 15 hand-posed captures (`wrist_captures/20261119-120057`: centred / ±2 cm at three vial spots) were taken at a
+different angle than the policy's approach; they will calibrate the camera on the jaw rather than serve as a target.
+
+**Next:** the wrist grasp check (pause near step 95, find the blue cap, correct the vial estimate, continue).
