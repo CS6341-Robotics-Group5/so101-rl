@@ -540,3 +540,67 @@ time. 15 hand-posed captures (`wrist_captures/20261119-120057`: centred / ±2 cm
 different angle than the policy's approach; they will calibrate the camera on the jaw rather than serve as a target.
 
 **Next:** the wrist grasp check (pause near step 95, find the blue cap, correct the vial estimate, continue).
+
+**Wrist grasp check (`real_place.py`, on in every real run that records the wrist camera).** Once between steps 45
+and 90, when the whole blue cap is in view (not cut by the image edge; the blue jaw masked by `wrist_jaw_mask.png`),
+the arm holds still 0.5 s, takes the median cap pixel of 3 frames, casts a ray from the wrist camera (pose from the
+joints) to 1 cm above the cap's centre height, and moves the tracker's vial so its cap lands there (xy; shifts over
+5 cm ignored). Camera and jaws carry the same joint error, so the correction is in the arm's own frame.
+- Sim, end to end (the real code on rendered sim wrist images; 100 validation scenes): with no errors the cap is
+  measured within 0.2–0.6 cm. Joints 2° / camera 1 cm: taught slot 26 % → **44 %** with the check (ran in 96 %);
+  3° / 2.5 cm: 13 % → **21 %** (ran in 86 %).
+- Mount calibration from the 15 hand captures was tried and dropped: the hand shifts and grip point are too loose
+  (the fit traded an 18° turn for a 29 cm grip offset; leave-one-out no better). The two cleanest centred captures
+  already match the model within 5–33 px (≲ 3 mm).
+- On today's recordings (moving, blurred frames) it would have shifted the vial 1.1–1.5 cm; whether the still frame
+  is accurate is the next real-arm test. Vials far right (cap at the image edge) get no check.
+
+**`touch` redone (13:10).** Before: the zero-only calibration (session 12) put the tip 2.0–4.4 cm off on the mat, the
+size of the misses; after: 1.2 cm rms (corrections pan −2.4°, lift −0.2°, elbow +2.1°, wrist +8.1°). The October
+policies grasped more often because `touch` had been fitted on the mat. Still missed left: at the close the arm put
+its tip 1.3 cm right of the camera's vial, yet the jaws were physically left. `touch` fits jaws-down poses; the grasp
+pose (wrist rolled ~160°, arm stretched) carries a different error. A world-frame calibration can't cover every pose.
+
+**One-time grasp check replaced by a continuous jaw-relative vial input (no retraining).** The grasp check fired once
+and under-corrected twice in a row (1.8 cm, then 0.9 cm, both in the right direction). Measured since:
+- Wrist visibility (sim, real lens, 20 scenes): the cap is in view 71 % of approach steps in every scene; the target
+  slot 0 % of the last 60 steps before release (marker 12 %). So the grasp can be jaw-relative, the place can't.
+- The existing policy's inputs already carry jaw-relative information: vial − tip. Putting the wrist camera's vial
+  (through the same joints as the tip) into the vial input every frame gives the policy what the jaws see.
+  teach_sim with that input: 69 % / 55 % (3 mm noise), 61 % / 49 % (1 cm noise), vs 26 % / 13 % (2° / 1 cm; 3° / 2.5 cm).
+  xyz matters (xy only: 45 % / 25 %), so the cap's distance is measured too.
+- `cap_in_camera`: the blue cap's direction from the blob centre, its distance from the blob's width across the vial
+  axis (3.4 cm cap; exact perspective by bisection). Sim renders, no errors: 1 mm mean error, 0.3 / 0.1 / 0.7 cm spread
+  (x, y, depth), once the colour range included the shaded side (sim V ≥ 40; real stays V ≥ 90: at 40 a colour-balance
+  shift turned the whole real frame "blue"). Half-size image, ≤ 1500 points, reused MjData: 8.4 ms per frame.
+- Real wrist videos (moving): the cap sat 2.1–3.5 cm right of the wall camera's vial in all three runs with enough
+  frames (spread 0.8–2.4 cm), the way every grasp missed.
+- **Sim end to end** (the real code on rendered wrist frames every 2nd step, taught slot, 100 scenes): no errors 62 %;
+  2° / 1 cm **55 %** (taught only 26 %); 3° / 2.5 cm **40 %** (13 %). Frames used per episode ~36–46; none in 0 / 4 / 21 %.
+
+**SmolVLA on follower 1: 2/2 placed.** `yfshaikh/smolvla_place_f1` (continued from the follower-2 model on the 50
+follower-1 demos, 20k steps, ended 2026-11-18 19:56; on the lab machine in `~/outputs/smolvla_place_f1/`, no time
+stamp) uploaded and run from the laptop with `lerobot-rollout` (commands in `docs/3-foundation-model/README.md`).
+- Rack realigned to the demos without a marker: `vision.py detect` on demo 0's first front frame (today's
+  `camera.json`) gives the corner at 19.6 fwd / 8.8 left, 1.1°; the rack was at 19.4 / 7.6, slid to 19.4 / 8.7, 1.2°.
+  The 23.5 / 8.8 noted in session 12 used an older calibration. ArUco sticker removed. Arm posed by hand near
+  demo 0's start (pan −78, lift −11, elbow 28, wrist −3, roll 77).
+- Dry runs (no tube, cap 2°/step): 10 s barely moved (first inference on MPS ~15 s); 30 s reached, closed, turned
+  to the rack.
+- Trial 1: tube ~23.1 fwd / −4.4 left, lengthwise, cap away (demo 0's spot): **placed** in slot 0, grasped mid-tube.
+- Trial 2: another spot, tube angled: **placed**. The wrist roll stopped short of the tube's angle; the tube still
+  fell between the jaws and the closing jaws turned it straight (lucky).
+- First end-to-end place from a learned policy on follower 1, with no camera or joint calibration in the loop.
+  The RL policies depend on two conversions, camera → metres (`camera.json`, 1–3 cm off by `--vial-check`) and sim
+  angles → real joints (`touch`, 1.2 cm rms at best, worse in the grasp pose), and every error in them is a miss.
+  SmolVLA maps pixels to this arm's own LeRobot joint numbers, learned on the same camera and arm, so those errors
+  were already in every demo. The price: it breaks if the camera, rack or LeRobot calibration changes after the
+  demos, and it needs real demos per arm (table in `docs/3-foundation-model/README.md`).
+
+**Continuous wrist input on the real arm: unsafe, now opt-in (`--wrist-vial`).** Two runs (13:45, 13:48; vial only
+~8 cm right of the base, close to the rack, where half the previews failed). In the second, at step 45 one wrist
+frame moved the vial 4.6 cm left (toward the rack) and 3.7 cm *below the mat*; the cap then left the view, the bad
+value stuck, and the arm hit the rack (unplugged). The depth from the cap's width is biased on the real camera: the
+scale that would put the cap on the mat is 0.74–0.89 per run (± 0.05–0.08 within a run), i.e. 1.5–3 cm at ~18 cm.
+Sim had it at 0.7 cm; the real blob is narrower (likely the darker rim falls outside the colour range). The real
+videos had already shown the cap ~2 cm low; I missed it. Width-based depth isn't good enough on this camera.

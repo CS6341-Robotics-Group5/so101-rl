@@ -15,6 +15,8 @@ fails. Plan and comparison with the other directions: [../directions.md](../dire
 | Dataset | `yfshaikh/so101_place` on Hugging Face (private), LeRobot v3.0, 30 episodes, 18,351 frames |
 | Training | Started 2026-11-12 on the lab GPU machine (2× RTX 6000 Ada, GPU 1): `smolvla/train.sh` settings, batch 64, 20k steps planned (~5.8 h at 1.04 s/step), checkpoints every 2,500 steps in `outputs/smolvla_place/checkpoints/`, log `~/smolvla_place.log` |
 | Real-arm test | First test 2026-11-13 on the new follower, from the laptop: reaches and grasps, does not place yet (below) |
+| **Follower 1 model** | `yfshaikh/smolvla_place_f1` (private): continued from the model above on `yfshaikh/so101_place_f1` (50 demos on follower 1 with leader 1, 2026-11-17, 31,320 frames), 20k steps (5 h 54 min, ended 2026-11-18 19:56). Lab machine: `~/outputs/smolvla_place_f1/`, log `~/smolvla_place_f1.log` |
+| **Follower 1 test** | 2026-11-19: **2/2 placed** end to end (below) |
 
 Cameras: SmolVLA's base model expects `camera1-3`; front → camera1, wrist → camera2, camera3 left empty
 (`--policy.empty_cameras=1`).
@@ -39,6 +41,39 @@ What this says:
 - Motion was not fast: the per-step cap never looked like the limit.
 
 ### Running it (laptop)
+
+**Follower 1 (`lab_follower`, model `yfshaikh/smolvla_place_f1`), the current setup:**
+
+1. Rack at the demos' spot. Remove the ArUco sticker from the rack (not in the demos). In the `so101-rl` env,
+   `cd lift && uv run python vision.py live --camera 0` (yellow mat outline must sit on the mat, else the camera
+   moved), then `uv run python vision.py detect --camera 0` and slide the rack until it prints the near-right corner
+   at **19.6 fwd / 8.8 left (±0.3), turned ~1°**. That is demo 0's first frame run through today's `camera.json`; the
+   ledger's 23.5 / 8.8 came from an older calibration. "Left" is toward the front camera.
+2. Cameras: `lerobot-find-cameras opencv`; 0 = front, 1 = wrist (jaws in its picture in
+   `outputs/captured_images/`).
+3. Start pose: pose the limp arm by hand near demo 0's start (LeRobot degrees: pan −78, lift −11, elbow 28, wrist
+   flex −3, roll 77, gripper 11; demos span pan −88..−67, lift −31..3, elbow 10..44, wrist flex −10..7, roll 75..93,
+   gripper 3..16). Or teleop with leader 1 (`--teleop.id=lab_leader1`), which prints the joint values.
+4. Tube lying on the mat inside the demo area; target is slot 0 (all demos).
+5. Dry run with no tube (`max_relative_target=2`, `--duration=30`: the first ~15 s is model warm-up), then real runs
+   (`max_relative_target=5`, `--duration=45`). Hand on the power.
+
+```
+source ~/smolvla/bin/activate
+lerobot-rollout --strategy.type=base --policy.path=yfshaikh/smolvla_place_f1 \
+  --robot.type=so101_follower --robot.id=lab_follower --robot.port=/dev/tty.usbmodem5A7A0563651 \
+  --robot.cameras='{front: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}, wrist: {type: opencv, index_or_path: 1, width: 640, height: 480, fps: 30}}' \
+  --robot.max_relative_target=5 \
+  --rename_map='{"observation.images.front": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}' \
+  --task="Pick up the tube and place it upright in the rack" \
+  --duration=45 --display_data=true
+```
+
+Don't run `lerobot-calibrate` on `lab_follower` or `lab_leader1`: the model learned their joint numbers.
+Uploading a new checkpoint (lab machine; the output dir has no timestamp if `train.sh` predates the stamp):
+`hf upload yfshaikh/smolvla_place_f1 ~/outputs/smolvla_place_f1/checkpoints/last/pretrained_model --private`.
+
+**Follower 2 (`lab_follower2`, model `yfshaikh/smolvla_so101_place`), first setup:**
 
 ```
 uv venv ~/smolvla && source ~/smolvla/bin/activate
@@ -69,14 +104,43 @@ lerobot-rollout \
   camera with all 30 episodes; episode 0 is the first 20.8 s). Replay one with
   `lerobot-replay --robot.type=so101_follower --robot.id=lab_follower2 --robot.port=... --dataset.repo_id=yusuf/so101_place_20261110_133722 --dataset.episode=0`.
 
+## Follower 1 test (2026-11-19)
+
+Model `yfshaikh/smolvla_place_f1`, started by hand near the demos' start pose, rack realigned to the demos (below),
+`max_relative_target=5`, 45 s.
+
+| Tube | What happened |
+|---|---|
+| none, 10 s dry run (cap 2) | Barely moved: the first inference on the Mac (MPS) takes ~15 s, so only one step ran |
+| none, 30 s dry run (cap 2) | Reached toward a spot, closed, turned toward the rack |
+| ~23 fwd / −4 left, lengthwise (cap away), as in demo 0 | **Placed**, slot 0; grasped mid-tube |
+| Another spot, tube angled | **Placed**. The wrist did not roll all the way to the tube's angle; the tube still fell between the jaws and was turned straight by the closing jaws (some luck) |
+
+### Why this policy is not hurt by camera or joint calibration, and the RL policies are
+
+| | RL policies (`lift/`, `lift_and_place/`) | SmolVLA |
+|---|---|---|
+| Trained in | Simulation: true positions in metres, true joint angles | Real demos on this arm, with this camera |
+| Sees the tube as | A position in metres, computed from the camera via `camera.json` | Raw pixels from the front and wrist cameras |
+| Commands | Sim joint angles, converted to the real arm through `real_cal.json` / `touch` | This arm's own LeRobot joint numbers, as recorded in the demos |
+| Camera calibration error | Becomes a tube-position error (1–3 cm measured, session 13) | Not used: pixels go straight to joint commands |
+| Joint offset error | The tip lands somewhere else than the sim says (2–4 cm before `touch`) | Same offset in the demos and at rollout, so it cancels |
+
+The RL policies are only as good as two conversions: camera → metres and sim angles → real joints. Every error in
+either one is a miss on the real arm, and those errors change with pose and position, so no single correction
+removes them (session 13). SmolVLA never makes either conversion: it learned "this image → these joint numbers"
+on the same camera and the same arm, so whatever is off in their calibration was already off in every demo.
+
+What it needs instead: nothing may change between the demos and the rollout. Moving the camera or the rack, or
+re-running `lerobot-calibrate`, breaks it the way a calibration error breaks the RL policies. The cost is data: 50
+teleop demos per arm and setup, where the RL policies train in sim for free.
+
 ## Next steps
 
-1. Record a new set on the **old follower** (`lab_follower`), once its shoulder-lift servo is replaced: 50 or more
-   demos, at least half with the tube sideways or angled, the same grip point (mid-tube) every time, every episode
-   from the pose the policy will be started from, cameras fixed.
-2. Continue training from the current checkpoint on the new demos (no need to start over), and note the step count.
+1. ~~Record 50 demos on follower 1 and continue training~~ (done: `smolvla_place_f1`, 2/2 placed).
+2. Test more fixed tube spots (sideways, near the edges of the demo area) and log each one; the wrist roll falling
+   short of the tube's angle is the first weakness to watch.
 3. Add torque / current limits on the arm joints before longer runs.
-4. Test on fixed tube spots and log each attempt, so failures can guide the next demos.
 
 ## Stopping and resuming training (lab machine)
 
