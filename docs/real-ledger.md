@@ -604,3 +604,17 @@ value stuck, and the arm hit the rack (unplugged). The depth from the cap's widt
 scale that would put the cap on the mat is 0.74–0.89 per run (± 0.05–0.08 within a run), i.e. 1.5–3 cm at ~18 cm.
 Sim had it at 0.7 cm; the real blob is narrower (likely the darker rim falls outside the colour range). The real
 videos had already shown the cap ~2 cm low; I missed it. Width-based depth isn't good enough on this camera.
+
+**ArUco cap markers (printed at 90 %: end 18 mm ids 10–17, side strips 10.8 mm ids 20–47), afternoon 2026-11-19.**
+- `--vial-look`: the arm looks down at the cap from 20 cm (pose solved from HOME), reads the markers, and replaces
+  the wall camera's vial with the wrist's xy. The wall camera is still needed to know where to look.
+- `--vial-mat` (vial placed by hand, measured): wall camera −0.5 / −1.2 cm when it found the right cap end;
+  +1.8 / −0.4 when it took the clear end for the cap (the marker strip hides the blue; `--cap DEG` overrides).
+  Wrist +1.5 / +0.5 cm in xy but **z 3.8–4.7 cm low**, likely the camera's mount tilt vs the model (~13°): height
+  not used. Both cameras agree with the tape measure within ~1.5 cm, so the ~3 cm grasp misses are the arm's
+  forward kinematics in the grasp pose (wrist rolled ~160°, arm stretched), not the cameras.
+- Run 15:39 (`--taught --vial-look --cap 0`): stopped at step 76, tip still 6.5 cm above the vial and 3.1 cm left.
+  Sim replay of the same scene: the real arm follows the sim's path 5–10 steps behind (left of it mid-curve).
+- 16:45–16:47, four runs logged nothing: wall camera "no vial found". The vial lay across two tape strips; with no
+  blue, the fallback picks the most elongated bright blob, and vial + tape made a cross (ratio 1.9 < 2.0).
+  Keep the vial on bare mat, ≥ 2 cm from tape.

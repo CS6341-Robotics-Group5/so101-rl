@@ -107,15 +107,18 @@ class Guard(real.SelfGuard):
 
 
 def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None,
-              stop_after=None):
+              stop_after=None, wrist=None):
     """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, STEPS steps, and one grasp try.
     tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
     not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial).
     stop_after: run only the first stop_after policy steps, then hold (a short, watched test on the real arm).
+    wrist: a WristRecorder: until the grasp, every new wrist frame that shows the whole cap sets the vial input
+    (wrist_vial: jaw-relative, so joint error cancels).
     Returns the per-step log (joint angles, targets, actions, vial estimate, loop time) as arrays."""
     kin, guard, tracker, watch = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm), real.HealthWatch()
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
+    recent, last_frame, wrist_frames, start_vial = [], None, 0, np.array(vial[0], float)
     log = {k: [] for k in ("q", "target", "action", "vial", "dt", "t")}
     LIVE_LOG.clear()
     LIVE_LOG.update(log)                     # same lists: main() saves them if this episode dies (e.g. unplugged)
@@ -123,6 +126,15 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
         for step in range(STEPS if stop_after is None else min(STEPS, stop_after)):
             step_start = time.perf_counter()
             joint_angles = arm.read()
+            recent = recent[-10:] + [(step_start, joint_angles)]
+            if wrist is not None and tracker.rel is None and wrist.latest is not None and wrist.latest[0] != last_frame:
+                last_frame, img = wrist.latest
+                frame_q = min(recent, key=lambda r: abs(r[0] - last_frame))[1]   # joints when the frame was taken
+                seen = wrist_vial(img, frame_q, tracker.axis)
+                if (seen is not None and np.linalg.norm((seen - start_vial)[:2]) < WRIST_MAX
+                        and abs(seen[2] - vision.LYING_Z) < WRIST_DZ):
+                    tracker.pos[:] = seen
+                    wrist_frames += 1
             problem = watch(arm, step)              # servo temperature / current (real arm only; see real.HealthWatch)
             if problem:
                 arm.write(np.r_[joint_angles[:5], target[5]])   # hold where it is: the servos stop pushing
@@ -167,9 +179,134 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
                 time.sleep(max(0, real.DT / real.SPEED - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
+    if wrist is not None:
+        moved = 100 * (tracker.pos - start_vial) if wrist_frames else np.zeros(3)
+        print(f"  wrist camera: vial set from {wrist_frames} frames; last {moved[0]:+.1f} fwd {moved[1]:+.1f} left "
+              f"{moved[2]:+.1f} up (cm) from the wall camera's")
     if arm.realtime:
         print(f"  {watch.report()}")
     return {k: np.array(v) for k, v in log.items()}
+
+
+# Jaw-relative vial input (2026-11-19). Every grasp missed 1-4 cm left: the wall camera's vial and the arm's own idea of
+# its jaws disagree by 1-3 cm (joint calibration; varies over the mat). The wrist camera rides on the jaws, so the cap
+# it sees, put into the arm's frame through the same joints, carries the arm's own error: the policy's "vial - tip"
+# becomes what the jaws actually see. Sim (100 scenes, joints 2 deg / camera 1 cm; 3 deg / 2.5 cm): wall camera +
+# taught slot 26 % / 13 %; jaw-relative vial every frame 69 % / 55 % (3 mm noise), 61 % / 49 % (1 cm noise). On today's
+# real wrist videos the cap sat 2-4 cm right of the wall camera's vial in every run, the way the grasps missed.
+CAP_ALONG = scene.VIAL_L / 2 + 0.0083   # vial centre -> cap centre, along the axis (m)
+WRIST_MAX = 0.06                        # a vial further than this from the wall camera's is a wrong reading: ignored
+WRIST_DZ = 0.02                         # ... or one more than this above / below the mat (the colour version once put
+                                        # the vial 3.7 cm under the mat and pulled the arm into the rack)
+CAP_C = CAP_ALONG                       # vial centre -> cap centre
+CAP_END = scene.VIAL_L / 2 + 2 * 0.0083   # vial centre -> the cap's flat end
+
+
+def _square(side):
+    h = side / 2
+    return np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]])
+
+
+def wrist_vial(img, joint_angles, axis, per_marker=None):
+    """The vial's centre in the arm's frame from the ArUco markers on its cap (vision.py targets: ids 10-17 on the flat
+    end, 20-47 on the strip around the side), or None. Each marker's pose (solvePnP on its 4 corners) -> the vial
+    centre; the camera pose comes from joint_angles through the same model as the tip, so joint error cancels in
+    vial - tip. axis: the vial's direction toward the cap (wall camera), only to pick a side marker's sign.
+    Why markers: the cap's colour blob gave its distance 1.5-3 cm off on the real camera (2026-11-19)."""
+    cv2 = vision.cv2
+    corners, ids, _ = vision.DETECTOR.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    if ids is None:
+        return None
+    position, rotation = wrist_cam_pose(joint_angles)
+    found = []
+    for four, marker_id in zip(corners, ids.ravel()):
+        if not 10 <= marker_id <= 47 or 18 <= marker_id <= 19:
+            continue
+        end = marker_id < 20
+        ok, rvec, tvec = cv2.solvePnP(_square(vision.VIAL_MARKER if end else vision.CAP_STRIP_MARKER),
+                                      four.reshape(4, 2).astype(float), WRIST_K, WRIST_DIST,
+                                      flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        if not ok:
+            continue
+        marker_axes = rotation @ cv2.Rodrigues(rvec)[0]
+        centre, normal = position + rotation @ tvec.ravel(), marker_axes[:, 2]
+        if normal @ (position - centre) < 0:            # the marker faces the camera: its normal points outward
+            normal = -normal
+        if end:                                          # on the flat end: the vial lies straight behind it
+            found.append(centre - CAP_END * normal)
+        else:                                            # on the side: in to the cap's axis, then back to the centre
+            # along the vial: whichever in-plane marker axis lines up with the wall camera's (taping-proof), signed
+            along = max(marker_axes[:, 0], marker_axes[:, 1], key=lambda a: abs(a @ axis))
+            along = along * np.sign(along @ axis)
+            found.append(centre - 0.017 * normal - CAP_C * along)
+        if per_marker is not None:                       # (id, vial from this marker, distance): for --vial-look's report
+            per_marker.append((int(marker_id), found[-1], float(np.linalg.norm(tvec))))
+    return np.mean(found, axis=0) if found else None
+
+
+def compare_cameras(arm, wall, args, cam_state):
+    """--vial-mat FWD LEFT CAP_DEG: the vial placed by hand at a measured spot (cm from the mat's near edge / centre
+    line, as real.py touch's spots, where the arm is good to ~1.2 cm). Prints the wall camera's and the wrist camera's
+    vial against it; no policy run."""
+    fwd, left, heading = args.vial_mat
+    truth = np.array([real.MAT_EDGE + fwd / 100, left / 100, vision.LYING_Z])
+    axis = np.array([np.cos(np.radians(heading)), np.sin(np.radians(heading)), 0.0])
+    show = lambda name, p: print(f"  {name:12s} {100 * (p[0] - real.PAN_XY[0]):5.1f} fwd {100 * p[1]:5.1f} left "
+                                 f"{100 * p[2]:4.1f} up | minus truth: {100 * (p[0] - truth[0]):+.1f} fwd "
+                                 f"{100 * (p[1] - truth[1]):+.1f} left {100 * (p[2] - truth[2]):+.1f} up (cm)")
+    show("truth", truth)
+    if wall is None:
+        print("  wall camera: no vial found")
+    else:
+        show("wall camera", wall[0])
+        print(f"  wall camera cap direction {np.degrees(np.arctan2(wall[1][1], wall[1][0])):.0f} deg (truth {heading:.0f})")
+    wrist = look_at_vial(arm, (truth, axis), cam_state, args.wrist, full=True)
+    if wrist is not None:
+        show("wrist camera", wrist[0])
+
+
+def look_at_vial(arm, vial, cam_state, wrist_index, full=False):
+    """--vial-look: one reading of the vial from the cap's ArUco markers, from a still look pose above it (like the rack
+    marker check), in the arm's own frame. Returns the new (pos, axis), or None (skip the episode). The camera can't
+    see the cap during policy-slow's approach (2026-11-19: markers read in 1 of 79 frames), so it looks first."""
+    if "wrist" not in cam_state:
+        cam_state["wrist"] = vision.open_camera(wrist_index, *WRIST_SIZE)
+    pos, axis = vial
+    pose, miss = look_pose(pos + CAP_C * axis, [*real.HOME[:5], arm.read()[5]], distance=0.20)
+    print(f"  vial look: pose {np.round(pose[:5], 2)} (aim error {100 * miss:.1f} cm)")
+    if miss > 0.003:
+        print("  vial look: odd pose, not moving; skipping")
+        return None
+    input("  vial look: hands clear, Enter: the arm looks at the vial (raised route) ")
+    real.swing(arm, [*real.HOME[:5], arm.read()[5]])
+    real.swing(arm, pose)
+    time.sleep(0.5)                                     # still: sharp frames
+    markers = []
+    found = [v for v in (wrist_vial(vision.grab(cam_state["wrist"]), arm.read(), axis, markers) for _ in range(5))
+             if v is not None]
+    if not found:
+        vision.cv2.imwrite(os.path.join(HERE, "wrist_seen.jpg"), vision.grab(cam_state["wrist"]))
+    real.to_park(arm)
+    if not found:
+        print("  vial look: no cap marker seen (wrist_seen.jpg); skipping")
+        return None
+    for marker_id in sorted({m[0] for m in markers}):     # each marker's own answer: a size mismatch shows up here
+        mine = [m for m in markers if m[0] == marker_id]
+        d = 100 * (np.median([m[1] for m in mine], axis=0) - pos)
+        print(f"    marker {marker_id} ({'end' if marker_id < 20 else 'side'}, {100 * np.median([m[2] for m in mine]):.0f} cm away): "
+              f"vial {d[0]:+.1f} fwd {d[1]:+.1f} left {d[2]:+.1f} up")
+    seen = np.median(found, axis=0)
+    fwd, left, up = 100 * (seen - pos)
+    print(f"  vial look: {len(found)}/5 frames; vial {fwd:+.1f} fwd {left:+.1f} left {up:+.1f} up (cm) from the wall camera's"
+          " (height not used: the vial lies on the mat)")
+    if full:                                             # --vial-mat: the raw reading, height included
+        return seen, axis
+    if np.linalg.norm((seen - pos)[:2]) > WRIST_MAX:
+        print("  vial look: too far from the wall camera's: not trusted; skipping")
+        return None
+    # ponytail: xy only. Height came out 3.8 cm low (2026-11-19), likely the wrist camera's mount tilt vs the model;
+    # a hand-eye calibration of the camera on the jaw would let the height (and a better xy) through
+    return np.r_[seen[:2], pos[2]], axis
 
 
 def taught_top(calibration):
@@ -246,7 +383,7 @@ class WristRecorder(threading.Thread):
 
     def __init__(self, cap, path):
         super().__init__(daemon=True)
-        self.cap, self.path, self.times, self.stop = cap, path, [], threading.Event()
+        self.cap, self.path, self.times, self.stop, self.latest = cap, path, [], threading.Event(), None
         self.start()
 
     def run(self):
@@ -256,6 +393,7 @@ class WristRecorder(threading.Thread):
             if not ok:
                 continue
             self.times.append(time.perf_counter())
+            self.latest = (self.times[-1], img)     # for the jaw-relative vial (run_place)
             if video is None:
                 video = vision.cv2.VideoWriter(self.path, vision.cv2.VideoWriter_fourcc(*"mp4v"), 30,
                                                (img.shape[1], img.shape[0]))
@@ -269,10 +407,13 @@ class WristRecorder(threading.Thread):
         np.save(self.path.replace(".mp4", "_t.npy"), np.array(self.times))
 
 
+_CAM_DATA = mujoco.MjData(real.MODEL)
+
+
 def wrist_cam_pose(joint_angles):
     """World pose (position, rotation with columns x right / y down / z forward, as OpenCV) of the wrist camera
     where the arm believes it is, at these joint angles (sim rad)."""
-    data = mujoco.MjData(real.MODEL)
+    data = _CAM_DATA                        # reused: a new MjData costs ~3 ms (this runs every wrist frame)
     data.qpos[:6] = joint_angles
     mujoco.mj_kinematics(real.MODEL, data)
     mujoco.mj_comPos(real.MODEL, data)
@@ -412,6 +553,10 @@ def main():
     parser.add_argument("--torque", type=float, default=real.ARM_TORQUE, help="arm servos' torque cap, 0-1")
     parser.add_argument("--rack", type=float, nargs=2, metavar=("FWD_CM", "LEFT_CM"),
                         help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
+    parser.add_argument("--cap", type=float, help="the cap's direction (deg; 0 = away from the robot, 90 = left), overriding the wall camera's")
+    parser.add_argument("--vial-mat", type=float, nargs=3, metavar=("FWD", "LEFT", "CAP_DEG"), help="no run: score the wall and wrist cameras against a vial placed by hand: centre cm forward of the mat's near edge, cm left of its centre line (as real.py touch's spots), cap direction (0 = away from the robot, 90 = left)")
+    parser.add_argument("--vial-look", action="store_true", help="before each run, the arm looks at the vial's cap markers from above and takes the vial from them (arm's own frame)")
+    parser.add_argument("--wrist-vial", action="store_true", help="vial input from the wrist camera until the grasp (the ArUco markers on the cap; test a run without it first: analyse its wrist video)")
     parser.add_argument("--vial-check", action="store_true", help="limp arm: the wall camera's vial vs where the arm says it is when gripping it")
     parser.add_argument("--marker-check", action="store_true", help="limp arm: slot 0 from the rack marker in the wrist camera, vs the taught one")
     parser.add_argument("--save-fix", action="store_true", help="with --marker-check --look: save the mean marker-vs-taught offset as the marker fix")
@@ -462,6 +607,14 @@ def main():
                     real.to_park(arm)
                 input(f"\nEpisode {ep}: vial on the right half, rack on its mark, hands clear, then Enter. ")
                 vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
+                if args.cap is not None and vial is not None:   # the camera may flip the cap end (marker strip hides the blue)
+                    old = vial[1]
+                    vial = (vial[0], np.array([np.cos(np.radians(args.cap)), np.sin(np.radians(args.cap)), 0.0]))
+                    if old @ vial[1] < 0:           # the camera took the other end for the cap: its centre shifted the other way
+                        vial = (vial[0] - 2 * vision.CAP_SHIFT * vial[1], vial[1])   # detect_vial: centre - CAP_SHIFT * axis
+                if args.vial_mat:                   # a hand-measured vial: score both cameras against it, no run
+                    compare_cameras(arm, vial, args, cam_state)
+                    continue
                 if vial is None:
                     print("no vial found; skipping")
                     continue
@@ -482,6 +635,10 @@ def main():
                     # the same camera-vs-arm shift, measured at the rack, applied to the vial (2026-11-18: the first
                     # taught run reached ~3 cm left of the vial, as the camera's slot was 2.3 cm left of the taught one)
                     vial = (vial[0] + np.r_[(top - camera_top)[:2], 0], vial[1])
+                if args.vial_look and not args.dry_run:
+                    vial = look_at_vial(arm, vial, cam_state, args.wrist)
+                    if vial is None:
+                        continue
                 # PAN_XY: the shoulder-pan axis, so these read as cm forward / left of the arm's base
                 rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
                 print(f"episode {ep}: {real.describe(*vial)}; rack corner {rack_fwd:.1f} fwd {rack_left:.1f} left, "
@@ -521,7 +678,7 @@ def main():
                 snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
                     os.path.join(out, f"ep{ep:03d}_pause_step{step}.jpg"), rec.frames[-1])
             log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, args.tip_dz / 100, args.pause_release,
-                            snap, args.stop_after)
+                            snap, args.stop_after, wrist_rec if args.wrist_vial else None)
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
             if not sim_arm and len(log["q"]) < STEPS:   # stopped early (--stop-after, Ctrl-C, missed grasp): wait for a person
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)

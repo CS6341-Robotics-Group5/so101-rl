@@ -1,6 +1,6 @@
 """C920 -> vial pose on the mat, in the robot's frame.
 
-  uv run python vision.py targets                         # checkerboard.png + aruco.png: print at 100 % scale
+  uv run python vision.py targets                         # checkerboard, aruco, vial_markers, vial_cap_strips .png: print at 100 %
   uv run python vision.py intrinsics --camera 0           # move the checkerboard around in view: lens calibration
   uv run python vision.py extrinsics --camera 0 --marker 20 15   # ArUco flat on the mat, centre 20 cm forward of
                                                           # the base axis and 15 cm left of it, top edge facing away
@@ -40,6 +40,10 @@ LYING_Z = scene.MAT_TOP + 0.0158      # centre height of a vial lying on the mat
 # (Warping at the vial's centre height, not the mat's, keeps its axis in place: a 45 deg view shifts higher points.)
 BOARD, SQUARE = (9, 6), 0.020         # checkerboard inner corners, square size (m)
 MARKER = 0.10                         # ArUco side (m), DICT_4X4_50 id 0
+# the printed sizes: 2026-11-19 the printer scaled to 90 % (20 -> 18 mm), so these are 0.9 x the design (12 / 20 mm).
+# The detector needs the real black-square size; `targets` also prints at these, so a reprint at 100 % stays consistent.
+CAP_STRIP_MARKER = 0.0108             # ArUco side (m) on the cap-side strips (vial_cap_strips.png), ids 20+
+VIAL_MARKER = 0.018                   # ArUco side (m) for the vial cap's flat end (3.4 cm across), DICT_4X4_50 ids 10+
 ARUCO = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 _params = cv2.aruco.DetectorParameters()
 _params.adaptiveThreshWinSizeMax, _params.adaptiveThreshConstant = 73, 3   # washed-out prints (wrist cam over the rack)
@@ -151,7 +155,16 @@ def detect_vial(img, cam, z=LYING_Z):
             if cap_count > best_cap:
                 best, best_cap = label, cap_count
     if best is None or best_cap < 30:
-        return None
+        # no blue: the cap may be wrapped in a white ArUco strip (2026-11-19). Take the most elongated vial-sized blob
+        best, best_cap, best_ratio = None, 0, 2.0
+        for label in range(1, n_labels):
+            if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1]:
+                r, c = np.nonzero(labels == label)
+                ev = np.linalg.eigvalsh(np.cov(np.c_[c, r].T.astype(float)))
+                if ev[1] / max(ev[0], 1e-6) > best_ratio ** 2:
+                    best, best_ratio = label, np.sqrt(ev[1] / ev[0])
+        if best is None:
+            return None
     rows, cols = np.nonzero(labels == best)                   # pixel coordinates (v = row, u = column)
     pixels = np.column_stack([cols, rows]).astype(float)      # as (u, v) points
     centre = pixels.mean(0)
@@ -159,8 +172,21 @@ def detect_vial(img, cam, z=LYING_Z):
     # (eigh returns eigenvalues in ascending order, so column 1 is the long axis, column 0 the short one)
     eigenvalues, eigenvectors = np.linalg.eigh(np.cov((pixels - centre).T))
     long_axis = eigenvectors[:, 1]                            # long axis (pixels)
-    cap_rows, cap_cols = np.nonzero(cap & (labels == best))
-    if (np.array([cap_cols.mean(), cap_rows.mean()]) - centre) @ long_axis < 0:
+    if best_cap >= 30:
+        cap_rows, cap_cols = np.nonzero(cap & (labels == best))
+        cap_side = (np.array([cap_cols.mean(), cap_rows.mean()]) - centre) @ long_axis
+    else:   # no blue cap (wrapped in an ArUco strip): the cap end is the one with black marker squares inside the
+            # vial's outline; the clear conical end has none. (Width failed: the black squares drop out of the mask.)
+        grid = np.indices(hsv.shape[:2])[::-1].reshape(2, -1).T.astype(float)        # every top-down pixel (u, v)
+        g = grid - centre
+        along = g[:, 0] * long_axis[0] + g[:, 1] * long_axis[1]
+        across = np.abs(g[:, 0] * eigenvectors[0, 0] + g[:, 1] * eigenvectors[1, 0])
+        d = pixels - centre
+        half = np.ptp(d[:, 0] * long_axis[0] + d[:, 1] * long_axis[1]) / 2       # (no matmul: numpy's macOS warnings)
+        dark = hsv[..., 2].reshape(-1) < 70
+        inside = (across < 12) & (np.abs(along) < half)                                # 12 mm: within the body's radius
+        cap_side = np.count_nonzero(dark & inside & (along > half / 2)) - np.count_nonzero(dark & inside & (along < -half / 2))
+    if cap_side < 0:
         long_axis = -long_axis                                # point it at the cap
     x, y, _ = TOP @ [*centre, 1]                              # top-down pixel -> robot-frame metres
     axis = TOP[:2, :2] @ long_axis                            # a direction: rotate/scale only, no offset
@@ -269,6 +295,41 @@ def cmd_targets(args):
     border = to_pixels(0.01)                                  # 1 cm white margin: ArUco needs a light border
     cv2.imwrite(os.path.join(HERE, "aruco.png"),
                 cv2.copyMakeBorder(marker, border, border, border, border, cv2.BORDER_CONSTANT, value=255))
+    # vial cap markers: a letter page (300 dpi) of 20 mm and 16 mm markers, each in a 34 mm circle (the cap's end)
+    page = np.full((3300, 2550), 255, np.uint8)
+    cell = to_pixels(0.045)
+    for row, (side, ids) in enumerate([(VIAL_MARKER, range(10, 14)), (VIAL_MARKER, range(14, 18)),
+                                       (0.016, range(10, 14)), (0.016, range(14, 18))]):
+        for col, marker_id in enumerate(ids):
+            cx, cy = to_pixels(0.02) + col * cell + cell // 2, to_pixels(0.025) + row * (cell + to_pixels(0.008)) + cell // 2
+            cv2.circle(page, (cx, cy), to_pixels(0.017), 170, 2)          # cut line: the cap's end, 34 mm
+            m = cv2.aruco.generateImageMarker(ARUCO, marker_id, to_pixels(side))
+            page[cy - m.shape[0] // 2:cy - m.shape[0] // 2 + m.shape[0], cx - m.shape[1] // 2:cx - m.shape[1] // 2 + m.shape[1]] = m
+            cv2.putText(page, f"{marker_id} / {side * 1000:.0f}mm", (cx - to_pixels(0.016), cy + to_pixels(0.022)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, 0, 2)
+    bar_y = page.shape[0] - to_pixels(0.03)                               # 5 cm scale bar: check the print size
+    page[bar_y:bar_y + 12, to_pixels(0.02):to_pixels(0.07)] = 0
+    cv2.putText(page, "50 mm: measure this after printing (must be exactly 50 mm)", (to_pixels(0.08), bar_y + 12),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
+    cv2.imwrite(os.path.join(HERE, "vial_markers.png"), page)
+    # cap side strips: wrap one around the cap's side (10.7 cm around, 16.6 mm tall); 4 markers, 1/4 turn apart, so
+    # one faces the wrist camera whatever way the vial lies (sim: readable 40-57 % of approach steps, every scene)
+    page = np.full((3300, 2550), 255, np.uint8)
+    length, height, side = to_pixels(2 * np.pi * 0.017), to_pixels(0.0166), to_pixels(CAP_STRIP_MARKER)
+    for strip in range(7):                                  # ids 20-47 (DICT_4X4_50 stops at 49)
+        x0, y0 = to_pixels(0.02), to_pixels(0.02) + strip * to_pixels(0.03)
+        cv2.rectangle(page, (x0, y0), (x0 + length, y0 + height), 170, 2)          # cut line: the strip
+        for k in range(4):
+            m = cv2.aruco.generateImageMarker(ARUCO, 20 + 4 * strip + k, side)
+            cx = x0 + (2 * k + 1) * length // 8
+            page[y0 + (height - side) // 2:y0 + (height - side) // 2 + side, cx - side // 2:cx - side // 2 + side] = m
+        cv2.putText(page, f"ids {20 + 4 * strip}-{23 + 4 * strip}", (x0 + length + to_pixels(0.005), y0 + height // 2 + 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, 0, 2)
+    bar_y = page.shape[0] - to_pixels(0.03)
+    page[bar_y:bar_y + 12, to_pixels(0.02):to_pixels(0.07)] = 0
+    cv2.putText(page, "50 mm: measure this after printing (must be exactly 50 mm)", (to_pixels(0.08), bar_y + 12),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
+    cv2.imwrite(os.path.join(HERE, "vial_cap_strips.png"), page)
     print(f"wrote checkerboard.png ({SQUARE * 1000:.0f} mm squares) and aruco.png ({MARKER * 100:.0f} cm marker) at {dpi} dpi.\n"
           "Print at 100 % ('actual size'), then measure: if a square or the marker came out a different size, "
           "change SQUARE / MARKER at the top of vision.py.")
