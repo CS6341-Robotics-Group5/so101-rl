@@ -20,9 +20,10 @@ Key ideas for a newcomer:
 - Why vary a failure instead of replaying it exactly: the camera's reading is a few mm off, and one exact pose would
   teach the policy one exact pose. Variations cover the area around it.
 - Not every failure belongs here (2026-11-21). read_trials keeps completed attempts only (no short tests, skips or
-  guard stops) and triage() sorts each failure by its logged sim preview: a scene the sim also fails is a policy
-  weakness; a scene the sim places is a sim-to-real gap, which more training in that same sim can't fix.
-  failure_loop/relabel.py brings old logs up to the current label rule (trials_v2.csv).
+  guard stops) and triage() sorts each failure by how the sim does on the same scene: a scene the sim also fails is
+  a policy weakness; a scene the sim places is a sim-to-real gap, which more training in that same sim can't fix; a
+  scene the sim places only sometimes is borderline. failure_loop/relabel.py brings old logs up to the current label
+  rule (trials_v2.csv); failure_loop/replay.py adds the sim result (10 nudged replays) to logs that lack it.
 """
 import argparse
 import csv
@@ -51,16 +52,38 @@ SIM_FAIL_SEEDS = 500_000               # scenes for --from-sim (not training, te
 SCENE_COLUMNS = ("vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm", "rack_deg")
 
 
+# Triage by the nudged replays (replay.py's sim_near, "k/N" placed) when a row has them: one replay of a scene is
+# close to a coin flip when the scene sits near the policy's edge (2026-11-21: most logged failures placed 3-7 of
+# 10). Placed share at or below NEAR_WEAK -> policy weakness, at or above NEAR_GAP -> sim gap, in between -> borderline.
+NEAR_WEAK, NEAR_GAP = 0.2, 0.8
+
+
+def near_share(text):
+    """sim_near "k/N" -> k / N, or None when the row has no nudged replays."""
+    try:
+        placed, runs = (int(part) for part in str(text).split("/"))
+    except ValueError:
+        return None
+    return placed / runs if runs else None
+
+
 def triage(row):
-    """Where a failed attempt belongs (Fail2Progress's split): its sim preview of the same scene failed too ->
-    "policy weakness" (more training scenes like it can help: condition C); the preview placed it -> "sim gap" (the
-    simulator is wrong there, so more of those scenes can't help: fix the sim instead). Rows logged from the sim
-    itself (fail2sim --from-sim, condition B) are "sim failure"; rows with no preview logged (before 2026-11-21)
-    are "unknown"."""
+    """Where a failed attempt belongs (Fail2Progress's split): the sim fails the same scene too -> "policy weakness"
+    (more training scenes like it can help: condition C); the sim places it -> "sim gap" (the simulator is wrong
+    there, so more of those scenes can't help: fix the sim instead).
+    With nudged replays (sim_near, replay.py): 0-2 of 10 placed -> policy weakness, 8-10 of 10 -> sim gap, 3-7 ->
+    "borderline" (the scene is on the policy's edge in sim; one replay can't say which). Without them, the single
+    preview decides (sim_preview, as real_place.py logs it live). Rows logged from the sim itself (fail2sim
+    --from-sim, condition B) are "sim failure"; rows with neither (before 2026-11-21, not replayed) are "unknown"."""
     if row["success"]:
         return "placed"
     if row.get("note") == "sim" or row.get("run_type") == "sim":
         return "sim failure"
+    share = near_share(row.get("sim_near", ""))
+    if share is not None:
+        if share <= NEAR_WEAK + 1e-9:
+            return "policy weakness"
+        return "sim gap" if share >= NEAR_GAP - 1e-9 else "borderline"
     return {"fails": "policy weakness", "placed": "sim gap"}.get(row.get("sim_preview", ""), "unknown")
 
 

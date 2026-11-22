@@ -12,7 +12,8 @@ and swinging to HOME, as the live preview does), runs the policy through the sam
 - preview_source: "replay <date> <policy>"; " (run used another policy)" for runs older than --policy-since (e.g.
   the 600-step policies of 2026-11-12, before the current policy-slow was installed)
 - sim_near: placed out of --near extra runs whose vial estimate carries a camera-sized error (DETECT_POS / DETECT_YAW,
-  5 mm and 3 deg, as tracked_place.py assumes): how close to the edge the scene is for the policy
+  5 mm and 3 deg, as tracked_place.py assumes): how close to the edge the scene is for the policy. fail2sim.triage()
+  uses it when present (0-2 of 10 policy weakness, 8-10 sim gap, 3-7 borderline) instead of the single replay
 Each exact replay's step log is saved as epNNN_replay.npz beside the real one.
 
 A replay is not the live preview: the arm starts at PARK instead of wherever it really was, and a replay with a newer
