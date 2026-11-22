@@ -51,11 +51,12 @@ from so101 import scene                                           # noqa: E402
 from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.lift import lying_quat                                 # noqa: E402
 from so101.place import GRIP_ALONG, GRIP_LOW, RACK_TOP, SLOT_FLOOR, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
-from tracked_place import TICK, PlaceTracker, label, load_policy        # noqa: E402
+from tracked_place import LABEL_VERSION, TICK, PlaceTracker, grasp_hold_steps, label, load_policy   # noqa: E402
 
 TAUGHT_JSON = os.path.join(HERE, "taught_slot.json")
 MARKER_FIX_JSON = os.path.join(HERE, "marker_fix.json")   # --save-fix: marker-vs-taught offset, in the look pan's frame
 LIVE_LOG = {}                          # the running episode's log lists (run_place), saved by main() on a crash
+STOP = {"reason": ""}                  # why run_place's last episode stopped early ("" = ran to the end), for the log
 # where the grip point sits above the rack's top when a vial stands on the slot floor, gripped as the policy grips it
 # (GRIP_ALONG from its centre toward the cap): 1.0 cm
 TAUGHT_ABOVE = SLOT_FLOOR + scene.VIAL_L / 2 + GRIP_ALONG - RACK_TOP
@@ -122,6 +123,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
     log = {k: [] for k in ("q", "target", "action", "vial", "dt", "t")}
     LIVE_LOG.clear()
     LIVE_LOG.update(log)                     # same lists: main() saves them if this episode dies (e.g. unplugged)
+    STOP["reason"] = f"stop-after {stop_after}" if stop_after is not None and stop_after < STEPS else ""
     try:
         for step in range(STEPS if stop_after is None else min(STEPS, stop_after)):
             step_start = time.perf_counter()
@@ -138,6 +140,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             problem = watch(arm, step)              # servo temperature / current (real arm only; see real.HealthWatch)
             if problem:
                 arm.write(np.r_[joint_angles[:5], target[5]])   # hold where it is: the servos stop pushing
+                STOP["reason"] = f"servo guard: {problem}"
                 raise real.ServoStop(f"  servo guard: {problem}. Stopped; let the motors cool before the next run.")
             # seconds since the last reading, in training's time (see real.SPEED)
             dt = (step_start - prev_time) * real.SPEED if arm.realtime else real.DT
@@ -169,6 +172,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
                 pause_release = False
             if closed and new_target[5] > 0.3:      # reopening after an empty close = the policy retrying: stop
                 print("  missed the grasp: stopping (one try)")
+                STOP["reason"] = "one try: reopened after closing on nothing"
                 break
             target = new_target
             arm.write(target)
@@ -179,6 +183,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
                 time.sleep(max(0, real.DT / real.SPEED - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
         print("\nstopped: holding the last target")
+        STOP["reason"] = "operator stop (Ctrl+C)"
     if wrist is not None:
         moved = 100 * (tracker.pos - start_vial) if wrist_frames else np.zeros(3)
         print(f"  wrist camera: vial set from {wrist_frames} frames; last {moved[0]:+.1f} fwd {moved[1]:+.1f} left "
@@ -566,6 +571,7 @@ def main():
     parser.add_argument("--taught", action="store_true", help="slot from the --teach pose instead of the camera (rack fixed to the base); the vial is shifted by the same camera-vs-arm offset")
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
+    parser.add_argument("--session", default=time.strftime("%Y%m%d"), help="lab session name for trials.csv (default: today's date)")
     args = parser.parse_args()
     if args.marker_check:
         return cmd_marker_check(args)
@@ -586,16 +592,58 @@ def main():
                        + ("-sim" if args.sim else "-dry-sim" if args.dry_run else ""))
     os.makedirs(out)
     trials = open(os.path.join(out, "trials.csv"), "w", newline="")
-    writer = csv.writer(trials)
-    # one row per attempt: the scene (all from the camera on the real arm) + the outcome. failure_loop/fail2sim.py reads this
-    writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
-                     "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
+    # one row per attempt: the scene (all from the camera on the real arm) + the outcome. failure_loop/fail2sim.py reads
+    # this. Since 2026-11-21 every attempt gets a row, skipped and guard-stopped ones too, and the columns after "note"
+    # say how it ended and what the sim preview predicted (failure_loop/relabel.py adds the same columns to old logs).
+    header = ["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm", "rack_deg",
+              "cap_to_slot_cm", "label", "success", "note",
+              "run_type", "ended", "reason", "sim_preview", "preview_label", "preview_flags", "grasp_hold_steps",
+              "steps_run", "label_version", "options", "session_id"]
+    writer = csv.DictWriter(trials, fieldnames=header)
+    writer.writeheader()
+    # attempt: a real try that counts; test: a short watched run (--stop-after); sim / dry run: no real arm moved
+    run_type = "test" if args.stop_after else "dry run" if args.dry_run else "sim" if args.sim else "attempt"
+    options = ";".join(f"{name}={value}" for name, value in (
+        ("policy", args.policy), ("steps", STEPS), ("speed", args.speed), ("p_gain", args.p_gain),
+        ("max_delta", args.max_delta), ("torque", args.torque), ("taught", args.taught), ("vial_look", args.vial_look),
+        ("wrist_vial", args.wrist_vial), ("tip_dz", args.tip_dz), ("rack", args.rack), ("cap", args.cap),
+        ("pause_release", args.pause_release), ("stop_after", args.stop_after)))
+
+    def write_row(ep, ended, reason="", vial=None, corner=None, yaw=None, slot=None, log=None, placed=False,
+                  dist=np.nan, note="", preview=None):
+        """One trials.csv row; scene fields stay empty when the attempt ended before they were known. Returns the
+        label: label() of the step log for a run that finished, else the `ended` word ("skipped", "guard stop", ...):
+        a run cut off at step 60 has not "missed" a grasp it never reached."""
+        row = {key: "" for key in header}
+        row.update(episode=ep, success=int(placed), note=note, run_type=run_type, ended=ended, reason=reason,
+                   cap_to_slot_cm=f"{100 * dist:.1f}", label_version=LABEL_VERSION, options=options,
+                   session_id=args.session, slot="" if slot is None else slot)
+        if vial is not None:                   # PAN_XY: the shoulder-pan axis, so cm forward / left of the arm's base
+            vial_fwd, vial_left = 100 * (vial[0][:2] - real.PAN_XY)
+            row.update(vial_fwd_cm=f"{vial_fwd:.1f}", vial_left_cm=f"{vial_left:.1f}",
+                       cap_deg=f"{np.degrees(np.arctan2(vial[1][1], vial[1][0])):.0f}")   # cap direction (deg)
+        if corner is not None:
+            rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
+            row.update(rack_fwd_cm=f"{rack_fwd:.1f}", rack_left_cm=f"{rack_left:.1f}", rack_deg=f"{np.degrees(yaw):.1f}")
+        if preview is not None:
+            row.update(sim_preview=preview["result"], preview_label=preview["label"],
+                       preview_flags=";".join(preview["flags"]))
+        row["label"] = ended
+        if log is not None and len(log["q"]):
+            row.update(grasp_hold_steps=grasp_hold_steps(log), steps_run=len(log["q"]))
+            if ended == "completed":
+                row["label"] = label(log, placed)
+        writer.writerow(row)
+        trials.flush()                         # write each row now, so a crash keeps the finished trials
+        return row["label"]
+
     # cam_state: filled by real.vial_from_args: the open camera (cap), its calibration (cam), the last frame
     sim_arm = args.sim or args.dry_run                     # the commands go to a MuJoCo arm
     real_arm = None if args.sim else real.RealArm(args.port, args.id, p_gain=args.p_gain)   # --dry-run: connected, read, never written
     cam_state, results, arm = {}, [], real_arm
     try:
         for ep in range(args.episodes):
+            vial = corner = yaw = slot = preview = None   # what this attempt's row can say if it ends early
             if args.sim:
                 arm = real.Audit(PlaceSimArm(seed=20_000 + ep), args.id, args.max_delta)   # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
@@ -617,11 +665,13 @@ def main():
                     continue
                 if vial is None:
                     print("no vial found; skipping")
+                    write_row(ep, "skipped", "no vial found")
                     continue
                 slot = args.slot
                 rack = vision.detect_rack(cam_state["frame"], cam_state["cam"])   # same frame the vial came from
                 if rack is None:
                     print("no rack found; skipping")
+                    write_row(ep, "skipped", "no rack found", vial, slot=slot)
                     continue
                 corner, yaw, _ = rack
                 if args.rack:                       # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
@@ -636,9 +686,11 @@ def main():
                     # taught run reached ~3 cm left of the vial, as the camera's slot was 2.3 cm left of the taught one)
                     vial = (vial[0] + np.r_[(top - camera_top)[:2], 0], vial[1])
                 if args.vial_look and not args.dry_run:
-                    vial = look_at_vial(arm, vial, cam_state, args.wrist)
-                    if vial is None:
+                    looked = look_at_vial(arm, vial, cam_state, args.wrist)
+                    if looked is None:
+                        write_row(ep, "skipped", "vial look gave no usable reading", vial, corner, yaw, slot)
                         continue
+                    vial = looked
                 # PAN_XY: the shoulder-pan axis, so these read as cm forward / left of the arm's base
                 rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
                 print(f"episode {ep}: {real.describe(*vial)}; rack corner {rack_fwd:.1f} fwd {rack_left:.1f} left, "
@@ -655,16 +707,25 @@ def main():
                 else:                               # preview: this exact scene in sim first (2026-11-18: a real run
                     sim = scene_sim()               # went to a far vial the earlier dry run hadn't checked)
                     real.start_at(sim, real_arm.read())
-                    preview = real.Audit(sim, args.id, args.max_delta)
-                    real.swing(preview, [*real.HOME[:5], 0.0])
-                    run_place(preview, policy, vial, top, args.max_delta, False)
+                    preview_arm = real.Audit(sim, args.id, args.max_delta)
+                    real.swing(preview_arm, [*real.HOME[:5], 0.0])
+                    preview_log = run_place(preview_arm, policy, vial, top, args.max_delta, False)
                     LIVE_LOG.clear()                # the preview's log is not a real episode's
+                    # kept beside the real episode: the two can be compared step by step (where the real arm left
+                    # the sim's path), and the preview's outcome sorts a real failure into policy weakness / sim gap
+                    np.savez(os.path.join(out, f"ep{ep:03d}_preview.npz"), **preview_log)
                     # servo range: the folded rest pose sits ~1 deg past the elbow's end and is clipped on the arm
-                    flagged = [k for k, v in preview.bad.items() if v and k != "servo range"]
-                    ok = is_placed(sim.m, sim.d, slot, sim.env.slot0) and not flagged
+                    flagged = [k for k, v in preview_arm.bad.items() if v and k != "servo range"]
+                    sim_placed = is_placed(sim.m, sim.d, slot, sim.env.slot0)
+                    ok = sim_placed and not flagged
+                    preview = {"result": "placed" if ok else "fails", "label": label(preview_log, sim_placed),
+                               "flags": flagged}
                     print(f"  sim preview of this scene: {'placed' if ok else 'FAILS'}"
                           f"{' (audit: ' + ', '.join(flagged) + ')' if flagged else ''}")
                     if not ok and input("  Move the vial and rerun, or type 'run' to drive the real arm anyway: ") != "run":
+                        # logged anyway: a scene the sim predicts to fail is information too (and it keeps the counts honest)
+                        write_row(ep, "skipped", "sim preview fails; not run on the arm", vial, corner, yaw, slot,
+                                  preview=preview)
                         continue
                 real.swing(arm, [*real.HOME[:5], 0.0])   # from PARK: raised, clear of the rack
             rec = (real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
@@ -677,8 +738,17 @@ def main():
             if rec:                                 # at the pause: the held tube as the camera sees it (the recorder's
                 snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
                     os.path.join(out, f"ep{ep:03d}_pause_step{step}.jpg"), rec.frames[-1])
-            log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, args.tip_dz / 100, args.pause_release,
-                            snap, args.stop_after, wrist_rec if args.wrist_vial else None)
+            try:
+                log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, args.tip_dz / 100,
+                                args.pause_release, snap, args.stop_after, wrist_rec if args.wrist_vial else None)
+            except (real.ServoStop, Exception) as err:   # ServoStop is a SystemExit, not an Exception
+                # the attempt still gets its row (the step log is saved as epNNN_partial.npz below), then the
+                # error goes on as before: after a guard stop the arm is not moved again
+                ended = "guard stop" if isinstance(err, real.ServoStop) else "crashed"
+                partial = {key: np.array(value) for key, value in LIVE_LOG.items()}
+                write_row(ep, ended, STOP["reason"] or str(err).strip() or type(err).__name__, vial, corner, yaw,
+                          slot, partial, preview=preview)
+                raise
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
             if not sim_arm and len(log["q"]) < STEPS:   # stopped early (--stop-after, Ctrl-C, missed grasp): wait for a person
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
@@ -701,16 +771,13 @@ def main():
                 placed = answer.strip().lower().startswith("y") if answer.strip() else guess   # Enter keeps the guess
                 note = input("Note (where it went wrong; Enter to skip): ").strip()
                 dist = np.nan if dist is None else dist
-            what = label(log, placed)
+            # a Ctrl+C stop is the operator's call and --stop-after a watched test, not the policy's outcome; the
+            # one-try stop after a missed grasp is a finished run (failure_loop/relabel.py marks old logs the same way)
+            ended = ("operator stop" if STOP["reason"].startswith("operator")
+                     else "stopped early" if STOP["reason"].startswith("stop-after") else "completed")
+            what = write_row(ep, ended, STOP["reason"], vial, corner, yaw, slot, log, placed, dist, note, preview)
             print(f"  {what}")
             results.append(placed)
-            vial_fwd, vial_left = 100 * (vial[0][:2] - real.PAN_XY)
-            rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
-            writer.writerow([ep, slot, f"{vial_fwd:.1f}", f"{vial_left:.1f}",
-                             f"{np.degrees(np.arctan2(vial[1][1], vial[1][0])):.0f}",   # cap direction (deg)
-                             f"{rack_fwd:.1f}", f"{rack_left:.1f}", f"{np.degrees(yaw):.1f}", f"{100 * dist:.1f}",
-                             what, int(placed), note])
-            trials.flush()                           # write each row now, so a crash keeps the finished trials
             print(f"  {'placed' if placed else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
     finally:
         if LIVE_LOG.get("q") and not os.path.exists(os.path.join(out, f"ep{ep:03d}.npz")) and not sim_arm:

@@ -203,16 +203,58 @@ class RobustPlaceEnv(TrackedPlaceEnv):
         return obs, reward - STRAIN * strain, terminated, truncated, info
 
 
+# A grasp counts only if the jaw *stays* in the holding range. Closing on air, the real jaw (and the sim jaw, now as
+# slow as the real one) crosses that range in 7-9 steps on its way to fully closed; every real hold logged
+# 2026-11-12..19 stayed there 25-368 steps. Without this wait, label() called all 12 missed grasps of that week
+# "dropped" (ledger session 5 noticed the symptom). 15 steps = 0.25 s at 60 Hz.
+HOLD_DWELL = 15
+LABEL_VERSION = "v2"                   # v1: any visit to the holding range counted as a grasp (before 2026-11-21)
+
+
+EMPTY_Q = -0.1                         # jaw below this = closed on nothing (as the one-try rule in real_place.py)
+
+
+def _hold_mask(log):
+    """Per step: told to close, and the jaw part-way, above "closed on nothing" (EMPTY_Q). v1 used -0.05 as the
+    lower edge, which left a gap: a sim jaw that stalled at -0.094 on the vial's tip for ~100 steps counted as
+    neither holding nor empty (20261121 sim run, episode 18)."""
+    jaw, jaw_target = log["q"][:, 5], log["target"][:, 5]
+    return (jaw_target < 0) & (jaw > EMPTY_Q) & (jaw < 0.25)
+
+
+def _first_run(mask, length):
+    """Index where the first run of at least `length` consecutive True values starts, or None."""
+    run = 0
+    for i, value in enumerate(mask):
+        run = run + 1 if value else 0
+        if run == length:
+            return i - length + 1
+    return None
+
+
+def grasp_hold_steps(log):
+    """Longest run of consecutive steps the jaw spent in the holding range before it first closed on nothing (the
+    evidence behind label()). Steps after an empty close don't count: a jaw reopening slowly from fully closed passes
+    through the same range (20261118-154701: 25 such steps after a missed grasp)."""
+    mask, empty = _hold_mask(log), log["q"][:, 5] < EMPTY_Q
+    if empty.any():
+        mask = mask[:np.argmax(empty)]
+    longest = run = 0
+    for value in mask:
+        run = run + 1 if value else 0
+        longest = max(longest, run)
+    return longest
+
+
 def label(log, placed):
     """What happened, from the jaw readings alone (no force sensing): placed / missed grasp (closed on nothing
     before ever holding) / dropped (held, then closed on nothing) / not in slot (let go, but no standing vial there) /
-    never let go."""
+    never let go. "Held" means at least HOLD_DWELL steps in a row in the holding range (see above)."""
     jaw, jaw_target = log["q"][:, 5], log["target"][:, 5]   # gripper angle and its target, one per step
     if placed:
         return "placed"
-    held = (jaw_target < 0) & (jaw > -0.05) & (jaw < 0.25)   # told to close, stalled on something
-    empty = jaw < -0.1                             # closed on nothing
-    first_held = np.argmax(held) if held.any() else None    # argmax of a boolean array: index of the first True
+    empty = jaw < EMPTY_Q                          # closed on nothing
+    first_held = _first_run(_hold_mask(log), HOLD_DWELL)    # start of the first real hold, or None
     if first_held is None or (empty.any() and np.argmax(empty) < first_held):
         return "missed grasp"
     if empty[first_held:].any():
