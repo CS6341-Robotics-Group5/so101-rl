@@ -147,10 +147,16 @@ def detect_vial(img, cam, z=LYING_Z):
     n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
     debug = top.copy()
     debug[mask > 0] = (0.5 * debug[mask > 0] + (0, 100, 0)).astype(np.uint8)   # tint detected pixels green
+    # blobs on or against the yellow rack are not the vial (2026-11-22: the no-blue fallback below took the rack's
+    # ArUco or a lit edge for the vial about half the time): over 30 % of a blob within 2 cm of yellow
+    near_rack = cv2.dilate((cv2.inRange(hsv, RACK_LO, RACK_HI) > 0).astype(np.uint8), np.ones((41, 41), np.uint8)) > 0
+    on_rack = {label for label in range(1, n_labels)
+               if np.count_nonzero(near_rack & (labels == label)) > 0.3 * stats[label, cv2.CC_STAT_AREA]}
+    debug[near_rack & (mask == 0)] = (0.7 * debug[near_rack & (mask == 0)]).astype(np.uint8)   # darken the ignored zone
     # the blob holding the most cap pixels, within the size range of a vial
     best, best_cap = None, 0
     for label in range(1, n_labels):
-        if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1]:
+        if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack:
             cap_count = np.count_nonzero(cap & (labels == label))
             if cap_count > best_cap:
                 best, best_cap = label, cap_count
@@ -158,7 +164,7 @@ def detect_vial(img, cam, z=LYING_Z):
         # no blue: the cap may be wrapped in a white ArUco strip (2026-11-19). Take the most elongated vial-sized blob
         best, best_cap, best_ratio = None, 0, 2.0
         for label in range(1, n_labels):
-            if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1]:
+            if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack:
                 r, c = np.nonzero(labels == label)
                 ev = np.linalg.eigvalsh(np.cov(np.c_[c, r].T.astype(float)))
                 if ev[1] / max(ev[0], 1e-6) > best_ratio ** 2:
@@ -223,9 +229,10 @@ def marker_ids(img):
     return [] if ids is None else sorted(ids.ravel().tolist())
 
 
-def extrinsics(img, cam, fwd, left, size=MARKER):
+def extrinsics(img, cam, fwd, left, size=MARKER, marker_id=0, pixel_corners=None):
     """Camera pose from the marker: returns cam with R, t filled in, and the reprojection error (pixels)."""
-    pixel_corners = find_marker(img)
+    if pixel_corners is None:
+        pixel_corners = find_marker(img, marker_id)
     if pixel_corners is None:
         return None, None
     world = marker_corners(fwd, left, size=size)

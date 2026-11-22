@@ -51,7 +51,7 @@ from so101 import scene                                           # noqa: E402
 from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.lift import lying_quat                                 # noqa: E402
 from so101.place import GRIP_ALONG, GRIP_LOW, RACK_TOP, SLOT_FLOOR, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
-from tracked_place import TICK, PlaceTracker, label, load_policy        # noqa: E402
+from tracked_place import REAL_EMPTY, TICK, PlaceTracker, label, load_policy        # noqa: E402
 
 TAUGHT_JSON = os.path.join(HERE, "taught_slot.json")
 MARKER_FIX_JSON = os.path.join(HERE, "marker_fix.json")   # --save-fix: marker-vs-taught offset, in the look pan's frame
@@ -106,6 +106,9 @@ class Guard(real.SelfGuard):
                    for body_a, body_b in body_pairs)
 
 
+TIP_DZ_HEIGHTS = (0.04, 0.14)   # --tip-dz MAT RACK: tip heights (m, believed) where each applies: grasp ~4, carry ~14+
+
+
 def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None,
               stop_after=None, wrist=None):
     """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, STEPS steps, and one grasp try.
@@ -115,7 +118,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
     wrist: a WristRecorder: until the grasp, every new wrist frame that shows the whole cap sets the vial input
     (wrist_vial: jaw-relative, so joint error cancels).
     Returns the per-step log (joint angles, targets, actions, vial estimate, loop time) as arrays."""
-    kin, guard, tracker, watch = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm), real.HealthWatch()
+    kin, guard, tracker, watch = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm, physical=real_arm), real.HealthWatch()
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     recent, last_frame, wrist_frames, start_vial = [], None, 0, np.array(vial[0], float)
@@ -133,7 +136,9 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
                 seen = wrist_vial(img, frame_q, tracker.axis)
                 if (seen is not None and np.linalg.norm((seen - start_vial)[:2]) < WRIST_MAX
                         and abs(seen[2] - vision.LYING_Z) < WRIST_DZ):
-                    tracker.pos[:] = seen
+                    # x, y from the camera; height: a lying vial is at LYING_Z (training never saw another), and the
+                    # camera's height inherits the arm's height error (2026-11-22: 4.4 cm read, 2.7 true)
+                    tracker.pos[:] = [seen[0], seen[1], vision.LYING_Z]
                     wrist_frames += 1
             problem = watch(arm, step)              # servo temperature / current (real arm only; see real.HealthWatch)
             if problem:
@@ -144,7 +149,10 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             # velocity from successive readings (servos give none)
             joint_vel, prev_time = (joint_angles - prev_joint_angles) / max(dt, 1e-3), step_start
             tip, tip_rotation = kin(joint_angles)              # forward kinematics: where the tip is, from q
-            tip = tip + [0, 0, tip_dz]
+            # one value, or (at the mat, at the rack): the height error depends on the pose (2026-11-22: +1 cm was
+            # too little at the vial and too much at the rack), blended by the tip's height between the two
+            dz = tip_dz if np.isscalar(tip_dz) else np.interp(tip[2], TIP_DZ_HEIGHTS, tip_dz)
+            tip = tip + [0, 0, dz]
             pos, axis = tracker.update(joint_angles, prev_joint_angles, target, tip, tip_rotation)
             prev_joint_angles = joint_angles
             # same 37 inputs as in training; t / STEPS is the clock (episode progress)
@@ -157,7 +165,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             new_target[:5] = np.clip(new_target[:5], joint_angles[:5] - real.LEAD, joint_angles[:5] + real.LEAD)
             if guard(new_target):                   # would self-collide: hold the arm joints, still let the jaw move
                 new_target[:5] = target[:5]
-            closed |= joint_angles[5] < -0.1        # closed on nothing
+            # closed on nothing: told to close and shut anyway (the jaw also starts shut, at JAW_MIN: not a miss)
+            closed |= target[5] < 0 and joint_angles[5] < (REAL_EMPTY if real_arm else -0.1)
             # about to let go (the jaw target leaves 'closed'; it moves <= MAX_DELTA a step, so test the crossing of 0,
             # not a jump past 0.3): hold so a person can measure
             if pause_release and target[5] < 0 <= new_target[5]:
@@ -272,7 +281,7 @@ def look_at_vial(arm, vial, cam_state, wrist_index, full=False):
     if "wrist" not in cam_state:
         cam_state["wrist"] = vision.open_camera(wrist_index, *WRIST_SIZE)
     pos, axis = vial
-    pose, miss = look_pose(pos + CAP_C * axis, [*real.HOME[:5], arm.read()[5]], distance=0.20)
+    pose, miss = look_pose(pos + CAP_C * axis, [*real.HOME[:5], arm.read()[5]], distance=0.20, pixel=LOOK_PIXEL)
     print(f"  vial look: pose {np.round(pose[:5], 2)} (aim error {100 * miss:.1f} cm)")
     if miss > 0.003:
         print("  vial look: odd pose, not moving; skipping")
@@ -286,10 +295,10 @@ def look_at_vial(arm, vial, cam_state, wrist_index, full=False):
              if v is not None]
     if not found:
         vision.cv2.imwrite(os.path.join(HERE, "wrist_seen.jpg"), vision.grab(cam_state["wrist"]))
-    real.to_park(arm)
+    real.swing(arm, [*real.HOME[:5], arm.read()[5]])   # straight to the start pose: the wall camera already looked
     if not found:
-        print("  vial look: no cap marker seen (wrist_seen.jpg); skipping")
-        return None
+        print("  vial look: no cap marker seen (wrist_seen.jpg); keeping the wall camera's vial")
+        return vial
     for marker_id in sorted({m[0] for m in markers}):     # each marker's own answer: a size mismatch shows up here
         mine = [m for m in markers if m[0] == marker_id]
         d = 100 * (np.median([m[1] for m in mine], axis=0) - pos)
@@ -408,11 +417,19 @@ class WristRecorder(threading.Thread):
 
 
 _CAM_DATA = mujoco.MjData(real.MODEL)
+# --mount-cal (2026-11-20, tilted mount): the real camera's pose relative to the sim's wrist_cam, in that camera's own
+# frame (rotation, then shift in m). Identity until measured.
+MOUNT_JSON = os.path.join(HERE, "wrist_mount.json")
+MOUNT_R, MOUNT_T = np.eye(3), np.zeros(3)
+if os.path.exists(MOUNT_JSON):
+    with open(MOUNT_JSON) as _f:
+        _m = json.load(_f)
+    MOUNT_R, MOUNT_T = np.array(_m["R"]), np.array(_m["t"])
 
 
-def wrist_cam_pose(joint_angles):
+def wrist_cam_pose(joint_angles, raw=False):
     """World pose (position, rotation with columns x right / y down / z forward, as OpenCV) of the wrist camera
-    where the arm believes it is, at these joint angles (sim rad)."""
+    where the arm believes it is, at these joint angles (sim rad); with the measured mount (--mount-cal) unless raw."""
     data = _CAM_DATA                        # reused: a new MjData costs ~3 ms (this runs every wrist frame)
     data.qpos[:6] = joint_angles
     mujoco.mj_kinematics(real.MODEL, data)
@@ -420,7 +437,106 @@ def wrist_cam_pose(joint_angles):
     mujoco.mj_camlight(real.MODEL, data)  # camera poses are filled in here, not by mj_kinematics
     cam = real.MODEL.camera("wrist_cam").id
     # MuJoCo cameras look along -z with y up; OpenCV's look along +z with y down: flip y and z
-    return data.cam_xpos[cam].copy(), data.cam_xmat[cam].reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
+    position, rotation = data.cam_xpos[cam].copy(), data.cam_xmat[cam].reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
+    return (position, rotation) if raw else (position + rotation @ MOUNT_T, rotation @ MOUNT_R)
+
+
+def solve_mount(views, fwd_base, left_base, size):
+    """views: [(joint angles, marker pixel corners)] -> (R, t, per-view misfit deg, per-view misfit cm, used).
+    A small flat marker fits two camera tilts almost equally well (IPPE's two solutions; on 2026-11-20 the same joints
+    and image flipped 34 deg between them), and which edge is its top is easy to get wrong: so every view offers both
+    solutions, under each of the marker's four turns (one turn for all views: the marker doesn't move). The set that
+    agrees best wins; views over 10 deg off it are dropped; the mount is the rest's mean (rotations by SVD)."""
+    angle = lambda A, B: np.degrees(np.arccos(np.clip((np.trace(A.T @ B) - 1) / 2, -1, 1)))
+    world = vision.marker_corners(fwd_base, left_base, size=size)
+    centre = world.mean(0)
+
+    def candidates(q, corners, k):           # (mount rotation, mount shift) this view allows
+        _, rvecs, tvecs, _ = vision.cv2.solvePnPGeneric(world - centre, np.roll(np.asarray(corners, float), k, axis=0),
+                                                        WRIST_K, WRIST_DIST, flags=vision.cv2.SOLVEPNP_IPPE)
+        p, r = wrist_cam_pose(q, raw=True)
+        out = []
+        for rvec, tvec in zip(rvecs, tvecs):
+            rw = vision.cv2.Rodrigues(rvec)[0]
+            rot, pos = rw.T, -rw.T @ (tvec.ravel() - rw @ centre)
+            if pos[2] > centre[2]:              # camera above the mat
+                out.append((r.T @ rot, r.T @ (pos - p)))
+        return out
+
+    def mean(pick):
+        u, _, vt = np.linalg.svd(sum(a for a, _ in pick))
+        R = u @ np.diag([1, 1, np.linalg.det(u @ vt)]) @ vt
+        return R, np.mean([b for _, b in pick], axis=0)
+
+    best = None
+    for k in range(4):
+        cands = [candidates(q, c, k) for q, c in views]
+        for seed in [c for cs in cands for c in cs]:
+            pick = [min(cs, key=lambda c: angle(c[0], seed[0])) for cs in cands]
+            R, t = mean(pick)
+            score = np.median([angle(R, a) for a, _ in pick])
+            if best is None or score < best[0]:
+                best = (score, pick)
+    pick = best[1]
+    R, _ = mean(pick)
+    used = [i for i, (a, _) in enumerate(pick) if angle(R, a) < 10]
+    R, t = mean([pick[i] for i in used])
+    return (R, t, np.array([angle(R, a) for a, _ in pick]),
+            np.array([100 * np.linalg.norm(b - t) for _, b in pick]), used)
+
+
+def cmd_mount_cal(args):
+    """--mount-cal FWD LEFT: a marker flat on the mat, its centre FWD cm forward of the mat's near edge and LEFT cm
+    left of its centre line, with a white margin. Limp arm: hold it so the wrist camera sees the whole marker, Enter;
+    repeat from different angles and heights. The mount (and the marker's exact spot) that fit every view go to
+    wrist_mount.json; the raw views to mount_views.json. Without --port: refit from mount_views.json."""
+    fwd, left = args.mount_cal
+    fwd_base, left_base = real.MAT_EDGE + fwd / 100 - real.PAN_XY[0], left / 100 - real.PAN_XY[1]
+    views_json = os.path.join(HERE, "mount_views.json")
+    if args.port:
+        arm = real.RealArm(args.port, args.id, limp=True)
+        wrist = vision.open_camera(args.wrist, *WRIST_SIZE)
+        views = []
+        try:
+            while input(f"[{len(views)} views] hold still with the marker in view, Enter (q + Enter: done, 6+ views): ").strip() != "q":
+                img, q = vision.grab(wrist), arm.read()
+                vision.cv2.imwrite(os.path.join(HERE, f"mount_view{len(views)}.jpg"), img)
+                corners = vision.find_marker(img, args.marker_id)
+                if corners is None:
+                    print(f"  marker not seen (mount_view{len(views)}.jpg): whole marker in view, white margin around it?")
+                    continue
+                views.append((q, corners))
+                print("  seen")
+        finally:
+            arm.close()
+        with open(views_json, "w") as f:
+            json.dump({"marker_cm": [fwd, left], "size_cm": args.marker_size, "id": args.marker_id,
+                       "views": [[np.asarray(q).tolist(), c.tolist()] for q, c in views]}, f)
+    else:
+        if not os.path.exists(views_json):
+            raise SystemExit("--mount-cal needs --port (no saved mount_views.json to refit)")
+        with open(views_json) as f:
+            saved = json.load(f)
+        views = [(np.array(q), np.array(c)) for q, c in saved["views"]]
+    if len(views) < 3:
+        raise SystemExit("need 3+ views that saw the marker")
+    R, t, deg, cm, used = solve_mount(views, fwd_base, left_base, args.marker_size / 100)
+    angle = np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1)))
+    print(f"mount: turned {angle:.1f} deg, shifted {np.round(100 * t, 1)} cm (camera x right, y down, z forward) "
+          f"from the sim's\nper-view misfit: {np.round(deg, 1)} deg, {np.round(cm, 1)} cm; used {len(used)} of {len(views)}")
+    if len(used) < 3:
+        print("  fewer than 3 views agree: NOT saved")
+        return
+    if np.linalg.norm(t) > 0.06:
+        print("  camera > 6 cm from where the sim puts it: the marker size (or spot) is likely wrong; NOT saved")
+        return
+    if np.linalg.norm(t) > 0.03:
+        print("  camera 3-6 cm from where the sim puts it: possible for the new mount, but check the marker size")
+    if np.median(deg[used]) > 5:
+        print("  views disagree (median > 5 deg): keep the marker flat and the arm still; saved anyway")
+    with open(MOUNT_JSON, "w") as f:
+        json.dump({"R": R.tolist(), "t": t.tolist(), "marker_cm": [fwd, left], "views": len(views)}, f, indent=1)
+    print(f"saved {MOUNT_JSON}")
 
 
 def marker_slot(img, joint_angles, marker_id=RACK_MARKER_ID, size=RACK_MARKER):
@@ -443,15 +559,85 @@ def marker_slot(img, joint_angles, marker_id=RACK_MARKER_ID, size=RACK_MARKER):
     return np.array([*slot0, RACK_TOP]), float(yaw), centre
 
 
-def look_pose(marker, start, distance=0.22):
+# --wrist-only (2026-11-19): no wall camera. Six raised views that together see 97 % of the mat through the real wrist
+# lens (64 x 39 deg; found by a grid search over safe poses, camera >= 18 cm and tip >= 12 cm up), sorted by pan.
+# Each frame goes through the wall camera's own detector, vision.detect_vial: the mat plane is mapped through the
+# camera pose the arm believes it has (forward kinematics), as the wall camera's comes from camera.json.
+# Sim (perfect camera model, 40 scenes): 34 found, 0.5 cm median, 1.2 cm at 90 %; one view alone misreads a cut-off
+# vial (or the rack's edge), so the answer is the reading most views agree on.
+SCAN_VIEWS = np.array([[-1.2, -1.7, 0.71, 1.6, 1.57], [-0.4, -1.19, 0.47, 1.6, 0.0], [0.0, -1.56, 0.47, 1.6, 1.57],
+                       [0.2, -1.38, 0.71, 1.6, 1.57], [0.3, -1.38, 0.22, 1.6, 1.57], [0.6, -1.38, 0.47, 1.6, 1.57]])
+
+
+def wrist_cam_model(joint_angles, K=None):
+    """The wrist camera as a vision.py camera dict (K, dist, R, t) at these joint angles, for detect_vial / project."""
+    position, rotation = wrist_cam_pose(joint_angles)
+    return {"K": WRIST_K if K is None else K, "dist": WRIST_DIST if K is None else np.zeros(5),
+            "R": rotation.T, "t": -rotation.T @ position}
+
+
+def scan_for_vial(arm, grab, K=None, save=None):
+    """Visit SCAN_VIEWS, detect the vial in each wrist frame, return (centre, axis to the cap) that most views agree on
+    (within 2 cm, same line; the cap end by majority), or None. grab() -> BGR frame (real camera or a sim render)."""
+    readings = []                                         # (centre, axis, how far inside the frame)
+    for k, view in enumerate(SCAN_VIEWS):
+        real.swing(arm, [*view, arm.read()[5]])
+        if arm.realtime:
+            time.sleep(0.4)                               # still: sharp frame
+        q, img = arm.read(), grab()
+        cam = wrist_cam_model(q, K)
+        found = vision.detect_vial(img, cam)
+        if save:
+            vision.cv2.imwrite(f"{save}_view{k}.jpg", img)
+        if found is None:
+            continue
+        ends = vision.project(cam, [found[0] - 0.05 * found[1], found[0] + 0.05 * found[1]])
+        w, h = img.shape[1], img.shape[0]
+        inside = min(ends[:, 0].min(), (w - ends[:, 0]).min(), ends[:, 1].min(), (0.6 * h - ends[:, 1]).min())  # jaws: bottom
+        readings.append((found[0], found[1], inside))
+        print(f"  scan view {k}: vial {real.describe(found[0], found[1])}")
+    if not readings:
+        return None
+    same = lambda a, b: np.linalg.norm(a[0][:2] - b[0][:2]) < 0.02 and abs(a[1][:2] @ b[1][:2]) > 0.9
+    best = max(readings, key=lambda a: (sum(same(a, b) for b in readings), a[2]))
+    group = [b for b in readings if same(best, b)]
+    cap_votes = sum(np.sign(b[1][:2] @ best[1][:2]) for b in group)
+    print(f"  scan: {len(group)} of {len(readings)} readings agree")
+    if len(group) < 2:          # one view alone is wrong too often (sim: a cut-off vial or the rack's edge, 19 cm off)
+        print("  scan: no two views agree: not trusted")
+        return None
+    return np.mean([b[0] for b in group], axis=0), best[1] * (1 if cap_votes >= 0 else -1)
+
+
+SIM_WRIST_H = 720
+SIM_WRIST_K = np.array([[WRIST_K[1, 1], 0, WRIST_SIZE[0] / 2], [0, WRIST_K[1, 1], SIM_WRIST_H / 2], [0, 0, 1]])
+
+
+def sim_wrist_frame(arm):
+    """--sim --wrist-only: the wrist camera's view in the sim scene, with the real lens's field of view (no distortion)."""
+    from so101 import render
+    m, d = arm.m, arm.d
+    m.vis.global_.offwidth, m.vis.global_.offheight = WRIST_SIZE[0], SIM_WRIST_H
+    m.cam_fovy[m.camera("wrist_cam").id] = np.degrees(2 * np.arctan(SIM_WRIST_H / 2 / SIM_WRIST_K[1, 1]))
+    mujoco.mj_forward(m, d)
+    return vision.cv2.cvtColor(render.render(m, d, "wrist_cam", SIM_WRIST_H, WRIST_SIZE[0]), vision.cv2.COLOR_RGB2BGR)
+
+
+LOOK_PIXEL = (640, 530)   # where --vial-look puts the cap: below the jaws (tilted mount, 2026-11-20: at the centre
+                          # the jaw tips hid it; at 590 the arm's error put it off the bottom edge, 2026-11-22)
+
+
+def look_pose(marker, start, distance=0.22, pixel=None):
     """Joint angles that point the wrist camera straight at the marker point (image centre) from `distance` away,
     from above (straight down is out of reach over the rack). Damped least squares on the sim's wrist_cam; the
     gripper stays as in `start`. Returns (q, aim error in m)."""
     q = np.array(start, float)
+    ray = np.array([0.0, 0.0, 1.0]) if pixel is None else np.linalg.solve(WRIST_K, [*pixel, 1.0])
+    ray /= np.linalg.norm(ray)              # the view ray (camera frame) the marker should lie on: centre by default
     def res(q):
         position, rotation = wrist_cam_pose(q)
         to_marker = marker - position
-        return np.r_[0.2 * (to_marker / np.linalg.norm(to_marker) - rotation[:, 2]),   # look straight at it
+        return np.r_[0.2 * (to_marker / np.linalg.norm(to_marker) - rotation @ ray),   # look straight at it
                      np.linalg.norm(to_marker) - distance,
                      0.05 * min(0.0, position[2] - marker[2] - 0.15)]                   # camera >= 15 cm above it
     for _ in range(100):
@@ -459,7 +645,7 @@ def look_pose(marker, start, distance=0.22):
         J = np.column_stack([(res(q + e) - r) / 1e-5 for e in 1e-5 * np.eye(6)[:5]])
         q[:5] = np.clip(q[:5] - np.linalg.solve(J.T @ J + 1e-4 * np.eye(5), J.T @ r), real.LO[:5], real.HI[:5])
     position, rotation = wrist_cam_pose(q)
-    off_axis = np.cross(rotation[:, 2], marker - position)          # how far the view axis passes from the marker
+    off_axis = np.cross(rotation @ ray, marker - position)          # how far the view ray passes from the marker
     return q, float(np.hypot(np.linalg.norm(off_axis), np.linalg.norm(marker - position) - distance))
 
 
@@ -555,6 +741,7 @@ def main():
                         help="rack's top near-right corner as the arm reads it (mirror), instead of the camera's; the turn still comes from the camera")
     parser.add_argument("--cap", type=float, help="the cap's direction (deg; 0 = away from the robot, 90 = left), overriding the wall camera's")
     parser.add_argument("--vial-mat", type=float, nargs=3, metavar=("FWD", "LEFT", "CAP_DEG"), help="no run: score the wall and wrist cameras against a vial placed by hand: centre cm forward of the mat's near edge, cm left of its centre line (as real.py touch's spots), cap direction (0 = away from the robot, 90 = left)")
+    parser.add_argument("--wrist-only", action="store_true", help="no wall camera: the arm scans the mat with the wrist camera for the vial (6 raised views); the slot is the taught one (--teach). With --sim: rendered wrist frames")
     parser.add_argument("--vial-look", action="store_true", help="before each run, the arm looks at the vial's cap markers from above and takes the vial from them (arm's own frame)")
     parser.add_argument("--wrist-vial", action="store_true", help="vial input from the wrist camera until the grasp (the ArUco markers on the cap; test a run without it first: analyse its wrist video)")
     parser.add_argument("--vial-check", action="store_true", help="limp arm: the wall camera's vial vs where the arm says it is when gripping it")
@@ -565,8 +752,14 @@ def main():
     parser.add_argument("--teach", action="store_true", help="record the taught slot pose (limp arm, by hand), then exit")
     parser.add_argument("--taught", action="store_true", help="slot from the --teach pose instead of the camera (rack fixed to the base); the vial is shifted by the same camera-vs-arm offset")
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
-    parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
+    parser.add_argument("--tip-dz", type=float, nargs="+", default=[0.0], metavar="CM", help="cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
+    parser.add_argument("--vial-shift", type=float, nargs=2, metavar=("FWD", "LEFT"), help="cm added to the vial position before the run (after --vial-look): if the jaws land 1 cm to the robot's right of the vial, give 0 1")
+    parser.add_argument("--mount-cal", type=float, nargs=2, metavar=("FWD", "LEFT"), help="no run: measure the wrist camera mount from aruco.png (id 0) flat on the mat, centre FWD cm forward of its near edge, LEFT cm left of its centre line, top edge away from the robot; saves wrist_mount.json")
+    parser.add_argument("--marker-size", type=float, default=100 * vision.MARKER, help="with --mount-cal: the printed marker's black square side (cm); the 17.5 cm one is too big to fit the views")
+    parser.add_argument("--marker-id", type=int, default=0, help="with --mount-cal: ArUco id (0: aruco.png; 1: the rack's 4.5 cm marker, which works as well in the offline test)")
     args = parser.parse_args()
+    if args.mount_cal:
+        return cmd_mount_cal(args)
     if args.marker_check:
         return cmd_marker_check(args)
     if args.vial_check:
@@ -575,6 +768,10 @@ def main():
         if not args.port:
             parser.error("--teach needs --port")
         return cmd_teach(args)
+    if args.wrist_only and args.dry_run:
+        parser.error("--wrist-only moves the arm to scan: no --dry-run (each real run still previews its scene in sim first)")
+    if args.wrist_only and not args.sim and not os.path.exists(TAUGHT_JSON):
+        parser.error("--wrist-only takes the slot from the taught pose: run --teach first")
     if args.dry_run and (args.sim or not args.port):
         parser.error("--dry-run reads the real arm: give --port (not --sim)")
     if not args.sim and not args.port:
@@ -599,6 +796,13 @@ def main():
             if args.sim:
                 arm = real.Audit(PlaceSimArm(seed=20_000 + ep), args.id, args.max_delta)   # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
+                if args.wrist_only:                 # sim: the scan on rendered wrist frames instead of the true pose
+                    truth, vial = vial, scan_for_vial(arm, lambda arm=arm: sim_wrist_frame(arm), SIM_WRIST_K)
+                    if vial is None:
+                        print("scan: no vial found; skipping")
+                        continue
+                    print(f"  scan vs true: {100 * np.linalg.norm(vial[0][:2] - truth[0][:2]):.1f} cm, "
+                          f"axis {'ok' if vial[1][:2] @ truth[1][:2] > 0.9 else 'WRONG'}")
                 corner, yaw = rack_pose(arm.m, arm.d)
                 top = np.array([*slot_xy(arm.d, slot), RACK_TOP])
                 real.move(arm, [*real.HOME[:5], 0.0], 1.0)
@@ -606,7 +810,18 @@ def main():
                 if not args.dry_run:
                     real.to_park(arm)
                 input(f"\nEpisode {ep}: vial on the right half, rack on its mark, hands clear, then Enter. ")
-                vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
+                if args.wrist_only:                 # no wall camera: the wrist scans the mat; the rack is the taught slot
+                    if "wrist" not in cam_state:
+                        cam_state["wrist"] = vision.open_camera(args.wrist, *WRIST_SIZE)
+                    vial = scan_for_vial(arm, lambda: vision.grab(cam_state["wrist"]), save=os.path.join(out, f"ep{ep:03d}_scan"))
+                    if vial is None:
+                        print("scan: no vial found; skipping")
+                        continue
+                    slot, yaw = args.slot, 0.0
+                    top = taught_top(real.load_cal())[0]
+                    corner = top[:2] - vision.rack_slot(np.zeros(2), 0.0, slot)   # rack square to the arm (< 5 deg)
+                else:
+                    vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
                 if args.cap is not None and vial is not None:   # the camera may flip the cap end (marker strip hides the blue)
                     old = vial[1]
                     vial = (vial[0], np.array([np.cos(np.radians(args.cap)), np.sin(np.radians(args.cap)), 0.0]))
@@ -618,27 +833,30 @@ def main():
                 if vial is None:
                     print("no vial found; skipping")
                     continue
-                slot = args.slot
-                rack = vision.detect_rack(cam_state["frame"], cam_state["cam"])   # same frame the vial came from
-                if rack is None:
-                    print("no rack found; skipping")
-                    continue
-                corner, yaw, _ = rack
-                if args.rack:                       # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
-                    corner = np.array(args.rack) / 100 + real.PAN_XY
-                top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])   # the target slot's top centre
-                if args.taught:
-                    camera_top = top
-                    top = taught_top(real.load_cal())[0]
-                    print(f"taught slot: {100 * (top - camera_top).round(3)} cm from the camera's slot {slot} (x, y, z)")
-                    corner = corner + (top - camera_top)[:2]   # the rack where the arm says it is (the dry run's sim rack)
-                    # the same camera-vs-arm shift, measured at the rack, applied to the vial (2026-11-18: the first
-                    # taught run reached ~3 cm left of the vial, as the camera's slot was 2.3 cm left of the taught one)
-                    vial = (vial[0] + np.r_[(top - camera_top)[:2], 0], vial[1])
+                if not args.wrist_only:             # the wall camera's rack (and the taught shift)
+                    slot = args.slot
+                    rack = vision.detect_rack(cam_state["frame"], cam_state["cam"])   # same frame the vial came from
+                    if rack is None:
+                        print("no rack found; skipping")
+                        continue
+                    corner, yaw, _ = rack
+                    if args.rack:                       # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
+                        corner = np.array(args.rack) / 100 + real.PAN_XY
+                    top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])   # the target slot's top centre
+                    if args.taught:
+                        camera_top = top
+                        top = taught_top(real.load_cal())[0]
+                        print(f"taught slot: {100 * (top - camera_top).round(3)} cm from the camera's slot {slot} (x, y, z)")
+                        corner = corner + (top - camera_top)[:2]   # the rack where the arm says it is (the dry run's sim rack)
+                        # the same camera-vs-arm shift, measured at the rack, applied to the vial (2026-11-18: the first
+                        # taught run reached ~3 cm left of the vial, as the camera's slot was 2.3 cm left of the taught one)
+                        vial = (vial[0] + np.r_[(top - camera_top)[:2], 0], vial[1])
                 if args.vial_look and not args.dry_run:
                     vial = look_at_vial(arm, vial, cam_state, args.wrist)
                     if vial is None:
                         continue
+                if args.vial_shift:                 # hand-measured grasp miss (cm, the arm's frame): aim there instead
+                    vial = (vial[0] + np.r_[np.array(args.vial_shift) / 100, 0], vial[1])
                 # PAN_XY: the shoulder-pan axis, so these read as cm forward / left of the arm's base
                 rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
                 print(f"episode {ep}: {real.describe(*vial)}; rack corner {rack_fwd:.1f} fwd {rack_left:.1f} left, "
@@ -677,7 +895,7 @@ def main():
             if rec:                                 # at the pause: the held tube as the camera sees it (the recorder's
                 snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
                     os.path.join(out, f"ep{ep:03d}_pause_step{step}.jpg"), rec.frames[-1])
-            log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, args.tip_dz / 100, args.pause_release,
+            log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, (args.tip_dz[0] / 100 if len(args.tip_dz) == 1 else np.array(args.tip_dz[:2]) / 100), args.pause_release,
                             snap, args.stop_after, wrist_rec if args.wrist_vial else None)
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
             if not sim_arm and len(log["q"]) < STEPS:   # stopped early (--stop-after, Ctrl-C, missed grasp): wait for a person
@@ -693,7 +911,8 @@ def main():
                 print(arm.report())
             else:                                    # real: swing aside, then the camera judges; a person confirms
                 real.to_park(arm)
-                dist, _ = vision.detect_placed(vision.grab(cam_state["cap"]), cam_state["cam"], top[:2])
+                dist = (vision.detect_placed(vision.grab(cam_state["cap"]), cam_state["cam"], top[:2])[0]
+                        if "cap" in cam_state else None)                    # --wrist-only: no wall camera to judge
                 guess = dist is not None and dist < vision.PLACED_TOL
                 seen = "no standing vial seen" if dist is None else f"cap {100 * dist:.1f} cm from the slot"
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)

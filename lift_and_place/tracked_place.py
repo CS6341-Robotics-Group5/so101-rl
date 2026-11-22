@@ -37,7 +37,17 @@ HOLD_Q, HOLD_STILL = (-0.05, 0.4), 0.01
 HOLD_NEAR = 0.06                       # place grips 3.5 cm from the centre (lift: 4 cm from a centre grip)
 # Real arm (lift/tracked.py, session 2): the jaw closes at half the sim's speed, so don't wait for a stall: held once
 # it closes past 0.25; an empty close reads -0.15..-0.17.
+# 2026-11-20 (re-seated jaw, lift/real.py JAW_MIN 0.03): an empty close now stops at ~0.03 and a held vial reads
+# 0.23, so the old (-0.13, 0.25) took a miss for a grasp. The tip was 5-6.5 cm from the estimated vial (gripped near
+# the cap end, plus the arm's ~3 cm error) and the jaw had stopped on the vial before the close command crossed 0:
+# so on the physical arm "near" (within 8 cm) is tested when the hold registers, not latched. (TrackedPlaceEnv's sim
+# also uses real=True, with the sim jaw: it keeps REAL_HOLD_Q.)
 REAL_HOLD_Q = (-0.13, 0.25)
+# 2026-11-22: moving jaw re-seated, touching at -0.15 again (JAW_MIN -0.14): empty closes read -0.14..-0.15, a held
+# vial ~0.08 (0.23 above touching, as on 2026-11-20)
+ARM_HOLD_Q = (-0.10, 0.25)
+REAL_EMPTY = -0.11                     # physical jaw below this while told to close: closed on nothing
+ARM_HOLD_NEAR = 0.08
 # Where the vial sits in the jaws once settled (sim, 200 episodes of the place policy, vial upright): centre at
 # x -6.1 mm (std 3.9) along the approach and z -7.0 mm (std 0.9) sideways in the tip's frame, its axis along the jaws
 # (y); along y within ~5 mm of where it was gripped. Re-measured 2026-10-15 for the real rack, the 50 % gripper and the
@@ -53,20 +63,24 @@ class PlaceTracker:
     the grasp registers before the jaw settles, and the vial then shifts ~1 cm as the jaw squeezes.
     Let go: the estimate stays where it was (in the slot, if it worked)."""
 
-    def __init__(self, pos, axis, real=False):
+    def __init__(self, pos, axis, real=False, physical=False):
         """pos, axis: the detected vial centre and the unit vector along it toward the cap (world frame).
         real: use the real arm's hold test (REAL_HOLD_Q, no stall needed) instead of the sim one."""
         # self.rel: the vial's (offset, axis) in the tip's frame while held; None while not held
         self.pos, self.axis, self.rel, self.real = np.array(pos, float), np.array(axis, float), None, real
-        self.near = False
+        self.near, self.physical = False, physical     # physical: the real arm itself (ARM_* hold test)
 
     def update(self, joint_angles, prev_joint_angles, target, tip, tip_rotation):
         """Called every step with joint angles (index 5 = gripper), commanded targets, and the tip pose
         (position tip, rotation matrix tip_rotation) computed from the joint angles. Returns the estimated vial
         (pos, axis)."""
-        hold_lo, hold_hi = REAL_HOLD_Q if self.real else HOLD_Q   # gripper angles that mean "stopped on something"
+        hold_lo, hold_hi = ARM_HOLD_Q if self.physical else REAL_HOLD_Q if self.real else HOLD_Q   # "stopped on something"
         # "near": the tip was close to the estimated vial when closing began (latched until the gripper opens)
-        self.near = target[5] < 0 and (self.near or np.linalg.norm(self.pos - tip) < HOLD_NEAR)
+        if self.physical:   # near at the moment of the hold (2026-11-22: latched from a long half-close, the hold
+            # registered 16 cm from the vial, and the vial input hung 15 cm below the jaws)
+            self.near = np.linalg.norm(self.pos - tip) < ARM_HOLD_NEAR
+        else:
+            self.near = target[5] < 0 and (self.near or np.linalg.norm(self.pos - tip) < HOLD_NEAR)
         # held: told to close, jaw stopped partly open (something between the jaws), and near the vial
         held = (target[5] < 0 and hold_lo < joint_angles[5] < hold_hi and self.near
                 and (self.real or abs(joint_angles[5] - prev_joint_angles[5]) < HOLD_STILL))
@@ -76,8 +90,8 @@ class PlaceTracker:
             # keep only the grip point along the jaws (y) from the estimate; x, z are the settled in-hand values,
             # and the axis snaps to +y or -y depending on which way the cap pointed
             self.rel = (np.array([IN_HAND_X, along[1], IN_HAND_Z]), np.array([0.0, 1.0 if cap[1] >= 0 else -1.0, 0.0]))
-        elif self.rel is not None and target[5] > 0.3:   # gripper commanded open: released
-            self.rel = None
+        elif self.rel is not None and (target[5] > 0.3 or (self.physical and joint_angles[5] < REAL_EMPTY)):
+            self.rel = None               # commanded open: released; or (arm) the jaw went on to shut: nothing held
         if self.rel is not None:          # while held, the vial moves rigidly with the tip
             # tip frame -> world: rotate the stored offset by the tip's rotation, then add the tip's position
             self.pos, self.axis = tip + tip_rotation @ self.rel[0], tip_rotation @ self.rel[1]

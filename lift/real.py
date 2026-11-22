@@ -78,6 +78,7 @@ CURRENT_MAX = 1.8                      # A: stop if an arm joint draws more than
 HEALTH_EVERY = 15                      # policy steps between servo-health readings (4 a second; each is a bus round trip)
 HEALTH_STRIKES = 2                     # consecutive over-current readings before stopping (~0.5 s: not a brief spike)
 GRIP_OPEN = 0.8                        # jaw angle used to let go (as in the scripted grasp)
+JAW_MIN = -0.14                        # real arm: never commanded more shut than this (rad); jaws touch at -0.15
 MODEL = mujoco.MjModel.from_xml_path(scene.SCENE_XML)   # the sim scene, used here only for geometry (no physics)
 LO, HI = MODEL.actuator_ctrlrange.T.copy()   # per-joint target limits from the sim model (rad)
 # Self-collision guard. lift-v1 learned to lift by folding the arm back until the wrist camera mount pressed on the
@@ -113,6 +114,9 @@ def to_sim(raw, calibration):
     grip_fraction = raw[5] / 100           # gripper: % of its range -> the same fraction of the sim jaw's range
     # LO[5] / HI[5]: the sim jaw's lowest / highest allowed angle (rad)
     joint_angles[5] = LO[5] + (1 - grip_fraction if calibration["grip_flip"] else grip_fraction) * (HI[5] - LO[5])
+    # grip_shift (real_cal.json, optional): subtracted from the jaw reading if the moving jaw is ever re-seated off its
+    # old angle (2026-11-20: 1.149 until it was re-seated on 2026-11-22; it touches at -0.15 again)
+    joint_angles[5] -= calibration.get("grip_shift", 0.0)
     return joint_angles
 
 
@@ -122,7 +126,7 @@ def to_real(joint_angles, calibration):
     raw = np.empty(6)
     # solve sim = sign * radians(deg) + offset for deg (sign is +-1, so dividing by it is the same as multiplying)
     raw[:5] = np.degrees((joint_angles[:5] - calibration["offset"]) / np.array(calibration["sign"]))
-    grip_fraction = (joint_angles[5] - LO[5]) / (HI[5] - LO[5])
+    grip_fraction = (joint_angles[5] + calibration.get("grip_shift", 0.0) - LO[5]) / (HI[5] - LO[5])
     raw[5] = 100 * (1 - grip_fraction if calibration["grip_flip"] else grip_fraction)
     return raw
 
@@ -231,6 +235,9 @@ class RealArm:
     def write(self, target):
         """Send 6 joint targets (sim rad), clipped into each servo's calibrated range; returns at once (the servos
         then move on their own). The gripper's % is clipped by LeRobot itself."""
+        # the sim drives the jaw to -0.17 (past shut); the real jaw stalls on the fixed one until the servo trips
+        # (2026-11-20: "Overload error" on id 6 twice, after regluing the fixed jaw). A vial grasp sits far above this.
+        target = np.r_[target[:5], max(target[5], JAW_MIN)]
         raw = to_real(target, self.cal)
         raw[:5] = np.clip(raw[:5], self.servo_deg[:, 0] + SERVO_MARGIN, self.servo_deg[:, 1] - SERVO_MARGIN)
         self.robot.send_action({f"{joint}.pos": float(value) for joint, value in zip(ARM, raw)})
