@@ -19,6 +19,8 @@ Key ideas for a newcomer:
 - Validation seeds (20000+) are for comparing variants like these; test seeds (10000+) give the one reported number.
 """
 import argparse
+import json
+import os
 from multiprocessing import Pool
 
 import mujoco
@@ -139,6 +141,22 @@ class TrackedPlaceEnv(PlaceEnv):
 
 # Randomized arm (domain randomization): each episode is a little wrong in the ways the real arm is. Used to score
 # policies (robust_bc.py eval's "randomized" line). Moved here from the archived residual.py (2026-11-15).
+# The real servos' lag and sag, fitted to the real step logs by failure_loop/fit_servo.py (2026-11-21: each arm joint
+# closes ~14-18 % of the gap to its target per step and settles 0.25-1.5 deg off it; MuJoCo's servos reach the target
+# within a step). PlaceSimArm (real_place.py) uses it; see fit_servo.py for the model.
+SERVO_FIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "servo_fit.json")
+
+
+def load_servo_fit(path=SERVO_FIT):
+    """(lag, bias) for the 5 arm joints from servo_fit.json: share of the gap closed per policy step, and where the
+    joint settles relative to its target (rad). None if there is no fit yet."""
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        joints = json.load(f)["joints"]
+    return np.array([j["lag"] for j in joints]), np.radians([j["bias_deg"] for j in joints])
+
+
 ARM_FORCE, GRIP_FORCE = (1.6, 2.3), (0.9, 1.47)   # N m per episode; the real 12 V arm servos ~2.94, gripper 50 % = 1.47
 JOINT_ERR = np.radians(2.0)                        # per-joint calibration error (std)
 CAM_BIAS = 0.01                                    # m, one camera offset shared by the vial and the rack (std)

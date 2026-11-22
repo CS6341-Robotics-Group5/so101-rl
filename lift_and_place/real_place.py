@@ -51,7 +51,8 @@ from so101 import scene                                           # noqa: E402
 from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.lift import lying_quat                                 # noqa: E402
 from so101.place import GRIP_ALONG, GRIP_LOW, RACK_TOP, SLOT_FLOOR, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
-from tracked_place import LABEL_VERSION, TICK, PlaceTracker, grasp_hold_steps, label, load_policy   # noqa: E402
+from tracked_place import (LABEL_VERSION, TICK, PlaceTracker, grasp_hold_steps, label, load_policy,   # noqa: E402
+                           load_servo_fit)
 
 TAUGHT_JSON = os.path.join(HERE, "taught_slot.json")
 MARKER_FIX_JSON = os.path.join(HERE, "marker_fix.json")   # --save-fix: marker-vs-taught offset, in the look pan's frame
@@ -67,20 +68,32 @@ class PlaceSimArm:
     """PlaceEnv's scene (vial + rack) behind real.py's arm interface."""
     realtime = False                   # run as fast as possible: no need to wait 1/60 s per step in sim
 
-    def __init__(self, seed, scene_config=None):
+    def __init__(self, seed, scene_config=None, servo=None):
         """A fresh PlaceEnv scene for `seed` (vial, rack, target slot); the arm starts near HOME. scene_config:
-        replaces parts of it (PlaceEnv.reset), e.g. the vial and rack the camera found (--dry-run)."""
+        replaces parts of it (PlaceEnv.reset), e.g. the vial and rack the camera found (--dry-run). servo: (lag,
+        bias) for the 5 arm joints (tracked_place.load_servo_fit()) to make the sim servos as slow as the real
+        ones; None = MuJoCo's servos, which reach each target within a step."""
         self.env = PlaceEnv()
         self.env.reset(seed=seed, options={"scene": scene_config})
         self.m, self.d = self.env.model, self.env.data   # MuJoCo model (fixed description) and data (current state)
+        self.servo, self.reached = servo, None           # reached: where the real servos would be heading (servo model)
 
     def read(self):
         """The 6 joint angles (rad), rounded to encoder ticks like the real servos' 12-bit readings."""
         return np.round(self.d.qpos[self.env.qadr] / TICK) * TICK
 
     def write(self, target):
-        """Set the 6 joint targets and advance the physics by one policy step (1/60 s, longer if real.SPEED < 1)."""
-        self.d.ctrl[:] = target
+        """Set the 6 joint targets and advance the physics by one policy step (1/60 s, longer if real.SPEED < 1).
+        With a servo model, each arm joint is steered only part of the way (lag) toward its target, offset by the
+        real joint's sag (bias), as failure_loop/fit_servo.py measured on the real arm; the jaw is unchanged."""
+        ctrl = np.array(target, float)
+        if self.servo is not None:
+            lag, bias = self.servo
+            if self.reached is None:                     # first write: start from where the arm is
+                self.reached = self.d.qpos[self.env.qadr][:5].copy()
+            self.reached = self.reached + lag * (ctrl[:5] + bias - self.reached)
+            ctrl[:5] = self.reached
+        self.d.ctrl[:] = ctrl
         mujoco.mj_step(self.m, self.d, nstep=round(SUBSTEPS / real.SPEED))   # real.SPEED: a slower loop
 
     def close(self):
@@ -572,6 +585,10 @@ def main():
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, default=0.0, help="cm added to the tip height (mirror reads -x on the mat: give +x)")
     parser.add_argument("--session", default=time.strftime("%Y%m%d"), help="lab session name for trials.csv (default: today's date)")
+    parser.add_argument("--sim-servo", choices=("fitted", "ideal"), default="fitted",
+                        help="sim arm (preview, --sim, --dry-run): fitted = its servos lag and sag like the real ones "
+                             "(servo_fit.json, failure_loop/fit_servo.py; fitted at --p-gain 16 and the default torque); "
+                             "ideal = MuJoCo's servos, which reach each target within a step (before 2026-11-21)")
     args = parser.parse_args()
     if args.marker_check:
         return cmd_marker_check(args)
@@ -586,6 +603,10 @@ def main():
     if not args.sim and not args.port:
         parser.error("--port is needed for the real arm (or use --sim)")
     real.SPEED, real.ARM_TORQUE, STEPS = args.speed, args.torque, args.steps
+    servo = load_servo_fit() if args.sim_servo == "fitted" else None
+    if args.sim_servo == "fitted" and servo is None:
+        print("no servo_fit.json (failure_loop/fit_servo.py): the sim arm uses MuJoCo's servos")
+        args.sim_servo = "ideal"
     policy = load_policy(os.path.join(HERE, args.policy))
     # -sim / -dry-sim folders are sim results (gitignored), never mixed up with real trials for fail2sim
     out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S")
@@ -607,7 +628,7 @@ def main():
         ("policy", args.policy), ("steps", STEPS), ("speed", args.speed), ("p_gain", args.p_gain),
         ("max_delta", args.max_delta), ("torque", args.torque), ("taught", args.taught), ("vial_look", args.vial_look),
         ("wrist_vial", args.wrist_vial), ("tip_dz", args.tip_dz), ("rack", args.rack), ("cap", args.cap),
-        ("pause_release", args.pause_release), ("stop_after", args.stop_after)))
+        ("pause_release", args.pause_release), ("stop_after", args.stop_after), ("sim_servo", args.sim_servo)))
 
     def write_row(ep, ended, reason="", vial=None, corner=None, yaw=None, slot=None, log=None, placed=False,
                   dist=np.nan, note="", preview=None):
@@ -645,7 +666,7 @@ def main():
         for ep in range(args.episodes):
             vial = corner = yaw = slot = preview = None   # what this attempt's row can say if it ends early
             if args.sim:
-                arm = real.Audit(PlaceSimArm(seed=20_000 + ep), args.id, args.max_delta)   # validation scenes
+                arm = real.Audit(PlaceSimArm(seed=20_000 + ep, servo=servo), args.id, args.max_delta)   # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
                 corner, yaw = rack_pose(arm.m, arm.d)
                 top = np.array([*slot_xy(arm.d, slot), RACK_TOP])
@@ -699,7 +720,7 @@ def main():
                 scene_sim = lambda: PlaceSimArm(20_000 + ep, {
                     "vial_pos": np.array([*vial[0][:2], scene.MAT_TOP + 0.02]),
                     "vial_quat": lying_quat(np.arctan2(vial[1][1], vial[1][0])),
-                    "rack_pos": corner, "rack_yaw": yaw, "slot": slot})
+                    "rack_pos": corner, "rack_yaw": yaw, "slot": slot}, servo=servo)
                 if args.dry_run:
                     sim = scene_sim()
                     real.start_at(sim, real.dry_run_start(real_arm, args.id))

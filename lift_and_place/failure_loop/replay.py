@@ -9,8 +9,9 @@ rebuilds each completed attempt's scene in sim (the vial and rack as the camera 
 and swinging to HOME, as the live preview does), runs the policy through the same run_place() loop, and records:
 - sim_preview: "placed" or "fails" (fails also when the audit flags a command, as in real_place.py)
 - preview_label, preview_flags: label() of the sim run, and the audit checks it broke
-- preview_source: "replay <date> <policy>"; " (run used another policy)" for runs older than --policy-since (e.g.
-  the 600-step policies of 2026-11-12, before the current policy-slow was installed)
+- preview_source: "replay <date> <policy>, servo <fitted|ideal>"; " (run used another policy)" for runs older than
+  --policy-since (e.g. the 600-step policies of 2026-11-12, before the current policy-slow was installed)
+--servo fitted (default) makes the sim servos lag and sag like the real ones (servo_fit.json, fit_servo.py).
 - sim_near: placed out of --near extra runs whose vial estimate carries a camera-sized error (DETECT_POS / DETECT_YAW,
   5 mm and 3 deg, as tracked_place.py assumes): how close to the edge the scene is for the policy. fail2sim.triage()
   uses it when present (0-2 of 10 policy weakness, 8-10 sim gap, 3-7 borderline) instead of the single replay
@@ -37,7 +38,7 @@ from real_place import PlaceSimArm, real, run_place, vision           # noqa: E4
 from so101 import scene                                               # noqa: E402
 from so101.lift import lying_quat                                     # noqa: E402
 from so101.place import RACK_TOP, is_placed                           # noqa: E402
-from tracked_place import DETECT_POS, DETECT_YAW, label, load_policy  # noqa: E402
+from tracked_place import DETECT_POS, DETECT_YAW, label, load_policy, load_servo_fit  # noqa: E402
 
 REPLAY_COLUMNS = ["sim_preview", "preview_label", "preview_flags", "preview_source", "sim_near"]
 _POLICY = {}                           # per worker process: the loaded policy
@@ -54,15 +55,16 @@ def scene_of(row):
 
 def replay_one(job):
     """One sim episode: (placed, label, audit flags, step log). job = (row, policy folder, estimate shift (dx, dy,
-    dyaw) or None for the exact replay). The true scene is always the logged one; only the policy's vial estimate moves."""
-    row, folder, shift = job
+    dyaw) or None for the exact replay, servo model or None). The true scene is always the logged one; only the policy's
+    vial estimate moves."""
+    row, folder, shift, servo = job
     if folder not in _POLICY:
         _POLICY[folder] = load_policy(folder)
     vial_pos, axis, corner, yaw = scene_of(row)
     slot = int(row["slot"])
     sim = PlaceSimArm(20_000 + int(row["episode"]), {
         "vial_pos": np.array([*vial_pos[:2], scene.MAT_TOP + 0.02]), "vial_quat": lying_quat(np.arctan2(axis[1], axis[0])),
-        "rack_pos": corner, "rack_yaw": yaw, "slot": slot})
+        "rack_pos": corner, "rack_yaw": yaw, "slot": slot}, servo=servo)
     real.start_at(sim, np.r_[real.PARK[:5], 0.0])        # the live preview starts where the real arm is: parked
     arm = real.Audit(sim, "lab_follower")
     real.swing(arm, [*real.HOME[:5], 0.0])
@@ -85,13 +87,19 @@ def main():
     parser.add_argument("--near", type=int, default=10, help="extra runs per scene with a camera-sized estimate error")
     parser.add_argument("--workers", type=int, default=os.cpu_count())
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--servo", choices=("fitted", "ideal"), default="fitted",
+                        help="fitted: sim servos as slow as the real ones (servo_fit.json, failure_loop/fit_servo.py); "
+                             "ideal: MuJoCo's servos (the replays before 2026-11-21 22:00)")
     parser.add_argument("--policy-since", default="20261116-082103",
                         help="runs in folders older than this (YYYYMMDD-HHMMSS) used another policy; default: the "
                              "commit that installed the current policy-slow (615d243, 2026-11-16 08:21)")
     args = parser.parse_args()
     real_place.STEPS = args.steps
     folder = os.path.join(ROOT, args.policy)
-    source = f"replay {time.strftime('%Y-%m-%d')} {args.policy}"
+    servo = load_servo_fit() if args.servo == "fitted" else None
+    if args.servo == "fitted" and servo is None:
+        sys.exit("no servo_fit.json: run failure_loop/fit_servo.py first, or use --servo ideal")
+    source = f"replay {time.strftime('%Y-%m-%d')} {args.policy}, servo {args.servo}"
     rng = np.random.default_rng(args.seed)
 
     todo = []                                             # (csv path, row index, parsed row)
@@ -116,9 +124,9 @@ def main():
             todo.append((path, i, parsed))
     jobs = []
     for path, i, row in todo:
-        jobs.append((row, folder, None))
+        jobs.append((row, folder, None, servo))
         for _ in range(args.near):
-            jobs.append((row, folder, (*rng.normal(0, DETECT_POS, 2), rng.normal(0, DETECT_YAW))))
+            jobs.append((row, folder, (*rng.normal(0, DETECT_POS, 2), rng.normal(0, DETECT_YAW)), servo))
     print(f"{len(todo)} attempts, {len(jobs)} sim episodes on {args.workers} workers ...", flush=True)
     with Pool(args.workers) as pool:
         results = pool.map(replay_one, jobs, chunksize=1)
