@@ -48,6 +48,14 @@ ARUCO = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 _params = cv2.aruco.DetectorParameters()
 _params.adaptiveThreshWinSizeMax, _params.adaptiveThreshConstant = 73, 3   # washed-out prints (wrist cam over the rack)
 DETECTOR = cv2.aruco.ArucoDetector(ARUCO, _params)
+# looser: markers seen small, steeply or washed out (the rack marker from the wrist; the cap markers, ~15 px, from the
+# wall camera at 2x). Not for whole-image id reads near the cap: with contrast boosting it read false ids (2026-11-22)
+_loose = cv2.aruco.DetectorParameters()
+_loose.adaptiveThreshWinSizeMax, _loose.minMarkerPerimeterRate = 53, 0.01
+_loose.polygonalApproxAccuracyRate, _loose.perspectiveRemovePixelPerCell = 0.06, 8
+_loose.perspectiveRemoveIgnoredMarginPerCell, _loose.maxErroneousBitsInBorderRate = 0.2, 0.6
+_loose.errorCorrectionRate = 1.0
+LOOSE_DETECTOR = cv2.aruco.ArucoDetector(ARUCO, _loose)
 MM = 0.001                            # top-down image: 1 pixel = 1 mm
 # Top-down view covers the mat, 1.5 cm in from its edges (the white lightbox floor around it would look like a vial)
 X0, X1 = scene.MAT_CENTER[0] - scene.MAT_HALF[0] + 0.015, scene.MAT_CENTER[0] + scene.MAT_HALF[0] - 0.015
@@ -161,14 +169,31 @@ def detect_vial(img, cam, z=LYING_Z):
             if cap_count > best_cap:
                 best, best_cap = label, cap_count
     if best is None or best_cap < 30:
-        # no blue: the cap may be wrapped in a white ArUco strip (2026-11-19). Take the most elongated vial-sized blob
-        best, best_cap, best_ratio = None, 0, 2.0
-        for label in range(1, n_labels):
-            if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack:
-                r, c = np.nonzero(labels == label)
-                ev = np.linalg.eigvalsh(np.cov(np.c_[c, r].T.astype(float)))
-                if ev[1] / max(ev[0], 1e-6) > best_ratio ** 2:
-                    best, best_ratio = label, np.sqrt(ev[1] / ev[0])
+        # no blue: the cap is wrapped in a white ArUco strip (2026-11-19). First choice: the blob holding the cap's
+        # markers (ids 10-47), which the wall camera reads; tape strips on the mat look like a vial body otherwise
+        # (2026-11-22: the elongated-blob pick took a tape strip 6 cm from the vial)
+        best, marks = None, np.zeros(img.shape[:2], np.uint8)
+        # the cap markers are ~15 px in the wall image: the default detector misses them; loose at 2x reads them
+        big = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        m_corners, m_ids, _ = LOOSE_DETECTOR.detectMarkers(big)
+        for four, marker_id in zip(m_corners, [] if m_ids is None else m_ids.ravel()):
+            if 10 <= marker_id <= 47:
+                cv2.fillConvexPoly(marks, (four.reshape(4, 2) / 2).astype(np.int32), 255)
+        if marks.any():
+            marks = topdown(cv2.dilate(marks, np.ones((15, 15), np.uint8))[..., None].repeat(3, 2), cam, z)[..., 0] > 0
+            overlap = {label: np.count_nonzero(marks & (labels == label)) for label in range(1, n_labels)
+                       if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack}
+            best = max(overlap, key=overlap.get) if overlap and max(overlap.values()) > 0 else None
+        if best is None:
+            # no markers either: the most elongated vial-sized blob
+            best_ratio = 2.0
+            for label in range(1, n_labels):
+                if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack:
+                    r, c = np.nonzero(labels == label)
+                    ev = np.linalg.eigvalsh(np.cov(np.c_[c, r].T.astype(float)))
+                    if ev[1] / max(ev[0], 1e-6) > best_ratio ** 2:
+                        best, best_ratio = label, np.sqrt(ev[1] / ev[0])
+        best_cap = 0
         if best is None:
             return None
     rows, cols = np.nonzero(labels == best)                   # pixel coordinates (v = row, u = column)

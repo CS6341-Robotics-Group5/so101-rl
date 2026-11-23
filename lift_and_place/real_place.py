@@ -56,10 +56,93 @@ from tracked_place import REAL_EMPTY, TICK, PlaceTracker, label, load_policy    
 TAUGHT_JSON = os.path.join(HERE, "taught_slot.json")
 MARKER_FIX_JSON = os.path.join(HERE, "marker_fix.json")   # --save-fix: marker-vs-taught offset, in the look pan's frame
 LIVE_LOG = {}                          # the running episode's log lists (run_place), saved by main() on a crash
+LIVE_DIR = None                        # --live DIR (wizard.py): state.json, wall.jpg, wrist.jpg, phase.txt land here
+_WALL = {}                             # --live: what to draw on wall frames (camera model, vial, slot tops)
+
+
+def live(name, data):
+    """--live: write DIR/name for the wizard (dict -> json, str -> text, image -> jpg <= 640 wide), atomically
+    (tmp + rename, so the wizard never reads half a file). No-op without --live."""
+    if LIVE_DIR is None:
+        return
+    path, tmp = os.path.join(LIVE_DIR, name), os.path.join(LIVE_DIR, "tmp_" + name)
+    if isinstance(data, dict):
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+    elif isinstance(data, str):
+        with open(tmp, "w") as f:
+            f.write(data)
+    else:
+        if data.shape[1] > 640:
+            data = vision.cv2.resize(data, (640, round(data.shape[0] * 640 / data.shape[1])))
+        vision.cv2.imwrite(tmp, data)
+    os.replace(tmp, path)
+
+
+def live_wrist(img):
+    """--live: a wrist frame with the ArUco markers it shows outlined."""
+    if LIVE_DIR is None:
+        return
+    live("wrist.jpg", outline_markers(img.copy()))
+
+
+def outline_markers(img):
+    """Draw the cap markers (vision's detector) and the rack marker (RACK_DETECTOR, thick, labelled) on img."""
+    cv2 = vision.cv2
+    corners, ids, _ = vision.DETECTOR.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    if ids is not None:
+        cv2.aruco.drawDetectedMarkers(img, corners, ids)
+    rack = find_rack_marker(img)
+    if rack is not None:
+        cv2.polylines(img, [rack.astype(np.int32)], True, (0, 255, 0), 4)
+        cv2.putText(img, "rack marker", tuple(int(v) for v in rack.min(axis=0) - [0, 12]), cv2.FONT_HERSHEY_SIMPLEX,
+                    1.0, (0, 255, 0), 2)
+    return img
+
+
+_LOOKS = {}                            # --live: this episode's look frames (outlined), shown together before the run
+
+
+def live_looks():
+    """--live: the rack look and the vial look side by side, labelled, as the wrist picture."""
+    cv2 = vision.cv2
+    tiles = []
+    for name, img in _LOOKS.items():
+        img = cv2.resize(img, (640, 360))
+        cv2.putText(img, f"{name} look", (12, 34), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 3)
+        tiles.append(img)
+    if tiles:
+        live("wrist.jpg", np.hstack(tiles))
+
+
+def live_wall(img):
+    """--live: a wall frame with the mat outline, the vial (dot + arrow to the cap) and the 4 slot tops (0-3) drawn."""
+    if LIVE_DIR is None or "cam" not in _WALL:
+        return
+    cv2, cam = vision.cv2, _WALL["cam"]
+    img = vision.draw_mat(img.copy(), cam)
+    pos, axis = _WALL["vial"]
+    ends = vision.project(cam, [pos, pos + 0.04 * axis]).astype(int)
+    cv2.circle(img, tuple(ends[0]), 6, (255, 0, 255), 2)
+    cv2.arrowedLine(img, tuple(ends[0]), tuple(ends[1]), (255, 0, 255), 2)
+    for k, xy in enumerate(_WALL["slots"]):
+        u, v = vision.project(cam, [[*xy, RACK_TOP]])[0].astype(int)
+        cv2.circle(img, (u, v), 5, (0, 255, 0) if k == _WALL["slot"] else (0, 160, 255), 2)
+        cv2.putText(img, str(k), (u + 6, v - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+    live("wall.jpg", img)
+
+
+def live_frames(rec):
+    """--live: the wall recorder's latest frame (annotated) twice a second while it records."""
+    while not rec.stop.is_set():
+        if rec.frames:
+            live_wall(rec.frames[-1])
+        time.sleep(0.5)
 # where the grip point sits above the rack's top when a vial stands on the slot floor, gripped as the policy grips it
 # (GRIP_ALONG from its centre toward the cap): 1.0 cm
 TAUGHT_ABOVE = SLOT_FLOOR + scene.VIAL_L / 2 + GRIP_ALONG - RACK_TOP
 STEPS = 840                            # 14 s, as policy-slow was trained (policy-wide / policy: --steps 600)
+AFTER_RELEASE = 60                     # steps run after letting go (the arm lifts clear by ~+60; at ~+80 it re-closes)
 
 
 class PlaceSimArm:
@@ -122,6 +205,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     recent, last_frame, wrist_frames, start_vial = [], None, 0, np.array(vial[0], float)
+    held, released_at = False, None
     log = {k: [] for k in ("q", "target", "action", "vial", "dt", "t")}
     LIVE_LOG.clear()
     LIVE_LOG.update(log)                     # same lists: main() saves them if this episode dies (e.g. unplugged)
@@ -179,11 +263,23 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             if closed and new_target[5] > 0.3:      # reopening after an empty close = the policy retrying: stop
                 print("  missed the grasp: stopping (one try)")
                 break
+            # held, then let go: done. Left running, the policy re-closes and dips again (every 2026-11-22 run, sim too:
+            # it never saw "the end" in training, the clock just ran out)
+            held = held or tracker.rel is not None
+            if held and tracker.rel is None and released_at is None:
+                released_at = step
+            if released_at is not None and step - released_at > AFTER_RELEASE:
+                print("  released: stopping")
+                break
             target = new_target
             arm.write(target)
             prev_action = action
             for key, value in zip(log, (joint_angles, target, action, np.concatenate([pos, axis]), dt, step_start)):
                 log[key].append(value)
+            if step % 5 == 0:
+                live("state.json", {"step": step, "steps": STEPS, "q": joint_angles.tolist(), "target": target.tolist(),
+                                    "vial": pos.tolist(), "axis": axis.tolist(), "slot_top": np.asarray(slot_top).tolist(),
+                                    "held": tracker.rel is not None, "real": bool(real_arm)})
             if arm.realtime:                        # one step lasts DT / SPEED (training: 1/60 s)
                 time.sleep(max(0, real.DT / real.SPEED - (time.perf_counter() - step_start)))
     except KeyboardInterrupt:
@@ -280,19 +376,22 @@ def look_at_vial(arm, vial, cam_state, wrist_index, full=False):
     see the cap during policy-slow's approach (2026-11-19: markers read in 1 of 79 frames), so it looks first."""
     if "wrist" not in cam_state:
         cam_state["wrist"] = vision.open_camera(wrist_index, *WRIST_SIZE)
+    live("phase.txt", "vial look: reading the cap markers")
     pos, axis = vial
     pose, miss = look_pose(pos + CAP_C * axis, [*real.HOME[:5], arm.read()[5]], distance=0.20, pixel=LOOK_PIXEL)
     print(f"  vial look: pose {np.round(pose[:5], 2)} (aim error {100 * miss:.1f} cm)")
     if miss > 0.003:
         print("  vial look: odd pose, not moving; skipping")
         return None
-    input("  vial look: hands clear, Enter: the arm looks at the vial (raised route) ")
+    input("  Press Enter: the arm moves above the vial to read its cap markers (keep hands clear) ")
     real.swing(arm, [*real.HOME[:5], arm.read()[5]])
     real.swing(arm, pose)
     time.sleep(0.5)                                     # still: sharp frames
     markers = []
-    found = [v for v in (wrist_vial(vision.grab(cam_state["wrist"]), arm.read(), axis, markers) for _ in range(5))
-             if v is not None]
+    frames = [(vision.grab(cam_state["wrist"]), arm.read()) for _ in range(5)]
+    live_wrist(frames[-1][0])
+    _LOOKS["vial"] = outline_markers(frames[-1][0].copy())
+    found = [v for v in (wrist_vial(img, q, axis, markers) for img, q in frames) if v is not None]
     if not found:
         vision.cv2.imwrite(os.path.join(HERE, "wrist_seen.jpg"), vision.grab(cam_state["wrist"]))
     real.swing(arm, [*real.HOME[:5], arm.read()[5]])   # straight to the start pose: the wall camera already looked
@@ -381,7 +480,7 @@ if os.path.exists(_wrist_json):      # 2026-11-18: focal 1027 px, not the spec s
     with open(_wrist_json) as _f:
         _w = json.load(_f)
     WRIST_K, WRIST_DIST = np.array(_w["K"]), np.array(_w["dist"])
-RACK_MARKER = 0.045                    # side (m) of the ArUco taped flat on the rack top, centred over slot 3
+RACK_MARKER = 0.04                     # side (m) of the ArUco taped flat on the rack top, centred over slot 3 (measured 4 cm, 2026-11-20)
 RACK_MARKER_ID = 1                     # DICT_4X4_50 (the printed gripper_marker_id1 sheet)
 
 
@@ -403,6 +502,9 @@ class WristRecorder(threading.Thread):
                 continue
             self.times.append(time.perf_counter())
             self.latest = (self.times[-1], img)     # for the jaw-relative vial (run_place)
+            if LIVE_DIR is not None and self.times[-1] - getattr(self, "shown", 0) > 0.2:   # --live: 5 Hz
+                self.shown = self.times[-1]
+                live("wrist.jpg", img)
             if video is None:
                 video = vision.cv2.VideoWriter(self.path, vision.cv2.VideoWriter_fourcc(*"mp4v"), 30,
                                                (img.shape[1], img.shape[0]))
@@ -539,10 +641,23 @@ def cmd_mount_cal(args):
     print(f"saved {MOUNT_JSON}")
 
 
+# the rack marker seen steeply, washed out, cut at its black border with no white margin (2026-11-22): the default
+# detector rejects it
+RACK_DETECTOR = vision.LOOSE_DETECTOR
+
+
+def find_rack_marker(img, marker_id=RACK_MARKER_ID):
+    """Pixel corners (4, 2) of the rack marker, or None (vision.find_marker with RACK_DETECTOR)."""
+    corners, ids, _ = RACK_DETECTOR.detectMarkers(vision.cv2.cvtColor(img, vision.cv2.COLOR_BGR2GRAY))
+    if ids is None or marker_id not in ids.ravel():
+        return None
+    return corners[list(ids.ravel()).index(marker_id)].reshape(4, 2)
+
+
 def marker_slot(img, joint_angles, marker_id=RACK_MARKER_ID, size=RACK_MARKER):
     """Slot 0's top centre (x, y, RACK_TOP) and the rack's yaw, from the rack marker in a wrist image, in the arm's
     own frame (so camera / joint errors cancel as with --teach). Returns (top, yaw, marker centre xyz) or None."""
-    corners = vision.find_marker(img, marker_id)
+    corners = find_rack_marker(img, marker_id)
     if corners is None:
         return None
     half = size / 2                      # ArUco corner order: top-left, top-right, bottom-right, bottom-left
@@ -559,14 +674,15 @@ def marker_slot(img, joint_angles, marker_id=RACK_MARKER_ID, size=RACK_MARKER):
     return np.array([*slot0, RACK_TOP]), float(yaw), centre
 
 
-# --wrist-only (2026-11-19): no wall camera. Six raised views that together see 97 % of the mat through the real wrist
-# lens (64 x 39 deg; found by a grid search over safe poses, camera >= 18 cm and tip >= 12 cm up), sorted by pan.
-# Each frame goes through the wall camera's own detector, vision.detect_vial: the mat plane is mapped through the
-# camera pose the arm believes it has (forward kinematics), as the wall camera's comes from camera.json.
-# Sim (perfect camera model, 40 scenes): 34 found, 0.5 cm median, 1.2 cm at 90 %; one view alone misreads a cut-off
-# vial (or the rack's edge), so the answer is the reading most views agree on.
-SCAN_VIEWS = np.array([[-1.2, -1.7, 0.71, 1.6, 1.57], [-0.4, -1.19, 0.47, 1.6, 0.0], [0.0, -1.56, 0.47, 1.6, 1.57],
-                       [0.2, -1.38, 0.71, 1.6, 1.57], [0.3, -1.38, 0.22, 1.6, 1.57], [0.6, -1.38, 0.47, 1.6, 1.57]])
+# --wrist-only: no wall camera. Eight raised views that together see 88 % of the mat below the jaws, within 40 cm,
+# through the real wrist lens with the measured (upside-down) mount: greedy cover over random safe poses (camera
+# >= 18 cm and tip >= 12 cm up, looking >= 37 deg down, no self-contact; 2026-11-22), sorted by pan. Each frame goes through the wall camera's own detector,
+# vision.detect_vial: the mat plane is mapped through the camera pose the arm believes it has (forward kinematics).
+# One view alone misreads a cut-off vial (or the rack's edge), so the answer is the reading most views agree on.
+SCAN_VIEWS = np.array([[-0.71, -0.82, 0.37, 1.6, -0.17], [-0.55, -0.87, 0.3, 1.58, 1.46], [-0.29, -0.86, 0.4, 1.54, 0.3],
+                       [-0.25, -1.44, 0.53, 1.55, 1.2], [0.21, -1.41, 0.73, 1.26, 1.44], [0.5, -1.08, 0.51, 1.6, -0.28],
+                       [0.78, -1.15, 0.62, 1.47, 0.79], [1.0, -0.96, 0.57, 1.28, 1.07]])
+JAW_ROWS = 0.65     # the mount is upside down: the jaws fill the image's top ~62 % (wrist_seen.jpg, 2026-11-22)
 
 
 def wrist_cam_model(joint_angles, K=None):
@@ -576,37 +692,91 @@ def wrist_cam_model(joint_angles, K=None):
             "R": rotation.T, "t": -rotation.T @ position}
 
 
-def scan_for_vial(arm, grab, K=None, save=None):
-    """Visit SCAN_VIEWS, detect the vial in each wrist frame, return (centre, axis to the cap) that most views agree on
-    (within 2 cm, same line; the cap end by majority), or None. grab() -> BGR frame (real camera or a sim render)."""
-    readings = []                                         # (centre, axis, how far inside the frame)
+def scan_mat(arm, grab, K=None, save=None):
+    """Visit SCAN_VIEWS; in each wrist frame detect the vial (below the jaws) and the rack marker. Returns (vial, rack):
+    vial = (centre, axis to the cap) that most views agree on (within 2 cm, same line; the cap end by majority), rack =
+    (slot 0 top, yaw, marker centre) as the median of marker_slot's readings; either may be None.
+    grab() -> BGR frame (real camera or a sim render)."""
+    readings, racks = [], []                              # vial: (centre, axis, how far inside the free image)
+    live("phase.txt", "scanning the mat with the wrist camera")
     for k, view in enumerate(SCAN_VIEWS):
         real.swing(arm, [*view, arm.read()[5]])
         if arm.realtime:
             time.sleep(0.4)                               # still: sharp frame
         q, img = arm.read(), grab()
-        cam = wrist_cam_model(q, K)
-        found = vision.detect_vial(img, cam)
+        live_wrist(img)
         if save:
             vision.cv2.imwrite(f"{save}_view{k}.jpg", img)
-        if found is None:
+        rack = marker_slot(img, q)
+        if rack is not None:
+            racks.append(rack)
+        h, w = img.shape[:2]
+        free = img.copy()
+        free[:int(JAW_ROWS * h)] = 0                      # black: neither vial (bright / blue) nor rack (yellow)
+        cam = wrist_cam_model(q, K)
+        found = vision.detect_vial(free, cam)
+        # the bright table / wall past the mat's edge passes for a vial body (sim: 36 cm fwd in every scene)
+        if found is None or np.any(np.abs(found[0][:2] - np.array(scene.MAT_CENTER[:2])) > np.array(scene.MAT_HALF[:2]) - 0.03):
             continue
         ends = vision.project(cam, [found[0] - 0.05 * found[1], found[0] + 0.05 * found[1]])
-        w, h = img.shape[1], img.shape[0]
-        inside = min(ends[:, 0].min(), (w - ends[:, 0]).min(), ends[:, 1].min(), (0.6 * h - ends[:, 1]).min())  # jaws: bottom
+        inside = min(ends[:, 0].min(), (w - ends[:, 0]).min(), (ends[:, 1] - JAW_ROWS * h).min(), (h - ends[:, 1]).min())
         readings.append((found[0], found[1], inside))
         print(f"  scan view {k}: vial {real.describe(found[0], found[1])}")
+    rack = None
+    if racks:
+        rack = (np.median([r[0] for r in racks], axis=0), float(np.median([r[1] for r in racks])),
+                np.median([r[2] for r in racks], axis=0))
+        print(f"  scan: rack marker in {len(racks)} views")
     if not readings:
-        return None
+        return None, rack
     same = lambda a, b: np.linalg.norm(a[0][:2] - b[0][:2]) < 0.02 and abs(a[1][:2] @ b[1][:2]) > 0.9
     best = max(readings, key=lambda a: (sum(same(a, b) for b in readings), a[2]))
     group = [b for b in readings if same(best, b)]
     cap_votes = sum(np.sign(b[1][:2] @ best[1][:2]) for b in group)
-    print(f"  scan: {len(group)} of {len(readings)} readings agree")
-    if len(group) < 2:          # one view alone is wrong too often (sim: a cut-off vial or the rack's edge, 19 cm off)
-        print("  scan: no two views agree: not trusted")
-        return None
-    return np.mean([b[0] for b in group], axis=0), best[1] * (1 if cap_votes >= 0 else -1)
+    print(f"  scan: {len(group)} of {len(readings)} vial readings agree")
+    # one view alone: only a vial whole inside the free image (a cut-off one reads wrong); the vial look's cap markers
+    # check it next (no marker seen there: skip)
+    if len(group) < 2 and best[2] < 20:
+        print("  scan: one view, vial cut off: not trusted")
+        return None, rack
+    return (np.mean([b[0] for b in group], axis=0), best[1] * (1 if cap_votes >= 0 else -1)), rack
+
+
+RACK_LOOK = (np.array([640, 500]), 0.35)   # rack look: marker centre at this pixel, from this far (m): the whole
+                                           # 4 cm marker below the jaws, room for the arm's error (2026-11-22: aimed
+                                           # at 640,560 from 28 cm it landed ~110 px right, 90 down: cut off)
+
+
+def look_at_rack(arm, rack, cam_state):
+    """Slot 0's top and the rack's yaw from the rack marker, read from a still look pose at the scan's marker (like
+    --vial-look: the arm's error at this pose is close to its error over the rack, so much of it cancels). rack: scan
+    reading (top, yaw, marker centre). Returns (top, yaw): the look's median, or the scan's if the look sees nothing."""
+    live("phase.txt", "rack look: reading the rack marker")
+    # RACK_LOOK first; some rack spots have no pose there (2026-11-22: 9.6 cm aim error), so nearer / farther ones
+    for pixel, distance in (RACK_LOOK, ((640, 500), 0.30), ((640, 500), 0.40), ((640, 530), 0.26), ((640, 470), 0.45)):
+        pose, miss = look_pose(rack[2], [*real.HOME[:5], arm.read()[5]], distance=distance, pixel=np.array(pixel))
+        if miss <= 0.003:
+            break
+    if miss > 0.003:
+        print(f"  rack look: no pose reaches it (aim error {100 * miss:.1f} cm); using the wall camera's rack")
+        return rack[:2]
+    input("  Press Enter: the arm moves above the rack to read its marker (keep hands clear) ")
+    real.swing(arm, [*real.HOME[:5], arm.read()[5]])
+    real.swing(arm, pose)
+    time.sleep(0.5)                                       # still: sharp frames
+    frames = [(vision.grab(cam_state["wrist"]), arm.read()) for _ in range(5)]
+    live_wrist(frames[-1][0])
+    _LOOKS["rack"] = outline_markers(frames[-1][0].copy())
+    found = [f for f in (marker_slot(img, q) for img, q in frames) if f is not None]
+    if not found:
+        vision.cv2.imwrite(os.path.join(HERE, "wrist_seen.jpg"), vision.grab(cam_state["wrist"]))
+        print("  rack look: marker not seen (wrist_seen.jpg); using the scan's rack")
+        return rack[:2]
+    top, yaw = np.median([f[0] for f in found], axis=0), float(np.median([f[1] for f in found]))
+    d = 100 * (top - rack[0])
+    print(f"  rack look: {len(found)}/5 frames; slot 0 {d[0]:+.1f} fwd {d[1]:+.1f} left from the scan's, "
+          f"rack turned {np.degrees(yaw):+.1f} deg")
+    return top, yaw
 
 
 SIM_WRIST_H = 720
@@ -620,7 +790,18 @@ def sim_wrist_frame(arm):
     m.vis.global_.offwidth, m.vis.global_.offheight = WRIST_SIZE[0], SIM_WRIST_H
     m.cam_fovy[m.camera("wrist_cam").id] = np.degrees(2 * np.arctan(SIM_WRIST_H / 2 / SIM_WRIST_K[1, 1]))
     mujoco.mj_forward(m, d)
-    return vision.cv2.cvtColor(render.render(m, d, "wrist_cam", SIM_WRIST_H, WRIST_SIZE[0]), vision.cv2.COLOR_RGB2BGR)
+    # the measured mount (upside down, shifted): the renderer reads the camera pose from d, so set it there
+    position, rotation = wrist_cam_pose(arm.read())
+    cam = m.camera("wrist_cam").id
+    d.cam_xpos[cam], d.cam_xmat[cam] = position, (rotation @ np.diag([1.0, -1.0, -1.0])).ravel()
+    # ponytail: hide the sim's hand (from the measured spot its mesh fills ~60 % of the frame, not the real jaws'
+    # region); scan_mat blanks the real jaws' rows (JAW_ROWS) instead
+    hand = np.isin(m.geom_bodyid, [m.body(n).id for n in ("wrist", "gripper", "camera_mount", "moving_jaw_so101_v1")])
+    alpha = m.geom_rgba[hand, 3].copy()
+    m.geom_rgba[hand, 3] = 0
+    img = render.render(m, d, "wrist_cam", SIM_WRIST_H, WRIST_SIZE[0])
+    m.geom_rgba[hand, 3] = alpha
+    return vision.cv2.cvtColor(img, vision.cv2.COLOR_RGB2BGR)
 
 
 LOOK_PIXEL = (640, 530)   # where --vial-look puts the cap: below the jaws (tilted mount, 2026-11-20: at the centre
@@ -661,11 +842,12 @@ def cmd_marker_check(args):
         slot3 = taught[:2] + np.array([0.06, 0.06])          # rack turn ignored for aiming (it is < 5 deg)
         # ponytail: always solve from HOME so the pose doesn't depend on where the arm was (from a raised start it
         # found an elbow-backwards pose straight up)
-        pose, miss = look_pose(np.r_[slot3, RACK_TOP], [*real.HOME[:5], arm.read()[5]])
+        pose, miss = look_pose(np.r_[slot3, RACK_TOP], [*real.HOME[:5], arm.read()[5]], distance=RACK_LOOK[1],
+                               pixel=RACK_LOOK[0])   # as --rack-look
         print(f"look pose {np.round(pose[:5], 2)} (aim error {100 * miss:.1f} cm); moving there (raised route)")
         if miss > 0.003:
             raise SystemExit("aim error over 0.3 cm: odd pose, not moving")
-        input("Hands clear, Enter to move. ")
+        input("Press Enter: the arm moves above the rack (keep hands clear). ")
         real.swing(arm, [*real.HOME[:5], arm.read()[5]])
         real.swing(arm, pose)
     # ponytail: one constant correction for the camera-mount / wrist error, turned with the look pose's pan (the
@@ -677,8 +859,9 @@ def cmd_marker_check(args):
         print(f"marker fix {100 * fix.round(3)} cm (pan frame) applied")
     misses = []
     try:
-        while input("Wrist camera on the marker, hold still, Enter (q + Enter quits): ").strip() != "q":
+        while input("Press Enter to take a reading (the arm stays still), or q + Enter to finish: ").strip() != "q":
             img = vision.grab(wrist)
+            live_wrist(img)
             found = marker_slot(img, arm.read())
             if found is None:
                 vision.cv2.imwrite(os.path.join(HERE, "wrist_seen.jpg"), img)   # what the camera actually gave
@@ -742,6 +925,7 @@ def main():
     parser.add_argument("--cap", type=float, help="the cap's direction (deg; 0 = away from the robot, 90 = left), overriding the wall camera's")
     parser.add_argument("--vial-mat", type=float, nargs=3, metavar=("FWD", "LEFT", "CAP_DEG"), help="no run: score the wall and wrist cameras against a vial placed by hand: centre cm forward of the mat's near edge, cm left of its centre line (as real.py touch's spots), cap direction (0 = away from the robot, 90 = left)")
     parser.add_argument("--wrist-only", action="store_true", help="no wall camera: the arm scans the mat with the wrist camera for the vial (6 raised views); the slot is the taught one (--teach). With --sim: rendered wrist frames")
+    parser.add_argument("--rack-look", action="store_true", help="before each run, the arm looks at the rack's ArUco (id 1, over slot 3) and takes the slot from it (arm's own frame); no --teach needed, the rack can be anywhere")
     parser.add_argument("--vial-look", action="store_true", help="before each run, the arm looks at the vial's cap markers from above and takes the vial from them (arm's own frame)")
     parser.add_argument("--wrist-vial", action="store_true", help="vial input from the wrist camera until the grasp (the ArUco markers on the cap; test a run without it first: analyse its wrist video)")
     parser.add_argument("--vial-check", action="store_true", help="limp arm: the wall camera's vial vs where the arm says it is when gripping it")
@@ -752,12 +936,17 @@ def main():
     parser.add_argument("--teach", action="store_true", help="record the taught slot pose (limp arm, by hand), then exit")
     parser.add_argument("--taught", action="store_true", help="slot from the --teach pose instead of the camera (rack fixed to the base); the vial is shifted by the same camera-vs-arm offset")
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
-    parser.add_argument("--tip-dz", type=float, nargs="+", default=[0.0], metavar="CM", help="cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
-    parser.add_argument("--vial-shift", type=float, nargs=2, metavar=("FWD", "LEFT"), help="cm added to the vial position before the run (after --vial-look): if the jaws land 1 cm to the robot's right of the vial, give 0 1")
+    parser.add_argument("--tip-dz", type=float, nargs="+", metavar="CM", help="real arm default 2 -1 (2026-11-22). cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
+    parser.add_argument("--vial-shift", type=float, nargs=2, metavar=("FWD", "LEFT"), help="real arm default -2 1 (2026-11-22). cm added to the vial position before the run (after --vial-look): if the jaws land 1 cm to the robot's right of the vial, give 0 1")
     parser.add_argument("--mount-cal", type=float, nargs=2, metavar=("FWD", "LEFT"), help="no run: measure the wrist camera mount from aruco.png (id 0) flat on the mat, centre FWD cm forward of its near edge, LEFT cm left of its centre line, top edge away from the robot; saves wrist_mount.json")
     parser.add_argument("--marker-size", type=float, default=100 * vision.MARKER, help="with --mount-cal: the printed marker's black square side (cm); the 17.5 cm one is too big to fit the views")
-    parser.add_argument("--marker-id", type=int, default=0, help="with --mount-cal: ArUco id (0: aruco.png; 1: the rack's 4.5 cm marker, which works as well in the offline test)")
+    parser.add_argument("--marker-id", type=int, default=0, help="with --mount-cal: ArUco id (0: aruco.png; 1: the rack's 4 cm marker, which works as well in the offline test)")
+    parser.add_argument("--live", metavar="DIR", help="write live state / camera frames here for wizard.py")
     args = parser.parse_args()
+    global LIVE_DIR
+    if args.live:
+        LIVE_DIR = args.live
+        os.makedirs(LIVE_DIR, exist_ok=True)
     if args.mount_cal:
         return cmd_mount_cal(args)
     if args.marker_check:
@@ -770,13 +959,20 @@ def main():
         return cmd_teach(args)
     if args.wrist_only and args.dry_run:
         parser.error("--wrist-only moves the arm to scan: no --dry-run (each real run still previews its scene in sim first)")
-    if args.wrist_only and not args.sim and not os.path.exists(TAUGHT_JSON):
-        parser.error("--wrist-only takes the slot from the taught pose: run --teach first")
+    if args.taught and not args.sim and not os.path.exists(TAUGHT_JSON):
+        parser.error("--taught takes the slot from the taught pose: run --teach first")
+    if args.wrist_only and not args.sim:
+        args.vial_look = True               # the scan finds the vial roughly; the look reads its cap markers
     if args.dry_run and (args.sim or not args.port):
         parser.error("--dry-run reads the real arm: give --port (not --sim)")
     if not args.sim and not args.port:
         parser.error("--port is needed for the real arm (or use --sim)")
     real.SPEED, real.ARM_TORQUE, STEPS = args.speed, args.torque, args.steps
+    # the real arm's measured corrections (2026-11-22, 4 placed with these); none in sim (its arm is exact)
+    if args.tip_dz is None:
+        args.tip_dz = [0.0] if args.sim else [2.0, -1.0]
+    if args.vial_shift is None and not args.sim:
+        args.vial_shift = [-2.0, 1.0]
     policy = load_policy(os.path.join(HERE, args.policy))
     # -sim / -dry-sim folders are sim results (gitignored), never mixed up with real trials for fail2sim
     out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S")
@@ -797,7 +993,7 @@ def main():
                 arm = real.Audit(PlaceSimArm(seed=20_000 + ep), args.id, args.max_delta)   # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
                 if args.wrist_only:                 # sim: the scan on rendered wrist frames instead of the true pose
-                    truth, vial = vial, scan_for_vial(arm, lambda arm=arm: sim_wrist_frame(arm), SIM_WRIST_K)
+                    truth, vial = vial, scan_mat(arm, lambda arm=arm: sim_wrist_frame(arm), SIM_WRIST_K)[0]
                     if vial is None:
                         print("scan: no vial found; skipping")
                         continue
@@ -809,17 +1005,28 @@ def main():
             else:
                 if not args.dry_run:
                     real.to_park(arm)
-                input(f"\nEpisode {ep}: vial on the right half, rack on its mark, hands clear, then Enter. ")
-                if args.wrist_only:                 # no wall camera: the wrist scans the mat; the rack is the taught slot
+                live("phase.txt", f"episode {ep}: place the vial (and rack), hands clear, then Enter")
+                _LOOKS.clear()
+                input(f"\nEpisode {ep}: put the vial and rack on the mat, hands clear, then press Enter (the wall camera looks; the arm stays still). ")
+                live("phase.txt", f"episode {ep}: finding the vial and rack")
+                if args.wrist_only:                 # no wall camera: the wrist scans the mat for the vial and the rack
                     if "wrist" not in cam_state:
                         cam_state["wrist"] = vision.open_camera(args.wrist, *WRIST_SIZE)
-                    vial = scan_for_vial(arm, lambda: vision.grab(cam_state["wrist"]), save=os.path.join(out, f"ep{ep:03d}_scan"))
+                    vial, rack = scan_mat(arm, lambda: vision.grab(cam_state["wrist"]),
+                                          save=os.path.join(out, f"ep{ep:03d}_scan"))
                     if vial is None:
                         print("scan: no vial found; skipping")
                         continue
-                    slot, yaw = args.slot, 0.0
-                    top = taught_top(real.load_cal())[0]
-                    corner = top[:2] - vision.rack_slot(np.zeros(2), 0.0, slot)   # rack square to the arm (< 5 deg)
+                    slot = args.slot
+                    if args.taught:                 # the taught slot (rack fixed where it was taught)
+                        top0, yaw = taught_top(real.load_cal())[0], 0.0
+                    elif rack is None:
+                        print(f"scan: rack marker {RACK_MARKER_ID} not seen; skipping")
+                        continue
+                    else:
+                        top0, yaw = look_at_rack(arm, rack, cam_state)
+                    corner = top0[:2] - vision.rack_slot(np.zeros(2), yaw, 0)
+                    top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])
                 else:
                     vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
                 if args.cap is not None and vial is not None:   # the camera may flip the cap end (marker strip hides the blue)
@@ -843,7 +1050,19 @@ def main():
                     if args.rack:                       # 2026-10-27: camera and arm disagreed ~2.6 cm on the corner
                         corner = np.array(args.rack) / 100 + real.PAN_XY
                     top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])   # the target slot's top centre
-                    if args.taught:
+                    if "cam" in cam_state:          # --live: the wall camera's finds, before the arm moves
+                        _WALL.update(cam=cam_state["cam"], vial=vial, slot=slot,
+                                     slots=[vision.rack_slot(corner, yaw, k) for k in range(4)])
+                        live_wall(cam_state["frame"])
+                    if args.rack_look and not args.dry_run:   # the wrist reads the rack marker (over slot 3) up close
+                        if "wrist" not in cam_state:
+                            cam_state["wrist"] = vision.open_camera(args.wrist, *WRIST_SIZE)
+                        guess = (np.array([*vision.rack_slot(corner, yaw, 0), RACK_TOP]), yaw,
+                                 np.array([*vision.rack_slot(corner, yaw, 3), RACK_TOP]))
+                        top0, yaw = look_at_rack(arm, guess, cam_state)
+                        corner = top0[:2] - vision.rack_slot(np.zeros(2), yaw, 0)
+                        top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])
+                    elif args.taught:
                         camera_top = top
                         top = taught_top(real.load_cal())[0]
                         print(f"taught slot: {100 * (top - camera_top).round(3)} cm from the camera's slot {slot} (x, y, z)")
@@ -861,6 +1080,10 @@ def main():
                 rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
                 print(f"episode {ep}: {real.describe(*vial)}; rack corner {rack_fwd:.1f} fwd {rack_left:.1f} left, "
                       f"turned {np.degrees(yaw):.0f} deg; slot {slot}")
+                if "cam" in cam_state and "frame" in cam_state:   # --live: what the run will use, on the wall frame
+                    _WALL.update(cam=cam_state["cam"], vial=vial, slot=slot,
+                                 slots=[vision.rack_slot(corner, yaw, k) for k in range(4)])
+                    live_wall(cam_state["frame"])
                 # the camera's scene, rebuilt in sim, the arm where the real one is
                 scene_sim = lambda: PlaceSimArm(20_000 + ep, {
                     "vial_pos": np.array([*vial[0][:2], scene.MAT_TOP + 0.02]),
@@ -875,6 +1098,7 @@ def main():
                     real.start_at(sim, real_arm.read())
                     preview = real.Audit(sim, args.id, args.max_delta)
                     real.swing(preview, [*real.HOME[:5], 0.0])
+                    live("phase.txt", "sim preview of this scene")
                     run_place(preview, policy, vial, top, args.max_delta, False)
                     LIVE_LOG.clear()                # the preview's log is not a real episode's
                     # servo range: the folded rest pose sits ~1 deg past the elbow's end and is clipped on the arm
@@ -882,7 +1106,17 @@ def main():
                     ok = is_placed(sim.m, sim.d, slot, sim.env.slot0) and not flagged
                     print(f"  sim preview of this scene: {'placed' if ok else 'FAILS'}"
                           f"{' (audit: ' + ', '.join(flagged) + ')' if flagged else ''}")
-                    if not ok and input("  Move the vial and rerun, or type 'run' to drive the real arm anyway: ") != "run":
+                    if not ok and input("  The sim preview failed for this scene. Press Enter to skip it (then move the vial), or type run + Enter to drive the real arm anyway: ") != "run":
+                        continue
+                    # last look before the real arm moves: what was found, as pictures (--live) and numbers (above)
+                    live_looks()
+                    if "cam" in _WALL:
+                        live_wall(cam_state["frame"])
+                    live("phase.txt", "check what was found, then Enter to run (s + Enter skips)")
+                    real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
+                    if input("  Check the pictures (wall: vial magenta, target slot green; wrist: the looks, markers "
+                             "outlined). Press Enter to start the real run (the arm grabs the vial), or s + Enter to skip: "
+                             ).strip().lower() == "s":
                         continue
                 real.swing(arm, [*real.HOME[:5], 0.0])   # from PARK: raised, clear of the rack
             rec = (real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
@@ -891,6 +1125,9 @@ def main():
                 cam_state["wrist"] = vision.open_camera(args.wrist, *WRIST_SIZE)
             wrist_rec = (WristRecorder(cam_state["wrist"], os.path.join(out, f"ep{ep:03d}_wrist.mp4"))
                          if not sim_arm and args.wrist >= 0 else None)
+            if rec and LIVE_DIR is not None:
+                threading.Thread(target=live_frames, args=(rec,), daemon=True).start()
+            live("phase.txt", f"episode {ep}: running the policy")
             snap = None
             if rec:                                 # at the pause: the held tube as the camera sees it (the recorder's
                 snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
@@ -900,7 +1137,7 @@ def main():
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
             if not sim_arm and len(log["q"]) < STEPS:   # stopped early (--stop-after, Ctrl-C, missed grasp): wait for a person
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
-                input("Holding. Hands clear, then Enter: the arm swings back to park. ")
+                input("The arm stopped and holds still. Hands clear, then press Enter: it swings back to park. ")
             if rec:
                 rec.close()
             if wrist_rec:
@@ -916,10 +1153,12 @@ def main():
                 guess = dist is not None and dist < vision.PLACED_TOL
                 seen = "no standing vial seen" if dist is None else f"cap {100 * dist:.1f} cm from the slot"
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
-                answer = input(f"Vial standing in the slot? [{'Y/n' if guess else 'y/N'}] (auto: {seen}) ")
+                answer = input(f"Is the vial standing in the slot? Press y or n (Enter keeps the camera's guess: "
+                               f"{'yes' if guess else 'no'}, {seen}) ")
                 placed = answer.strip().lower().startswith("y") if answer.strip() else guess   # Enter keeps the guess
-                note = input("Note (where it went wrong; Enter to skip): ").strip()
+                note = input("Type a note on what went wrong, or press Enter to skip: ").strip()
                 dist = np.nan if dist is None else dist
+            live("phase.txt", f"episode {ep}: done")
             what = label(log, placed)
             print(f"  {what}")
             results.append(placed)

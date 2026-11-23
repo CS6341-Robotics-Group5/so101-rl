@@ -25,3 +25,5 @@ oneshot/runs/**/*.mp4
 oneshot/runs/**/*.jpg
 .DS_Store
 lift/outputs/
+lift_and_place/live/
+lift/camera.json.bak
