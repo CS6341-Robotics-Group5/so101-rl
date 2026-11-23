@@ -142,6 +142,10 @@ def live_frames(rec):
 # (GRIP_ALONG from its centre toward the cap): 1.0 cm
 TAUGHT_ABOVE = SLOT_FLOOR + scene.VIAL_L / 2 + GRIP_ALONG - RACK_TOP
 STEPS = 840                            # 14 s, as policy-slow was trained (policy-wide / policy: --steps 600)
+# holding the vial the real jaw reads ~0.02 rad, sim's 0.10-0.17: shown 0.02, the policy nudged the jaw open through
+# the carry (+0.013 per step, to +0.17 by the release) and the grip loosened (2026-11-22: 2 drops). Replayed through the
+# policy with +0.11 its jaw action averages ~0 (jawcf replay of 3 runs)
+HELD_JAW_SHIFT = 0.11
 AFTER_RELEASE = 60                     # steps run after letting go (the arm lifts clear by ~+60; at ~+80 it re-closes)
 
 
@@ -241,7 +245,10 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             prev_joint_angles = joint_angles
             # same 37 inputs as in training; t / STEPS is the clock (episode progress)
             # safe_action: NaN -> hold, each value clipped to -1..1 (so a step moves a target at most max_delta)
-            action = real.safe_action(policy(place_obs(joint_angles, joint_vel, tip, pos, axis, prev_action, slot_top,
+            seen_q = joint_angles
+            if real_arm and tracker.rel is not None:   # holding: show the jaw angle sim shows when holding
+                seen_q = joint_angles + [0, 0, 0, 0, 0, HELD_JAW_SHIFT]
+            action = real.safe_action(policy(place_obs(seen_q, joint_vel, tip, pos, axis, prev_action, slot_top,
                                                        step / STEPS)))
             # the action (each in -1..1) moves each joint's target by up to max_delta rad, inside the joint limits
             new_target = np.clip(target + max_delta * action, real.LO, real.HI)   # as PlaceEnv.step: nudge targets

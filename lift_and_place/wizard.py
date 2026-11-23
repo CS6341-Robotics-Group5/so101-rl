@@ -10,6 +10,7 @@ before a run starts and takes them back after it ends. The run is real_place.py 
 use input() and flush the keyboard with termios, which needs a terminal), with --live live/: it writes state.json,
 wall.jpg, wrist.jpg and phase.txt there and the page polls them."""
 import json
+import re
 import os
 import pty
 import shutil
@@ -150,6 +151,13 @@ def reader(fd):
     RUN["out"] += f"\n[finished: exit code {proc.wait() if proc else '?'}]\n"
 
 
+# what the page may pass to real_place.py: its own options only (no --policy / --live paths, no saves), plain values
+RUN_FLAGS = {"--sim", "--port", "--dry-run", "--id", "--camera", "--slot", "--episodes", "--cap", "--rack-look",
+             "--vial-look", "--wrist-vial", "--marker-check", "--look", "--wrist", "--teach", "--taught", "--tip-dz",
+             "--vial-shift"}
+SAFE_ARG = re.compile(r"^[\w./:+-]+$")
+
+
 def start(args):
     if running():
         return "a run is already going"
@@ -190,7 +198,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def trusted(self, post=False):
+        """Only the wizard's own page may drive the arm: the Host must be this server (a rebound DNS name fails), and a
+        POST must carry X-Wizard, a custom header that another site's page can't send without a CORS preflight, which
+        this server never answers (2026-11-22 security review)."""
+        port = self.server.server_address[1]
+        ok = self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+        if ok and post:
+            ok = self.headers.get("X-Wizard") == "1"
+        if not ok:
+            self.send({"error": "forbidden"}, code=403)
+        return ok
+
     def do_GET(self):
+        if not self.trusted():
+            return
         path, _, query = self.path.partition("?")
         if path == "/":
             return self.send(PAGE, "text/html; charset=utf-8")
@@ -209,10 +231,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send({"error": "not found"}, code=404)
 
     def do_POST(self):
+        if not self.trusted(post=True):
+            return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
         path = self.path
         if path == "/api/run":
-            return self.send({"msg": start([str(a) for a in body["args"]])})
+            args = [str(a) for a in body["args"]]
+            bad = [a for a in args if (a.startswith("--") and a not in RUN_FLAGS) or not SAFE_ARG.match(a)]
+            if bad:
+                return self.send({"msg": f"not allowed: {' '.join(bad)}"})
+            return self.send({"msg": start(args)})
         if path == "/api/stop":
             if running():
                 RUN["proc"].send_signal(signal.SIGINT)
@@ -422,7 +450,7 @@ function show(){$('capcustom').hidden=$('capsel').value!='custom';
  $('what').textContent=TITLES[action]||''}
 document.querySelectorAll('input,select').forEach(e=>e.addEventListener('input',show));
 ['camera','wrist'].forEach(id=>$(id).addEventListener('change',()=>post('/api/cams',{wall:v('camera'),wrist:v('wrist')})));
-async function post(u,b={}){const r=await fetch(u,{method:'POST',body:JSON.stringify(b)});return r.json()}
+async function post(u,b={}){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Wizard':'1'},body:JSON.stringify(b)});return r.json()}
 async function run(){$('phase').textContent='Starting...';const r=await post('/api/run',{args:args()});if(r.msg!='started')$('phase').textContent=r.msg}
 function stop(){post('/api/stop');$('phase').textContent='Stopping (Ctrl-C sent): the arm holds. Answer the next question to park it.'}
 function send(t){post('/api/input',{text:t})}

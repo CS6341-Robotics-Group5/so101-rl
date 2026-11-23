@@ -618,3 +618,64 @@ videos had already shown the cap ~2 cm low; I missed it. Width-based depth isn't
 - 16:45–16:47, four runs logged nothing: wall camera "no vial found". The vial lay across two tape strips; with no
   blue, the fallback picks the most elongated bright blob, and vial + tape made a cross (ratio 1.9 < 2.0).
   Keep the vial on bare mat, ≥ 2 cm from tape.
+
+## Session 14 · 2026-11-20 · tilted wrist mount, first grasp-and-lift (dropped)
+
+**New mount.** The fixed jaw + camera holder reprinted with the lens tilted 12° toward the jaw tips
+(`lift/print/wrist_cam_mount_SO101_tilt12.stl`). The A1 mini air-printed mid-part; the top was reprinted from the cut
+height and epoxied on. Hold the glued joint under suspicion if the camera angle drifts.
+
+**Mount calibration (`--mount-cal`).** The arm looks at a marker flat on the mat from several poses; the fit gives the
+real camera's pose relative to the sim's `wrist_cam` (`wrist_mount.json`). The real camera sits **upside down**
+(~180°) vs the model, which is why the jaws fill the top of the image. A first fit came out 7.7 cm along the view
+axis: the marker size typed in was wrong (distance scales with it). It now refuses fits > 4 cm from the gripper.
+
+**Jaw re-seated 66° past touching.** Re-seating the moving jaw on its servo put "closed" 66° past where the jaws touch.
+Fixed in software (`lift/real.py`): 0 = jaws touch, as in sim; the jaw now stops at 0.03 rad and tops out at ~0.6 rad
+open (the policy asks for up to 1.75; it never got that in training either way). Re-seat by a few teeth to get the
+range back.
+
+**First grasp-and-lift, then dropped.** The "holding" check tested "near the vial" only once the close command went
+below 0; by then the arm had lifted and was 6.4 cm away (limit 6), so the hold never registered and the policy kept
+seeing a vial on the mat. Fixed 2026-11-21 (`test_tracker.py` replays this log): near is checked within 8 cm, a hold
+means the jaw stopped at 0.10–0.40, and a jaw closed to ~0.03 means an empty grasp.
+
+## Session 15 · 2026-11-22 · 4 placed with the taught slot, then 0/5 with no teaching
+
+**Morning (`--taught --vial-look --wrist-vial`): 4 placed** of 9 logged attempts (`real_runs/20261122-10*`, `-11*`;
+the first few predate the fixes below). Fixed during the session:
+- The hold registered 16 cm from the gripper (the 2026-11-21 "near" window stayed open during a 200-step half-close).
+  "Near" is now checked at the moment of the hold.
+- The wrist camera put the lying vial 4.4 cm high (training: always 2.7). Its height is now fixed at the mat height.
+- The wall camera picked the rack's marker as the vial: blobs within 2 cm of rack-yellow are ignored (keep the vial
+  ≥ 2 cm from the rack).
+- Grasp aim tuned by hand: `--tip-dz 2.0 -1.0` (two heights), `--vial-shift -2 1`. Now the real-arm defaults.
+
+After every release the arm made a second placing motion: the episode is a fixed 840 steps and the policy keeps
+acting. The run now ends 60 steps after a release (`AFTER_RELEASE`).
+
+**Afternoon: rack look (`--rack-look`, no teaching), 0/5.** The wrist camera reads the rack marker (id 1, 4 cm, over
+slot 3); the slot from it agreed with the hand teach to 0.3 / −0.8 cm. Run with the browser wizard (`wizard.py`).
+Analysed offline from the joint logs and both videos:
+
+| Run | What happened | Cause | Status |
+|---|---|---|---|
+| 144931 | grasped the wrong spot | wall camera took a tape strip for the vial | fixed: vial = the blob holding its cap markers, else the most vial-like blob inside the mat |
+| 151027, 151308 | jaws closed beside the vial | aim ~2 cm off: `--vial-shift -2 1` was tuned with the vial on the other side of the mat; without it the aim matches the camera to ~0.7 cm | open: the arm's error changes with pose, one shift can't fit everywhere |
+| 151645 | gripped, lifted, slipped out | jaw opened during the carry (below) | fix in, untested on the arm |
+| 151440 | released, vial stuck to a jaw, not in the slot | likely the same loose grip | same fix |
+
+**The jaw creeps open while holding.** Held, the real jaw reads 0.02 rad; in sim 0.10–0.17. On that unseen input the
+policy opened the jaw ~0.013 rad per step, −0.17 → +0.17 by the release, in every run of the day including the
+morning's successes. Fix: while holding, the policy sees the jaw reading + 0.11 (`HELD_JAW_SHIFT`). Evidence: replaying
+the logged observations through the policy reproduces the logged actions exactly; with the shift the jaw action
+averages ~0.
+
+Also seen: the loose ArUco settings needed for the grey rack marker read false ids on the robot (id 37 in 9/15 frames);
+only markers inside the mat count now. The rack marker has no white margin, so it is missed when cut off: reprint it
+with one.
+
+**Next session.** (1) Runs with the vial at a few spots on each side of the mat: tests the jaw fix and shows how much
+the grasp correction varies. (2) Rack marker reprinted with a white margin. (3) The structural fix for (1): measure
+the grasp error instead of tuning it, either a last wrist look with jaws and vial in one image, or marker shells on
+the links (FidEx, `cameronosmith/FiducialExoskeletons`) so the wall camera measures the arm's real joint angles.

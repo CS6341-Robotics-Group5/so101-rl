@@ -137,6 +137,16 @@ def topdown(img, cam, z=LYING_Z):
 
 # ---------- vial detection ----------
 
+VIAL_AREA, VIAL_RATIO = 3100, 3.5     # a lying vial in the top-down map (1 mm/px): ~11 x 2.8 cm (run 151308: 3284, 3.5)
+
+
+def elongation(blob):
+    """Length / width of a boolean blob (square root of its pixel cloud's eigenvalue ratio)."""
+    r, c = np.nonzero(blob)
+    ev = np.linalg.eigvalsh(np.cov(np.c_[c, r].T.astype(float)))
+    return float(np.sqrt(ev[1] / max(ev[0], 1e-6)))
+
+
 def detect_vial(img, cam, z=LYING_Z):
     """Vial lying on the mat -> (centre xyz, unit axis pointing to the cap, debug picture), or None.
 
@@ -168,6 +178,7 @@ def detect_vial(img, cam, z=LYING_Z):
             cap_count = np.count_nonzero(cap & (labels == label))
             if cap_count > best_cap:
                 best, best_cap = label, cap_count
+    marks = None                                              # cap-marker pixels on the map (no-blue case)
     if best is None or best_cap < 30:
         # no blue: the cap is wrapped in a white ArUco strip (2026-11-19). First choice: the blob holding the cap's
         # markers (ids 10-47), which the wall camera reads; tape strips on the mat look like a vial body otherwise
@@ -176,23 +187,29 @@ def detect_vial(img, cam, z=LYING_Z):
         # the cap markers are ~15 px in the wall image: the default detector misses them; loose at 2x reads them
         big = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
         m_corners, m_ids, _ = LOOSE_DETECTOR.detectMarkers(big)
+        # only markers inside the mat's outline (2 cm in): the loose detector also reads false ids on the robot by
+        # the mat's far edge (id 37 in 9 of 15 runs' frames, 2026-11-22)
+        c, h = np.array(scene.MAT_CENTER[:2]), np.array(scene.MAT_HALF[:2]) - 0.02
+        mat = project(cam, [[*(c + h * sx), z] for sx in ([1, 1], [1, -1], [-1, -1], [-1, 1])]).astype(np.float32)
         for four, marker_id in zip(m_corners, [] if m_ids is None else m_ids.ravel()):
-            if 10 <= marker_id <= 47:
-                cv2.fillConvexPoly(marks, (four.reshape(4, 2) / 2).astype(np.int32), 255)
+            four = four.reshape(4, 2) / 2
+            if 10 <= marker_id <= 47 and cv2.pointPolygonTest(mat, tuple(map(float, four.mean(0))), False) > 0:
+                cv2.fillConvexPoly(marks, four.astype(np.int32), 255)
         if marks.any():
             marks = topdown(cv2.dilate(marks, np.ones((15, 15), np.uint8))[..., None].repeat(3, 2), cam, z)[..., 0] > 0
             overlap = {label: np.count_nonzero(marks & (labels == label)) for label in range(1, n_labels)
-                       if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack}
+                       if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack
+                       and elongation(labels == label) > 2.0}       # vial-shaped: long and thin
             best = max(overlap, key=overlap.get) if overlap and max(overlap.values()) > 0 else None
         if best is None:
             # no markers either: the most elongated vial-sized blob
-            best_ratio = 2.0
-            for label in range(1, n_labels):
-                if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack:
-                    r, c = np.nonzero(labels == label)
-                    ev = np.linalg.eigvalsh(np.cov(np.c_[c, r].T.astype(float)))
-                    if ev[1] / max(ev[0], 1e-6) > best_ratio ** 2:
-                        best, best_ratio = label, np.sqrt(ev[1] / ev[0])
+            # the most vial-like blob: area and length/width closest to a lying vial's (~3100 mm2, ~3.5). Not the
+            # most elongated: that was a thin bright line along the mat's edge (ratio 22; 2026-11-22, run 151308)
+            unlike = {label: abs(np.log(stats[label, cv2.CC_STAT_AREA] / VIAL_AREA)) + abs(np.log(elongation(labels == label) / VIAL_RATIO))
+                      for label in range(1, n_labels)
+                      if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack}
+            unlike = {k: v for k, v in unlike.items() if v < 1.0}      # roughly vial-sized and vial-shaped only
+            best = min(unlike, key=unlike.get) if unlike else None
         best_cap = 0
         if best is None:
             return None
@@ -203,8 +220,12 @@ def detect_vial(img, cam, z=LYING_Z):
     # (eigh returns eigenvalues in ascending order, so column 1 is the long axis, column 0 the short one)
     eigenvalues, eigenvectors = np.linalg.eigh(np.cov((pixels - centre).T))
     long_axis = eigenvectors[:, 1]                            # long axis (pixels)
+    on_vial = None if marks is None or marks.dtype != bool else marks & (labels == best)
     if best_cap >= 30:
         cap_rows, cap_cols = np.nonzero(cap & (labels == best))
+        cap_side = (np.array([cap_cols.mean(), cap_rows.mean()]) - centre) @ long_axis
+    elif on_vial is not None and np.count_nonzero(on_vial) > 20:   # the cap markers sit on the cap end
+        cap_rows, cap_cols = np.nonzero(on_vial)
         cap_side = (np.array([cap_cols.mean(), cap_rows.mean()]) - centre) @ long_axis
     else:   # no blue cap (wrapped in an ArUco strip): the cap end is the one with black marker squares inside the
             # vial's outline; the clear conical end has none. (Width failed: the black squares drop out of the mask.)
