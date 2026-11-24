@@ -6,6 +6,7 @@
     uv run python real_place.py --port PORT --camera 0 --slot 0 --dry-run # same inputs, but a sim arm moves: audit only
     uv run python real_place.py --port PORT --teach                       # hand-guide the arm to slot 0 once, record it
     uv run python real_place.py --port PORT --camera 0 --taught           # slot from the taught pose, not the camera
+    uv run python real_place.py --port PORT --camera 0 --gripper-check    # wall camera measures tip vs vial / slot first
 
 Taught slot (2026-11-18): with the rack fixed to the arm's base, the slot is a pose, not a camera reading. The policy
 is told the slot is where the arm *believes* its jaws were when they held a vial standing in it, so a constant
@@ -43,6 +44,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(HERE, "..", "lift"))     # real.py, vision.py (the sim, so101/, is installed by uv sync)
+import fidex_so101 as fidex   # noqa: E402
 import mujoco  # noqa: E402
 import real    # noqa: E402
 import vision  # noqa: E402
@@ -786,6 +788,189 @@ def look_at_rack(arm, rack, cam_state):
     return top, yaw
 
 
+# --gripper-check (2026-11-23): the hand-tuned --vial-shift / --tip-dz measured by the wall camera instead. Before the
+# real run the arm stops where the sim preview had it 5 cm above its grasp, then 5 cm above its release; the wall camera
+# reads the jaw tip from the FidEx boards on the gripper side (wrist board + the wrist roll servo, fixed-jaw board) and,
+# in the same picture, the target is where the camera found it. The tip-to-target offset is what the arm still has to
+# move, measured where it acts: joint offsets cancel (the arm returns to nearly the same pose), and so does most of
+# camera.json's error: both ends go through it, and the target's height is taken from the rack marker (4 cm, PnP) rather
+# than from camera.json. Sim, wall camera aimed at the mat's centre line: a board is seen in 84-95 % of grasp hovers and
+# all release hovers (aimed as on 2026-11-22: 47 % / 67 %). Needs the camera at 1280x720 for the check (it switches).
+CHECK_ABOVE = 0.025                    # check this far above the grasp / release (m): the policy descends straight down. ponytail: 5 cm put the wrist board off the top of the wall view (2026-11-23)
+CHECK_BOARDS = ("wrist", "fixed_jaw")
+CHECK_RES = (1280, 720)                # FidEx markers are ~30 px here, ~15 px (too small) at 640x480
+CHECK_MAX = 0.04                       # a correction bigger than this (m) is a misreading: ignored
+_RIG = {}
+
+
+def hover_poses(log, top):
+    """From the sim preview's log: the arm CHECK_ABOVE above its grasp and above its release, on its own way down.
+    Returns {"grasp": q or None, "release": q or None}."""
+    kin = real.Kin()
+    tips = np.array([kin(q)[0] for q in log["q"]])
+    jaw = log["target"][:, 5]
+    closes = [k + 1 for k in np.flatnonzero((jaw[:-1] >= 0) & (jaw[1:] < 0)) if tips[k + 1, 2] < 0.05]
+    opens = [k + 1 for k in np.flatnonzero((jaw[:-1] < 0) & (jaw[1:] >= 0))
+             if np.linalg.norm(tips[k + 1, :2] - top[:2]) < 0.04]
+    out = {}
+    for name, event in (("grasp", closes[:1]), ("release", opens[-1:])):
+        above = [j for k in event for j in range(k)
+                 if tips[j, 2] >= tips[k, 2] + CHECK_ABOVE and np.linalg.norm(tips[j, :2] - tips[k, :2]) < 0.025]
+        out[name] = log["q"][above[-1]].copy() if above else None
+    return out
+
+
+def seen_tip(img, joint_angles, cam):
+    """The jaw tip in the world (through camera.json) from the gripper-side FidEx boards in a wall frame, or None.
+    The seen corners are put in the gripper's frame through the servo angles (for the wrist board only the wrist roll
+    matters), one PnP gives the gripper's pose in the camera, and the tip is a fixed point of it.
+    Returns (tip or None, what was seen)."""
+    cv2 = vision.cv2
+    if not _RIG:
+        _RIG.update(fidex.make_rig())
+    found = fidex.detect(img, _RIG)
+    ids = [i for i in found if _RIG["markers"][i][0] in CHECK_BOARDS]
+    note = ", ".join(f"{b} {sum(_RIG['markers'][i][0] == b for i in ids)}" for b in CHECK_BOARDS) + " markers"
+    if len(ids) < 4:
+        return None, note
+    corners = fidex.world_points(_RIG, joint_angles, ids)        # also poses _RIG["data"] at joint_angles
+    data, gripper = _RIG["data"], real.MODEL.body("gripper").id
+    rotation, origin = data.xmat[gripper].reshape(3, 3), data.xpos[gripper]
+    local = (corners - origin) @ rotation                        # corners in the gripper's frame
+    tip = (data.site_xpos[real.MODEL.site("gripperframe").id] - origin) @ rotation
+    pixels = np.concatenate([found[i] for i in ids]).astype(float)
+    ok, rvec, tvec = cv2.solvePnP(local, pixels, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_SQPNP)
+    if not ok:
+        return None, note + ", PnP failed"
+    reproj = cv2.projectPoints(local, rvec, tvec, cam["K"], cam["dist"])[0].reshape(-1, 2) - pixels
+    rms = float(np.sqrt(np.mean(np.sum(reproj ** 2, axis=1))))
+    note += f", {rms:.1f} px rms"
+    if rms > 2.0:
+        return None, note + " (too high)"
+    tip_cam = cv2.Rodrigues(rvec)[0] @ tip + tvec.ravel()
+    return np.asarray(cam["R"]).T @ (tip_cam - np.ravel(cam["t"])), note
+
+
+def rack_plane(img, cam):
+    """The rack marker's centre and its up direction in the camera's frame (PnP on its 4 corners), or None."""
+    cv2 = vision.cv2
+    corners = find_rack_marker(img)
+    if corners is None:
+        return None
+    half = RACK_MARKER / 2
+    square = np.array([[-half, half, 0], [half, half, 0], [half, -half, 0], [-half, -half, 0]])
+    ok, rvec, tvec = cv2.solvePnP(square, corners.astype(float), cam["K"], cam["dist"], flags=cv2.SOLVEPNP_IPPE_SQUARE)
+    if not ok:
+        return None
+    up = cv2.Rodrigues(rvec)[0][:, 2]
+    return tvec.ravel(), (-up if up @ tvec.ravel() > 0 else up)   # up: toward the camera
+
+
+def on_plane(point, cam, plane):
+    """A point the wall camera found on a level plane (through camera.json: the vial at LYING_Z, the slot at RACK_TOP),
+    slid along its own pixel ray onto that height measured from the rack marker instead. camera.json's height / tilt
+    error moves such a point along the ray (sim: ~0.7 cm per cm of height error), but not the jaw tip from the boards."""
+    centre, up = plane
+    R, t = np.asarray(cam["R"]), np.ravel(cam["t"])
+    ray = R @ point + t                                  # the point in the camera's frame: its ray's direction
+    on = centre + (point[2] - RACK_TOP) * up             # a point at the target's height, from the marker
+    return R.T @ ((up @ on) / (up @ ray) * ray - t)
+
+
+def grab_check(cap, arm, n=3):
+    """n (wall frame, joint angles) at CHECK_RES, then the camera back at camera.json's 640x480; None if it won't."""
+    cv2 = vision.cv2
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, CHECK_RES[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CHECK_RES[1])
+    frames = [(vision.grab(cap), arm.read()) for _ in range(n)]
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)              # back to camera.json's size (vial, rack, recording)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    if frames[0][0].shape[1] != CHECK_RES[0]:
+        print(f"  gripper check: the camera gave {frames[0][0].shape[1]} px wide frames, not {CHECK_RES[0]}: skipped")
+        return None
+    return frames
+
+
+def gripper_check(arm, q, name, cam_state, intrinsics=None, save=None):
+    """--gripper-check: the arm goes to q (above its grasp / release), the wall camera reads the jaw tip at 720p.
+    Returns {"tip": (tip seen, tip the servos say), world (m), or None if no gripper board was read,
+    "plane": rack_plane or None, "cam": the 720p camera model}."""
+    cv2 = vision.cv2
+    live("phase.txt", f"gripper check above the {name}")
+    real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
+    input(f"  Press Enter: the arm moves {100 * CHECK_ABOVE:.1f} cm above its {name} for a wall-camera check "
+          "(keep hands clear) ")
+    real.swing(arm, [*real.HOME[:5], arm.read()[5]])
+    real.swing(arm, q)
+    time.sleep(0.5)                                     # still: sharp frames
+    frames = grab_check(cam_state["cap"], arm)
+    real.swing(arm, [*real.HOME[:5], arm.read()[5]])
+    if frames is None:
+        return None
+    if save:
+        cv2.imwrite(save, frames[-1][0])
+    cam = fidex.wall_camera(CHECK_RES, intrinsics)
+    seen = [(seen_tip(img, joints, cam), joints) for img, joints in frames]
+    print(f"  gripper check above the {name}: {seen[-1][0][1]}")
+    tips = [(tip, joints) for (tip, _), joints in seen if tip is not None]
+    planes = [p for p in (rack_plane(img, cam) for img, _ in frames) if p is not None]
+    return {"cam": cam, "plane": (np.median([p[0] for p in planes], axis=0), np.median([p[1] for p in planes], axis=0))
+            if planes else None,
+            "tip": (np.median([t for t, _ in tips], axis=0), real.Kin()(np.median([j for _, j in tips], axis=0))[0])
+            if tips else None}
+
+
+def corrected(target, check, label):
+    """The target as the policy should get it after a gripper check: where the arm believes its tip is, plus the
+    seen target - tip, and the tip height error (for --tip-dz: + = the arm is lower than it believes). None: too far."""
+    seen, believed = check
+    new = believed + (target - seen)
+    shift, dz = new[:2] - target[:2], seen[2] - believed[2]
+    print(f"  gripper check: {label} moved {100 * shift[0]:+.1f} fwd {100 * shift[1]:+.1f} left, tip height "
+          f"{100 * dz:+.1f} cm (camera - servos)")
+    if max(np.abs(shift).max(), abs(dz)) > CHECK_MAX:
+        print(f"  gripper check: more than {100 * CHECK_MAX:.0f} cm: not trusted, hand corrections used")
+        return None
+    return np.r_[new[:2], target[2]], dz
+
+
+def check_episode(arm, plan, vial, top, args, cam_state, out, ep):
+    """--gripper-check for one episode: both checks, each replacing its hand correction when it reads a board.
+    plan: the sim preview's log. Returns (vial, slot top, tip_dz (MAT, RACK) in m) for run_place."""
+    hand_dz = np.resize(np.array(args.tip_dz, float) / 100, 2)       # one value -> the same at the mat and the rack
+    dz = hand_dz.copy()
+    hovers = hover_poses(plan, top)
+    pos, axis = vial
+    parked = grab_check(cam_state["cap"], arm, 1)      # the rack marker with the arm out of the way (else: the checks')
+    plane = parked and rack_plane(parked[0][0], fidex.wall_camera(CHECK_RES, args.intrinsics))
+    for k, (name, target) in enumerate((("grasp", pos), ("release", top))):
+        found = None
+        if hovers[name] is None:
+            print(f"  gripper check: the preview has no {name} to check above")
+        else:
+            check = gripper_check(arm, hovers[name], name, cam_state, args.intrinsics,
+                                  os.path.join(out, f"ep{ep:03d}_check_{name}.jpg"))
+            plane = plane or check and check["plane"]
+            if check and check["tip"] is not None:
+                seen = on_plane(target, check["cam"], plane) if plane else target
+                print(f"  gripper check: target height from the {'rack marker' if plane else 'camera.json (rack marker not seen)'}")
+                found = corrected(seen, check["tip"], "vial" if name == "grasp" else "slot")
+                if found:
+                    found = (np.r_[found[0][:2], target[2]], found[1])
+        if found is None:
+            print(f"  gripper check above the {name}: no reading, hand corrections used")
+            if name == "grasp" and args.vial_shift:
+                pos = pos + np.r_[np.array(args.vial_shift) / 100, 0]
+            continue
+        dz[k] = found[1]
+        if name == "grasp":
+            pos = found[0]
+        else:
+            top = found[0]
+    print(f"  tip height corrections: mat {100 * dz[0]:+.1f}, rack {100 * dz[1]:+.1f} cm")
+    return (pos, axis), top, dz
+
+
 SIM_WRIST_H = 720
 SIM_WRIST_K = np.array([[WRIST_K[1, 1], 0, WRIST_SIZE[0] / 2], [0, WRIST_K[1, 1], SIM_WRIST_H / 2], [0, 0, 1]])
 
@@ -944,6 +1129,8 @@ def main():
     parser.add_argument("--taught", action="store_true", help="slot from the --teach pose instead of the camera (rack fixed to the base); the vial is shifted by the same camera-vs-arm offset")
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, nargs="+", metavar="CM", help="real arm default 2 -1 (2026-11-22). cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
+    parser.add_argument("--gripper-check", action="store_true", help="before each real run, the arm stops 5 cm above its grasp and its release (from the sim preview) and the wall camera measures the jaw tip (FidEx boards) against the vial / slot: replaces --vial-shift / --tip-dz (each falls back to them if no gripper board is read)")
+    parser.add_argument("--intrinsics", help="with --gripper-check: the wall camera's lens calibration at 1280x720 (lift/, vision.py intrinsics --res 1280 720 --out FILE); default: camera.json's scaled")
     parser.add_argument("--vial-shift", type=float, nargs=2, metavar=("FWD", "LEFT"), help="real arm default -2 1 (2026-11-22). cm added to the vial position before the run (after --vial-look): if the jaws land 1 cm to the robot's right of the vial, give 0 1")
     parser.add_argument("--mount-cal", type=float, nargs=2, metavar=("FWD", "LEFT"), help="no run: measure the wrist camera mount from aruco.png (id 0) flat on the mat, centre FWD cm forward of its near edge, LEFT cm left of its centre line, top edge away from the robot; saves wrist_mount.json")
     parser.add_argument("--marker-size", type=float, default=100 * vision.MARKER, help="with --mount-cal: the printed marker's black square side (cm); the 17.5 cm one is too big to fit the views")
@@ -970,6 +1157,9 @@ def main():
         parser.error("--taught takes the slot from the taught pose: run --teach first")
     if args.wrist_only and not args.sim:
         args.vial_look = True               # the scan finds the vial roughly; the look reads its cap markers
+    if args.gripper_check and (args.sim or args.dry_run or args.wrist_only or args.vial_look or args.rack_look or args.taught):
+        parser.error("--gripper-check measures against the wall camera's vial and rack on the real arm: no --sim / "
+                     "--dry-run / --wrist-only / --vial-look / --rack-look / --taught")
     if args.dry_run and (args.sim or not args.port):
         parser.error("--dry-run reads the real arm: give --port (not --sim)")
     if not args.sim and not args.port:
@@ -1081,7 +1271,7 @@ def main():
                     vial = look_at_vial(arm, vial, cam_state, args.wrist)
                     if vial is None:
                         continue
-                if args.vial_shift:                 # hand-measured grasp miss (cm, the arm's frame): aim there instead
+                if args.vial_shift and not args.gripper_check:   # hand-measured grasp miss (cm, the arm's frame): aim there instead
                     vial = (vial[0] + np.r_[np.array(args.vial_shift) / 100, 0], vial[1])
                 # PAN_XY: the shoulder-pan axis, so these read as cm forward / left of the arm's base
                 rack_fwd, rack_left = 100 * (corner - real.PAN_XY)
@@ -1106,7 +1296,7 @@ def main():
                     preview = real.Audit(sim, args.id, args.max_delta)
                     real.swing(preview, [*real.HOME[:5], 0.0])
                     live("phase.txt", "sim preview of this scene")
-                    run_place(preview, policy, vial, top, args.max_delta, False)
+                    plan = run_place(preview, policy, vial, top, args.max_delta, False)
                     LIVE_LOG.clear()                # the preview's log is not a real episode's
                     # servo range: the folded rest pose sits ~1 deg past the elbow's end and is clipped on the arm
                     flagged = [k for k, v in preview.bad.items() if v and k != "servo range"]
@@ -1125,6 +1315,8 @@ def main():
                              "outlined). Press Enter to start the real run (the arm grabs the vial), or s + Enter to skip: "
                              ).strip().lower() == "s":
                         continue
+                    if args.gripper_check:
+                        vial, top, tip_dz = check_episode(arm, plan, vial, top, args, cam_state, out, ep)
                 real.swing(arm, [*real.HOME[:5], 0.0])   # from PARK: raised, clear of the rack
             rec = (real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
                    if "cap" in cam_state and not args.dry_run else None)
@@ -1139,7 +1331,9 @@ def main():
             if rec:                                 # at the pause: the held tube as the camera sees it (the recorder's
                 snap = lambda step, ep=ep: rec.frames and vision.cv2.imwrite(   # latest frame: one reader per camera)
                     os.path.join(out, f"ep{ep:03d}_pause_step{step}.jpg"), rec.frames[-1])
-            log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, (args.tip_dz[0] / 100 if len(args.tip_dz) == 1 else np.array(args.tip_dz[:2]) / 100), args.pause_release,
+            if not args.gripper_check:
+                tip_dz = args.tip_dz[0] / 100 if len(args.tip_dz) == 1 else np.array(args.tip_dz[:2]) / 100
+            log = run_place(arm, policy, vial, top, args.max_delta, not sim_arm, tip_dz, args.pause_release,
                             snap, args.stop_after, wrist_rec if args.wrist_vial else None)
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
             if not sim_arm and len(log["q"]) < STEPS:   # stopped early (--stop-after, Ctrl-C, missed grasp): wait for a person
