@@ -56,6 +56,11 @@ _loose.polygonalApproxAccuracyRate, _loose.perspectiveRemovePixelPerCell = 0.06,
 _loose.perspectiveRemoveIgnoredMarginPerCell, _loose.maxErroneousBitsInBorderRate = 0.2, 0.6
 _loose.errorCorrectionRate = 1.0
 LOOSE_DETECTOR = cv2.aruco.ArucoDetector(ARUCO, _loose)
+# Table board: 2x2 markers (ids 2-5, free: 0 extrinsics, 1 rack, 10+ cap) taped flat to the table beside the mat. Its
+# corners in the robot frame are recorded once (`vision.py table`); after that every wall frame that sees it gives the
+# camera's pose, so the camera can move between (or during) sessions without a new corner-drag.
+TABLE_IDS, TABLE_MARKER, TABLE_GAP = (2, 3, 4, 5), 0.08, 0.02    # design marker side, gap between markers (m)
+TABLE_JSON = os.path.join(HERE, "table_board.json")
 MM = 0.001                            # top-down image: 1 pixel = 1 mm
 # Top-down view covers the mat, 1.5 cm in from its edges (the white lightbox floor around it would look like a vial)
 X0, X1 = scene.MAT_CENTER[0] - scene.MAT_HALF[0] + 0.015, scene.MAT_CENTER[0] + scene.MAT_HALF[0] - 0.015
@@ -299,6 +304,38 @@ def extrinsics(img, cam, fwd, left, size=MARKER, marker_id=0, pixel_corners=None
     return cam, float(np.abs(project(cam, world) - pixel_corners).max())
 
 
+def table_layout(size):
+    """{id: (4, 3) corners} of the table board's 2x2 markers in the board's own frame (z = 0), for a marker side size (m).
+    The gap scales with the marker, so a print scaled by the printer keeps its layout."""
+    pitch = size * (1 + TABLE_GAP / TABLE_MARKER)
+    square = np.array([[0, 0, 0], [size, 0, 0], [size, -size, 0], [0, -size, 0]])   # ArUco order: TL, TR, BR, BL
+    return {marker_id: square + [k % 2 * pitch, -(k // 2) * pitch, 0] for k, marker_id in enumerate(TABLE_IDS)}
+
+
+def table_pose(img, cam):
+    """The camera's pose from the table board (FidEx's base-board idea): cam with R, t from this frame, or None if
+    table_board.json is missing, fewer than 2 of its markers are seen or the fit is off by more than 2 px rms.
+    Uses cam's K / dist, so it works at any resolution."""
+    if not os.path.exists(TABLE_JSON):
+        return None
+    with open(TABLE_JSON) as f:
+        world = {int(k): np.array(v) for k, v in json.load(f)["corners"].items()}
+    corners, ids, _ = DETECTOR.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    seen = [] if ids is None else [(i, c.reshape(4, 2)) for i, c in zip(ids.ravel(), corners) if i in world]
+    if len(seen) < 2:
+        return None
+    points = np.concatenate([world[i] for i, _ in seen])
+    pixels = np.concatenate([c for _, c in seen]).astype(float)
+    ok, rvec, tvec = cv2.solvePnP(points, pixels, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_SQPNP)
+    if not ok:
+        return None
+    rms = np.sqrt(np.mean(np.sum((cv2.projectPoints(points, rvec, tvec, cam["K"], cam["dist"])[0].reshape(-1, 2)
+                                  - pixels) ** 2, axis=1)))
+    if rms > 2.0:
+        return None
+    return {**cam, "R": cv2.Rodrigues(rvec)[0], "t": tvec.ravel(), "table": f"{len(seen)} markers, {rms:.1f} px rms"}
+
+
 def draw_mat(img, cam):
     """The sim's mat outline and the robot frame axes drawn on the image: they should sit on the real ones."""
     centre, half = scene.MAT_CENTER, scene.MAT_HALF
@@ -383,6 +420,17 @@ def cmd_targets(args):
     cv2.putText(page, "50 mm: measure this after printing (must be exactly 50 mm)", (to_pixels(0.08), bar_y + 12),
                 cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
     cv2.imwrite(os.path.join(HERE, "vial_cap_strips.png"), page)
+    # table board: 2x2 markers, ids 2-5, 8 cm with 2 cm gaps (table_layout), on one letter page with a scale bar
+    page = np.full((3300, 2550), 255, np.uint8)
+    side, pitch, x0 = to_pixels(TABLE_MARKER), to_pixels(TABLE_MARKER + TABLE_GAP), to_pixels(0.02)
+    for k, marker_id in enumerate(TABLE_IDS):
+        y, x = x0 + k // 2 * pitch, x0 + k % 2 * pitch
+        page[y:y + side, x:x + side] = cv2.aruco.generateImageMarker(ARUCO, marker_id, side)
+    bar_y = x0 + 2 * pitch + to_pixels(0.02)
+    page[bar_y:bar_y + 12, x0:x0 + to_pixels(0.05)] = 0
+    cv2.putText(page, "50 mm: check the print. Then measure one black square (vision.py table --size CM)",
+                (x0, bar_y + 60), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
+    cv2.imwrite(os.path.join(HERE, "table_board.png"), page)
     print(f"wrote checkerboard.png ({SQUARE * 1000:.0f} mm squares) and aruco.png ({MARKER * 100:.0f} cm marker) at {dpi} dpi.\n"
           "Print at 100 % ('actual size'), then measure: if a square or the marker came out a different size, "
           "change SQUARE / MARKER at the top of vision.py.")
@@ -459,6 +507,34 @@ def cmd_extrinsics(args):
     print(f"camera at x {100 * pos[0]:.1f}, y {100 * pos[1]:.1f}, z {100 * pos[2]:.1f} cm (robot frame); "
           f"marker reprojection error {err:.1f} px.\nCheck extrinsics.jpg: the yellow outline should sit on the mat "
           "edges (if the mat is where the sim puts it) and the red arrow should point forward from the base axis.")
+
+
+def cmd_table(args):
+    """Record the table board's corners in the robot frame, through camera.json's pose (fresh corner-drag first).
+    Each later wall frame that sees the board then solves the camera pose by itself (table_pose)."""
+    cam, cap = load_camera(), open_camera(args.camera, *cam["size"].astype(int))
+    layout = table_layout(args.size / 100)
+    found = {}                                           # id -> list of (4, 3) robot-frame corners, one per frame
+    for _ in range(10):
+        corners, ids, _ = DETECTOR.detectMarkers(cv2.cvtColor(grab(cap), cv2.COLOR_BGR2GRAY))
+        seen = [] if ids is None else [(i, c.reshape(4, 2)) for i, c in zip(ids.ravel(), corners) if i in layout]
+        if len(seen) < 2:
+            continue
+        ok, rvec, tvec = cv2.solvePnP(np.concatenate([layout[i] for i, _ in seen]),
+                                      np.concatenate([c for _, c in seen]).astype(float), cam["K"], cam["dist"],
+                                      flags=cv2.SOLVEPNP_SQPNP)
+        board_R = cv2.Rodrigues(rvec)[0]
+        for i, _ in seen:                                # board frame -> camera frame -> robot frame
+            found.setdefault(int(i), []).append((layout[i] @ board_R.T + tvec.ravel() - cam["t"]) @ cam["R"])
+    if len(found) < 2:
+        raise SystemExit(f"table board not found (ids {TABLE_IDS}): is it flat, lit and in view?")
+    corners = {i: np.median(v, axis=0) for i, v in found.items()}
+    with open(TABLE_JSON, "w") as f:
+        json.dump({"corners": {str(i): c.tolist() for i, c in corners.items()}, "size_cm": args.size}, f, indent=1)
+    centre = np.concatenate(list(corners.values())).mean(0)
+    print(f"saved {TABLE_JSON}: markers {sorted(corners)}, board centre {100 * (centre[0] - PAN_XY[0]):.1f} fwd "
+          f"{100 * (centre[1] - PAN_XY[1]):.1f} left, height {100 * (centre[2] - scene.MAT_TOP):+.1f} cm vs the mat "
+          "top (a board on the table should read about minus the mat's thickness; far off = redo the corner-drag)")
 
 
 def detect_rack(img, cam):
@@ -577,7 +653,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="cmd", required=True)
     subparsers.add_parser("targets")
-    for name in ("intrinsics", "extrinsics", "detect", "live"):
+    for name in ("intrinsics", "extrinsics", "detect", "live", "table"):
         subparser = subparsers.add_parser(name)
         subparser.add_argument("--camera", type=int, default=0, help="OpenCV camera index (try 0, 1, 2)")
     subparsers.choices["intrinsics"].add_argument("--frames", type=int, default=20)
@@ -591,9 +667,11 @@ def main():
                                                   metavar=("FWD_CM", "LEFT_CM"))
     subparsers.choices["extrinsics"].add_argument("--size", type=float, default=100 * MARKER,
                                                   help="measured side of the black square, cm (if it printed scaled)")
+    subparsers.choices["table"].add_argument("--size", type=float, default=100 * TABLE_MARKER,
+                                             help="measured side of one black square, cm (if it printed scaled)")
     args = parser.parse_args()
     {"targets": cmd_targets, "intrinsics": cmd_intrinsics, "extrinsics": cmd_extrinsics,
-     "detect": cmd_detect, "live": cmd_live}[args.cmd](args)
+     "detect": cmd_detect, "live": cmd_live, "table": cmd_table}[args.cmd](args)
 
 
 if __name__ == "__main__":

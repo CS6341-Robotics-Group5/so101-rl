@@ -655,7 +655,13 @@ def vial_from_args(args, arm, cam_state):
     else:
         if "cap" not in cam_state:                  # open the camera once and reuse it across episodes
             cam_state["cap"], cam_state["cam"] = vision.open_camera(int(args.camera)), vision.load_camera()
-        img, cam = vision.grab(cam_state["cap"]), cam_state["cam"]
+        img = vision.grab(cam_state["cap"])
+        board = vision.table_pose(img, cam_state["cam"])     # camera pose from the table board, if recorded and seen
+        if board:
+            cam_state["cam"] = board                          # the rack and the gripper check use it too
+        elif os.path.exists(vision.TABLE_JSON):
+            print("  wall camera: table board not seen, using the last pose")
+        cam = cam_state["cam"]
     found = vision.detect_vial(img, cam)             # (pos, axis, debug info) or None
     cam_state["frame"] = img
     if found is None:

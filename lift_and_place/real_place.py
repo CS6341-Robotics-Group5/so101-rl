@@ -909,7 +909,7 @@ def gripper_check(arm, q, name, cam_state, intrinsics=None, save=None):
         return None
     if save:
         cv2.imwrite(save, frames[-1][0])
-    cam = fidex.wall_camera(CHECK_RES, intrinsics)
+    cam = fidex.wall_camera(CHECK_RES, intrinsics, frames[-1][0])   # pose from the table board when seen
     seen = [(seen_tip(img, joints, cam), joints) for img, joints in frames]
     print(f"  gripper check above the {name}: {seen[-1][0][1]}")
     tips = [(tip, joints) for (tip, _), joints in seen if tip is not None]
@@ -942,7 +942,7 @@ def check_episode(arm, plan, vial, top, args, cam_state, out, ep):
     hovers = hover_poses(plan, top)
     pos, axis = vial
     parked = grab_check(cam_state["cap"], arm, 1)      # the rack marker with the arm out of the way (else: the checks')
-    plane = parked and rack_plane(parked[0][0], fidex.wall_camera(CHECK_RES, args.intrinsics))
+    plane = parked and rack_plane(parked[0][0], fidex.wall_camera(CHECK_RES, args.intrinsics, parked[0][0]))
     for k, (name, target) in enumerate((("grasp", pos), ("release", top))):
         found = None
         if hovers[name] is None:

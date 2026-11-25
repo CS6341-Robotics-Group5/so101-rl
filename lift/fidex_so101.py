@@ -5,7 +5,7 @@
   uv run python fidex_so101.py check --port PORT --camera 0 --touch  # jaw tip on real.py touch's 6 spots: error vs truth
   uv run python fidex_so101.py replay real_runs/fidex-TIME            # re-solve saved captures (no arm, no camera)
 
-FidEx (Fiducial Exoskeletons, github.com/cameronosmith/fidex) glues a small ArUco board to each arm link. Each board
+FidEx (Fiducial Exoskeletons, github.com/cameronosmith/FiducialExoskeletons) glues a small ArUco board to each arm link. Each board
 has known corners in its link's frame, so one image gives, by least squares, the camera pose and the joint angles
 that best explain where all the corners appear (reprojection error, in pixels). Nothing of FidEx's code is used here:
 only its board layout (DICT_6X6_250, 3x3 markers on 45 mm boards, 6x6 on the 95 mm base board) and where each board
@@ -281,8 +281,9 @@ def board_vs_model(rig, fit, link):
 
 # ---------- camera ----------
 
-def wall_camera(size, intrinsics=None):
-    """camera.json (R, t) with intrinsics for this resolution: from --intrinsics, or camera.json's scaled."""
+def wall_camera(size, intrinsics=None, img=None):
+    """camera.json (R, t) with intrinsics for this resolution: from --intrinsics, or camera.json's scaled.
+    With img (a frame at size): R, t from the table board instead, when it is recorded and seen."""
     cam = vision.load_camera()
     if intrinsics:
         with open(os.path.join(HERE, intrinsics)) as f:
@@ -296,7 +297,7 @@ def wall_camera(size, intrinsics=None):
         print(f"intrinsics: camera.json's {cam['size'][0]}x{cam['size'][1]} scaled to {size[0]}x{size[1]} (an "
               f"assumption: focal {cam['K'][0, 0]:.0f} px). Calibrate at this size for a real check (--intrinsics).")
     cam["size"] = list(size)
-    return cam
+    return (img is not None and vision.table_pose(img, cam)) or cam
 
 
 def camera_difference(a, b):
