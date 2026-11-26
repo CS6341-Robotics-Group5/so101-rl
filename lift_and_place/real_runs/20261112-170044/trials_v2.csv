@@ -1,2 +1,2 @@
 episode,slot,vial_fwd_cm,vial_left_cm,cap_deg,rack_fwd_cm,rack_left_cm,rack_deg,cap_to_slot_cm,label,success,note,run_type,ended,reason,sim_preview,preview_label,preview_flags,grasp_hold_steps,steps_run,label_version,options,session_id,label_v1,preview_source,sim_near
-0,0,21.2,-2.2,-162,17.1,8.6,2.5,nan,missed grasp,0,,attempt,completed,,placed,placed,,10,396,v2,,20261112,dropped,"replay 2026-11-21 policy-slow, servo fitted (run used another policy)",10/10
+0,0,21.2,-2.2,-162,17.1,8.6,2.5,nan,missed grasp,0,,attempt,completed,,placed,placed,,10,396,v2,,20261112,dropped,"replay 2026-11-25 policy-slow, servo ideal (run used another policy)",10/10

@@ -1,0 +1,5 @@
+episode,slot,vial_fwd_cm,vial_left_cm,cap_deg,rack_fwd_cm,rack_left_cm,rack_deg,cap_to_slot_cm,label,success,note,run_type,ended,reason,sim_preview,preview_label,preview_flags,grasp_hold_steps,steps_run,label_version,options,session_id,label_v1,preview_source,sim_near
+0,0,17.4,-4.9,0,19.8,2.3,0.2,nan,not in slot,0,,attempt,completed,,placed,placed,,134,840,v2,,20261122,not in slot,"replay 2026-11-25 policy-slow, servo ideal",9/10
+1,0,12.4,-10.8,0,19.8,2.3,0.2,nan,placed,1,,attempt,completed,,placed,placed,,102,840,v2,,20261122,placed,"replay 2026-11-25 policy-slow, servo ideal",10/10
+2,0,23.2,-10.2,0,19.8,2.3,0.5,nan,placed,1,,attempt,completed,,placed,placed,,158,840,v2,,20261122,placed,"replay 2026-11-25 policy-slow, servo ideal",1/10
+4,0,25.4,-5.5,0,19.9,2.3,0.8,nan,placed,1,,attempt,completed,,fails,not in slot,,174,840,v2,,20261122,placed,"replay 2026-11-25 policy-slow, servo ideal",7/10

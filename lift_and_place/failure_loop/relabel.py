@@ -53,6 +53,10 @@ def episode_log(folder, episode):
 
 def relabel_row(row, log, folder):
     """One trials.csv row -> the same row with the v2 label and the new columns."""
+    if row.get("ended") and row.get("label_version") == LABEL_VERSION:
+        # written by real_place.py since 2026-11-21: already v2, and "ended" says what happened (a skipped scene
+        # has no step log of its own; an epNNN_partial.npz beside it can be the previous episode's, 2026-11-25)
+        return {**row, "label_v1": row["label"]}
     out = {**row, **{column: "" for column in NEW_COLUMNS}, "label_v1": row["label"], "label_version": LABEL_VERSION,
            "session_id": os.path.basename(folder.rstrip("/"))[:8]}   # run folders are named YYYYMMDD-HHMMSS
     if log is None or len(log["q"]) == 0:

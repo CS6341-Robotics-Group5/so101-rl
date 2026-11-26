@@ -1486,6 +1486,7 @@ def main():
                           slot, partial, preview=preview)
                 raise
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
+            LIVE_LOG.clear()        # saved: else a later skipped episode's crash save copies it as its epNNN_partial
             if not sim_arm and len(log["q"]) < STEPS:   # stopped early (--stop-after, Ctrl-C, missed grasp): wait for a person
                 real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
                 input("The arm stopped and holds still. Hands clear, then press Enter: it swings back to park. ")
