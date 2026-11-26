@@ -2,6 +2,9 @@
 
     cd lift_and_place
     uv run python failure_loop/loop.py real_runs/20261020-*    # learn from these runs' failures (real: condition C)
+    ... --include-borderline                                   # also failures the sim places 3-7 of 10 times
+    ... --include-unknown                                      # also runs that logged no sim preview (pre 2026-11-21)
+    ... --all-failures                                         # every failure, sim gaps included (no triage)
     uv run python failure_loop/loop.py real_runs/*-simfail     # from sim failures (fail2sim.py --from-sim: condition B)
     uv run python failure_loop/loop.py --uniform               # same extra compute, random scenes (condition A)
     ... --install                                              # also copy the chosen copy into policy-slow/
@@ -73,12 +76,28 @@ def main():
     parser.add_argument("--val", type=int, default=400, help="random validation scenes per copy")
     parser.add_argument("--val-fail", type=int, default=200, help="failure-variation scenes per copy")
     parser.add_argument("--install", action="store_true", help="copy the best copy into --policy's folder")
+    parser.add_argument("--include-borderline", action="store_true",
+                        help="also learn from failures the sim places only sometimes (3-7 of 10 nudged replays)")
+    parser.add_argument("--include-unknown", action="store_true",
+                        help="also learn from failures with no logged sim preview (runs before 2026-11-21)")
+    parser.add_argument("--all-failures", action="store_true",
+                        help="learn from every failure, sim gaps included (the behaviour before triage)")
     args = parser.parse_args()
 
     rows = fail2sim.read_trials([path for pattern in args.runs for path in glob.glob(pattern)])
-    failures = [fail2sim.to_scene(row) for row in rows if not row["success"]]   # each failed attempt as a sim scene
+    # Which failures teach the policy something (fail2sim.triage): ones its sim preview also failed (policy weakness)
+    # and the policy's own sim failures (condition B). A real failure whose preview placed is a sim gap: more scenes
+    # like it train on a sim that already succeeds there, so they are left out unless --all-failures. A borderline
+    # failure (the sim places it 3-7 of 10 times) is left out unless --include-borderline.
+    use = ({"policy weakness", "sim failure"} | ({"borderline"} if args.include_borderline else set())
+           | ({"unknown"} if args.include_unknown else set()))
+    failed = [row for row in rows if not row["success"]]
+    counts = {name: sum(row["triage"] == name for row in failed) for name in sorted({row["triage"] for row in failed})}
+    failures = [fail2sim.to_scene(row) for row in failed if args.all_failures or row["triage"] in use]
     if not args.uniform and not failures:
-        sys.exit("no failures to learn from (give runs with trials.csv, or --uniform)")
+        sys.exit(f"no failures to learn from; failures by triage: {counts}. Give runs with trials.csv, add "
+                 "--include-borderline or --include-unknown, or use --uniform")
+    print(f"failures by triage: {counts}; learning from {len(failures)}")
     tag = time.strftime("%Y%m%d-%H%M%S") + ("-uniform" if args.uniform else f"-{len(failures)}fail")
     out = os.path.join(ROOT, "runs", f"loop_{tag}")
     os.makedirs(out)

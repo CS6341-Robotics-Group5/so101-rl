@@ -279,7 +279,7 @@ def _import_real_place():
 class FakeRealArm:
     """Stands in for real.RealArm in the dry-run checks: readable (resting at HOME, calm servos), never writable."""
     realtime = True
-    def __init__(self, port, robot_id, limp=False):
+    def __init__(self, port, robot_id, limp=False, p_gain=16):
         pass
     def read(self):
         return np.array([*real.HOME[:5], 0.0])
