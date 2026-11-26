@@ -130,11 +130,13 @@ def pretrain(model, norm, demos, epochs=100, std=0.1):
     # VecNormalize scales each input to ~zero mean, unit variance; set its statistics from the demo data
     norm.obs_rms.mean, norm.obs_rms.var, norm.obs_rms.count = raw_obs.mean(0), raw_obs.var(0), len(raw_obs)
     policy = model.policy
-    obs = torch.tensor(norm.normalize_obs(raw_obs), dtype=torch.float32)   # the network sees normalized inputs
-    actions, returns = torch.tensor(demos["actions"]), torch.tensor(demos["returns"])
+    device = policy.device              # cpu, or cuda when the model was made on a GPU (robust_bc.copy)
+    obs = torch.tensor(norm.normalize_obs(raw_obs), dtype=torch.float32, device=device)   # normalized inputs
+    actions = torch.tensor(demos["actions"], device=device)
+    returns = torch.tensor(demos["returns"], device=device)
     optimizer = torch.optim.Adam(policy.parameters(), lr=1e-3)
     for epoch in range(epochs):         # an epoch = one pass over every recorded step
-        for batch in torch.randperm(len(obs)).split(512):   # shuffled minibatches of 512 steps
+        for batch in torch.randperm(len(obs), device=device).split(512):   # shuffled minibatches of 512 steps
             # run the PPO network by hand: features -> shared MLP -> actor head (action) and critic head (value)
             # (extract_features applies NoPrevAction, so the previous action never reaches the network)
             latent_pi, latent_vf = policy.mlp_extractor(policy.extract_features(obs[batch]))
