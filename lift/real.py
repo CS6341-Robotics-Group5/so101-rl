@@ -682,6 +682,7 @@ def vial_from_args(args, arm, cam_state):
         cam = cam_state["cam"]
     found = vision.detect_vial(img, cam)             # (pos, axis, debug info) or None
     cam_state["frame"] = img
+    cam_state["vial_info"] = None if found is None else found[2]   # top-down map, blob size, cap cue (for the log)
     if found is None:
         return None
     return found[0], found[1]

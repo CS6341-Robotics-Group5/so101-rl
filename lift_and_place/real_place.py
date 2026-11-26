@@ -53,8 +53,8 @@ from so101 import scene                                           # noqa: E402
 from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.lift import lying_quat                                 # noqa: E402
 from so101.place import GRIP_ALONG, GRIP_LOW, RACK_TOP, SLOT_FLOOR, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
-from tracked_place import (LABEL_VERSION, REAL_EMPTY, TICK, PlaceTracker, grasp_hold_steps, label,   # noqa: E402
-                           load_policy, load_servo_fit)
+from tracked_place import (HOLD_DWELL, LABEL_VERSION, REAL_EMPTY, TICK, PlaceTracker, grasp_hold_steps,   # noqa: E402
+                           label, load_policy, load_servo_fit)
 
 TAUGHT_JSON = os.path.join(HERE, "taught_slot.json")
 MARKER_FIX_JSON = os.path.join(HERE, "marker_fix.json")   # --save-fix: marker-vs-taught offset, in the look pan's frame
@@ -298,7 +298,12 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
                 released_at = step
             if released_at is not None and step - released_at > AFTER_RELEASE:
                 print("  released: stopping")
-                STOP["reason"] = "released"         # a finished run (label "completed"), ended before the clock ran out
+                # a finished run, ended before the clock ran out. The tracker also counts a jaw that closed on nothing
+                # for a moment as a hold (2026-11-25, two missed grasps logged "released"): say so when the jaw
+                # readings show no real hold (label()'s HOLD_DWELL rule)
+                so_far = {key: np.array(log[key]) for key in ("q", "target")}
+                STOP["reason"] = ("released" if len(so_far["q"]) and grasp_hold_steps(so_far) >= HOLD_DWELL else
+                                  "jaws reopened without a real hold (the tracker counted a grasp)")
                 break
             target = new_target
             arm.write(target)
@@ -1160,6 +1165,8 @@ def main():
     parser.add_argument("--marker-id", type=int, default=0, help="with --mount-cal: ArUco id (0: aruco.png; 1: the rack's 4 cm marker, which works as well in the offline test)")
     parser.add_argument("--live", metavar="DIR", help="write live state / camera frames here for wizard.py")
     parser.add_argument("--session", default=time.strftime("%Y%m%d"), help="lab session name for trials.csv (default: today's date)")
+    parser.add_argument("--vial-id", help="which vial is on the mat, for trials.csv (e.g. plain = blue cap, marked = "
+                                          "marker strip on the cap); the camera finds them differently")
     # default ideal (2026-11-25): with the fitted servos (Nov 12-19 fit) the preview turned away a scene the real arm
     # had placed that day (24.3 fwd 8.6 right: fitted 0/3, ideal 3/3). Replays (failure_loop/replay.py) keep fitted.
     parser.add_argument("--sim-servo", choices=("fitted", "ideal"), default="ideal",
@@ -1222,8 +1229,13 @@ def main():
               # heights it set. The aim shift includes the move onto the rack marker's height, so it can differ from
               # the "vial moved ..." the check prints (that one is measured after that move)
               "check_read", "check_vial_fwd_cm", "check_vial_left_cm", "check_slot_fwd_cm", "check_slot_left_cm",
-              "check_dz_mat_cm", "check_dz_rack_cm"]
-    check_cols = {}                            # this attempt's --gripper-check columns (empty without the check)
+              "check_dz_mat_cm", "check_dz_rack_cm",
+              # which vial (--vial-id), and how the wall camera found it: the cap cue it used (blue cap / cap markers /
+              # dark squares) and its blob's size (mm). 2026-11-25: a marked vial (white marker strip on the cap) missed
+              # two grasps at the cap end; the centre's CAP_SHIFT was measured on the blue-cap vial. Pictures:
+              # epNNN_scene.jpg (the wall frame the vial and rack came from), epNNN_vial_map.jpg (the detector's map)
+              "vial_id", "vial_cue", "vial_blob_length_mm", "vial_blob_width_mm"]
+    extra_cols = {}                            # this attempt's --gripper-check and vial-detection columns
     writer = csv.DictWriter(trials, fieldnames=header)
     writer.writeheader()
     # attempt: a real try that counts; test: a short watched run (--stop-after); sim / dry run: no real arm moved
@@ -1235,6 +1247,9 @@ def main():
         ("pause_release", args.pause_release), ("stop_after", args.stop_after), ("sim_servo", args.sim_servo),
         ("gripper_check", args.gripper_check), ("intrinsics", args.intrinsics), ("vial_shift", args.vial_shift),
         ("wrist_only", args.wrist_only), ("rack_look", args.rack_look), ("slot", args.slot)))
+    vial_id = args.vial_id or ("sim" if args.sim else "unrecorded")
+    if vial_id == "unrecorded":
+        print("no --vial-id: trials.csv will say 'unrecorded' (give e.g. --vial-id plain or --vial-id marked)")
 
     def write_row(ep, ended, reason="", vial=None, corner=None, yaw=None, slot=None, log=None, placed=False,
                   dist=np.nan, note="", preview=None):
@@ -1244,7 +1259,7 @@ def main():
         row = {key: "" for key in header}
         row.update(episode=ep, success=int(placed), note=note, run_type=run_type, ended=ended, reason=reason,
                    cap_to_slot_cm=f"{100 * dist:.1f}", label_version=LABEL_VERSION, options=options,
-                   session_id=args.session, slot="" if slot is None else slot)
+                   session_id=args.session, slot="" if slot is None else slot, vial_id=vial_id)
         if vial is not None:                   # PAN_XY: the shoulder-pan axis, so cm forward / left of the arm's base
             vial_fwd, vial_left = 100 * (vial[0][:2] - real.PAN_XY)
             row.update(vial_fwd_cm=f"{vial_fwd:.1f}", vial_left_cm=f"{vial_left:.1f}",
@@ -1255,7 +1270,7 @@ def main():
         if preview is not None:
             row.update(sim_preview=preview["result"], preview_label=preview["label"],
                        preview_flags=";".join(preview["flags"]))
-        row.update(check_cols)
+        row.update(extra_cols)
         row["label"] = ended
         if log is not None and len(log["q"]):
             row.update(grasp_hold_steps=grasp_hold_steps(log), steps_run=len(log["q"]))
@@ -1273,7 +1288,7 @@ def main():
         for ep in range(args.episodes):
             vial = corner = yaw = slot = preview = None   # what this attempt's row can say if it ends early
             aim = None                                    # --gripper-check: (vial, slot top) the policy is given
-            check_cols.clear()
+            extra_cols.clear()
             if args.sim:
                 arm = real.Audit(PlaceSimArm(seed=20_000 + ep, servo=servo), args.id, args.max_delta)   # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
@@ -1317,6 +1332,13 @@ def main():
                     top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])
                 else:
                     vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
+                    # what the wall camera saw, kept with the attempt (found or not): the frame, the detector's map
+                    vision.cv2.imwrite(os.path.join(out, f"ep{ep:03d}_scene.jpg"), cam_state["frame"])
+                    info = cam_state.get("vial_info")
+                    if info:
+                        vision.cv2.imwrite(os.path.join(out, f"ep{ep:03d}_vial_map.jpg"), info["debug"])
+                        extra_cols.update(vial_cue=info["cue"], vial_blob_length_mm=f"{info['length_mm']:.0f}",
+                                          vial_blob_width_mm=f"{info['width_mm']:.0f}")
                 if args.cap is not None and vial is not None:   # the camera may flip the cap end (marker strip hides the blue)
                     old = vial[1]
                     vial = (vial[0], np.array([np.cos(np.radians(args.cap)), np.sin(np.radians(args.cap)), 0.0]))
@@ -1428,12 +1450,12 @@ def main():
                         aim_vial, aim_top, tip_dz, read = check_episode(arm, plan, vial, top, args, cam_state, out, ep)
                         aim = (aim_vial, aim_top)
                         # what the check changed (cm; with no board read it is the hand correction): failure data
-                        check_cols["check_read"] = ";".join(read)
+                        extra_cols["check_read"] = ";".join(read)
                         for name, before, after in (("vial", vial[0], aim_vial[0]), ("slot", top, aim_top)):
                             fwd, left = 100 * (after[:2] - before[:2])
-                            check_cols.update({f"check_{name}_fwd_cm": f"{fwd:.1f}",
+                            extra_cols.update({f"check_{name}_fwd_cm": f"{fwd:.1f}",
                                                f"check_{name}_left_cm": f"{left:.1f}"})
-                        check_cols.update(check_dz_mat_cm=f"{100 * tip_dz[0]:.1f}",
+                        extra_cols.update(check_dz_mat_cm=f"{100 * tip_dz[0]:.1f}",
                                           check_dz_rack_cm=f"{100 * tip_dz[1]:.1f}")
                 real.swing(arm, [*real.HOME[:5], 0.0])   # from PARK: raised, clear of the rack
             rec = (real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
