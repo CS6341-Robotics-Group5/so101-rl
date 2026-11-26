@@ -1,0 +1,35 @@
+{
+ "tag": "20261126-000850-uniform",
+ "failures": 0,
+ "extra_kept": 1041,
+ "copies": [
+  {
+   "seed": 0,
+   "run": "D:\\Sim2Real2Sim Failure log and recovery\\so101-rl-1\\lift_and_place\\runs\\robustbc_loop_20261126-000850-uniform_s0_20261126-001138",
+   "val": 0.6725,
+   "val_fail": NaN
+  },
+  {
+   "seed": 1,
+   "run": "D:\\Sim2Real2Sim Failure log and recovery\\so101-rl-1\\lift_and_place\\runs\\robustbc_loop_20261126-000850-uniform_s1_20261126-002923",
+   "val": 0.6575,
+   "val_fail": NaN
+  },
+  {
+   "seed": 2,
+   "run": "D:\\Sim2Real2Sim Failure log and recovery\\so101-rl-1\\lift_and_place\\runs\\robustbc_loop_20261126-000850-uniform_s2_20261126-005046",
+   "val": 0.6575,
+   "val_fail": NaN
+  }
+ ],
+ "best": {
+  "seed": 0,
+  "run": "D:\\Sim2Real2Sim Failure log and recovery\\so101-rl-1\\lift_and_place\\runs\\robustbc_loop_20261126-000850-uniform_s0_20261126-001138",
+  "val": 0.6725,
+  "val_fail": NaN
+ },
+ "current_policy": {
+  "val": 0.6575,
+  "val_fail": NaN
+ }
+}
