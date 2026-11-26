@@ -1160,10 +1160,12 @@ def main():
     parser.add_argument("--marker-id", type=int, default=0, help="with --mount-cal: ArUco id (0: aruco.png; 1: the rack's 4 cm marker, which works as well in the offline test)")
     parser.add_argument("--live", metavar="DIR", help="write live state / camera frames here for wizard.py")
     parser.add_argument("--session", default=time.strftime("%Y%m%d"), help="lab session name for trials.csv (default: today's date)")
-    parser.add_argument("--sim-servo", choices=("fitted", "ideal"), default="fitted",
-                        help="sim arm (preview, --sim, --dry-run): fitted = its servos lag and sag like the real ones "
-                             "(servo_fit.json, failure_loop/fit_servo.py; fitted at --p-gain 16 and the default torque); "
-                             "ideal = MuJoCo's servos, which reach each target within a step (before 2026-11-21)")
+    # default ideal (2026-11-25): with the fitted servos (Nov 12-19 fit) the preview turned away a scene the real arm
+    # had placed that day (24.3 fwd 8.6 right: fitted 0/3, ideal 3/3). Replays (failure_loop/replay.py) keep fitted.
+    parser.add_argument("--sim-servo", choices=("fitted", "ideal"), default="ideal",
+                        help="sim arm (preview, --sim, --dry-run): ideal = MuJoCo's servos, which reach each target "
+                             "within a step; fitted = its servos lag and sag like the real ones (servo_fit.json, "
+                             "failure_loop/fit_servo.py; fitted at --p-gain 16 and the default torque; refit it first)")
     args = parser.parse_args()
     global LIVE_DIR
     if args.live:
@@ -1215,8 +1217,10 @@ def main():
               "cap_to_slot_cm", "label", "success", "note",
               "run_type", "ended", "reason", "sim_preview", "preview_label", "preview_flags", "grasp_hold_steps",
               "steps_run", "label_version", "options", "session_id",
-              # --gripper-check (2026-11-25): which checks read the wrist board (grasp / release), and how far each
-              # moved its target (cm; the hand corrections when none was read) and the tip heights it set
+              # --gripper-check (2026-11-25): which checks read the wrist board (grasp / release), how far the aim
+              # ended up from the camera's vial / slot (cm; the hand corrections when none was read) and the tip
+              # heights it set. The aim shift includes the move onto the rack marker's height, so it can differ from
+              # the "vial moved ..." the check prints (that one is measured after that move)
               "check_read", "check_vial_fwd_cm", "check_vial_left_cm", "check_slot_fwd_cm", "check_slot_left_cm",
               "check_dz_mat_cm", "check_dz_rack_cm"]
     check_cols = {}                            # this attempt's --gripper-check columns (empty without the check)
