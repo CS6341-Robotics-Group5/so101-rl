@@ -155,29 +155,59 @@ HELD_JAW_SHIFT = 0.11
 AFTER_RELEASE = 60                     # steps run after letting go (the arm lifts clear by ~+60; at ~+80 it re-closes)
 
 
+def load_tip_error(path=os.path.join(HERE, "tip_error.json")):
+    """(a, b, z_range) from failure_loop/fit_tip_error.py for PlaceSimArm(tip_error=...), or None if not fitted."""
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        model = json.load(f)
+    return np.array(model["a"]), np.array(model["b"]), tuple(model["z_range"])
+
+
 class PlaceSimArm:
     """PlaceEnv's scene (vial + rack) behind real.py's arm interface."""
     realtime = False                   # run as fast as possible: no need to wait 1/60 s per step in sim
 
-    def __init__(self, seed, scene_config=None, servo=None):
+    def __init__(self, seed, scene_config=None, servo=None, tip_error=None):
         """A fresh PlaceEnv scene for `seed` (vial, rack, target slot); the arm starts near HOME. scene_config:
         replaces parts of it (PlaceEnv.reset), e.g. the vial and rack the camera found (--dry-run). servo: (lag,
         bias) for the 5 arm joints (tracked_place.load_servo_fit()) to make the sim servos as slow as the real
-        ones; None = MuJoCo's servos, which reach each target within a step."""
+        ones; None = MuJoCo's servos, which reach each target within a step. tip_error: load_tip_error()'s (a, b,
+        z_range): the arm reports angles whose tip is a + b * height away from its true tip, as the real servos do
+        (2026-11-25: 2-4 cm near the mat, ~1 cm at 9 cm); None = exact."""
         self.env = PlaceEnv()
         self.env.reset(seed=seed, options={"scene": scene_config})
         self.m, self.d = self.env.model, self.env.data   # MuJoCo model (fixed description) and data (current state)
         self.servo, self.reached = servo, None           # reached: where the real servos would be heading (servo model)
+        self.tip_error, self.kin, self.dq = tip_error, (real.Kin() if tip_error is not None else None), np.zeros(6)
+
+    def _belief_offset(self):
+        """Joint offset dq (pan, lift, elbow) such that the tip of (true angles + dq) sits where the tip error says the
+        servos believe it is: true tip + a + b * true height. A few Gauss-Newton steps from the last step's dq."""
+        q = self.d.qpos[self.env.qadr].copy()
+        tip = self.kin(q)[0]
+        a, b, z_range = self.tip_error
+        goal = tip + a + b * np.clip(tip[2], *z_range)   # constant outside the measured heights
+        dq = self.dq.copy()
+        for _ in range(3):
+            here = self.kin(q + dq)[0]
+            J = np.column_stack([(self.kin(q + dq + 1e-4 * np.eye(6)[j])[0] - here) / 1e-4 for j in range(3)])
+            dq[:3] += np.linalg.lstsq(J, goal - here, rcond=None)[0]
+        self.dq = dq
+        return dq
 
     def read(self):
-        """The 6 joint angles (rad), rounded to encoder ticks like the real servos' 12-bit readings."""
-        return np.round(self.d.qpos[self.env.qadr] / TICK) * TICK
+        """The 6 joint angles (rad), rounded to encoder ticks like the real servos' 12-bit readings (with a tip error:
+        the angles the servos would report, not the true ones)."""
+        q = self.d.qpos[self.env.qadr] + (self._belief_offset() if self.tip_error is not None else 0)
+        return np.round(q / TICK) * TICK
 
     def write(self, target):
         """Set the 6 joint targets and advance the physics by one policy step (1/60 s, longer if real.SPEED < 1).
         With a servo model, each arm joint is steered only part of the way (lag) toward its target, offset by the
-        real joint's sag (bias), as failure_loop/fit_servo.py measured on the real arm; the jaw is unchanged."""
-        ctrl = np.array(target, float)
+        real joint's sag (bias), as failure_loop/fit_servo.py measured on the real arm; the jaw is unchanged.
+        With a tip error, targets are in the servos' believed angles: the true joints go to target - dq."""
+        ctrl = np.array(target, float) - self.dq
         if self.servo is not None:
             lag, bias = self.servo
             if self.reached is None:                     # first write: start from where the arm is

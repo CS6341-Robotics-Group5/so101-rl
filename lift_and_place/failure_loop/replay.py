@@ -57,14 +57,14 @@ def replay_one(job):
     """One sim episode: (placed, label, audit flags, step log). job = (row, policy folder, estimate shift (dx, dy,
     dyaw) or None for the exact replay, servo model or None). The true scene is always the logged one; only the policy's
     vial estimate moves."""
-    row, folder, shift, servo = job
+    row, folder, shift, servo, tip_error = job
     if folder not in _POLICY:
         _POLICY[folder] = load_policy(folder)
     vial_pos, axis, corner, yaw = scene_of(row)
     slot = int(row["slot"])
     sim = PlaceSimArm(20_000 + int(row["episode"]), {
         "vial_pos": np.array([*vial_pos[:2], scene.MAT_TOP + 0.02]), "vial_quat": lying_quat(np.arctan2(axis[1], axis[0])),
-        "rack_pos": corner, "rack_yaw": yaw, "slot": slot}, servo=servo)
+        "rack_pos": corner, "rack_yaw": yaw, "slot": slot}, servo=servo, tip_error=tip_error)
     real.start_at(sim, np.r_[real.PARK[:5], 0.0])        # the live preview starts where the real arm is: parked
     arm = real.Audit(sim, "lab_follower")
     real.swing(arm, [*real.HOME[:5], 0.0])
@@ -90,6 +90,11 @@ def main():
     parser.add_argument("--servo", choices=("fitted", "ideal"), default="fitted",
                         help="fitted: sim servos as slow as the real ones (servo_fit.json, failure_loop/fit_servo.py); "
                              "ideal: MuJoCo's servos (the replays before 2026-11-21 22:00)")
+    parser.add_argument("--tip-error", action="store_true",
+                        help="the sim arm carries the real arm's measured tip error (tip_error.json, "
+                             "failure_loop/fit_tip_error.py). Written to the *_tip columns (sim_preview_tip, "
+                             "preview_label_tip, preview_flags_tip, preview_source_tip, sim_near_tip) and "
+                             "epNNN_replay_tip.npz, beside the plain replay's")
     parser.add_argument("--policy-since", default="20261116-082103",
                         help="runs in folders older than this (YYYYMMDD-HHMMSS) used another policy; default: the "
                              "commit that installed the current policy-slow (615d243, 2026-11-16 08:21)")
@@ -99,7 +104,13 @@ def main():
     servo = load_servo_fit() if args.servo == "fitted" else None
     if args.servo == "fitted" and servo is None:
         sys.exit("no servo_fit.json: run failure_loop/fit_servo.py first, or use --servo ideal")
-    source = f"replay {time.strftime('%Y-%m-%d')} {args.policy}, servo {args.servo}"
+    tip_error = real_place.load_tip_error() if args.tip_error else None
+    if args.tip_error and tip_error is None:
+        sys.exit("no tip_error.json: run failure_loop/fit_tip_error.py first")
+    suffix = "_tip" if args.tip_error else ""             # the plain replay's columns stay as they are
+    columns = [c + suffix for c in REPLAY_COLUMNS]
+    source = (f"replay {time.strftime('%Y-%m-%d')} {args.policy}, servo {args.servo}"
+              + (", tip error (tip_error.json)" if args.tip_error else ""))
     rng = np.random.default_rng(args.seed)
 
     todo = []                                             # (csv path, row index, parsed row)
@@ -115,7 +126,7 @@ def main():
         with open(path) as f:
             reader = csv.DictReader(f)
             fields, rows = reader.fieldnames, list(reader)
-        tables[path] = (fields + [c for c in REPLAY_COLUMNS if c not in fields], rows)
+        tables[path] = (fields + [c for c in columns if c not in fields], rows)
         for i, row in enumerate(rows):
             if row.get("run_type") != "attempt" or row.get("ended") != "completed":
                 continue
@@ -124,9 +135,9 @@ def main():
             todo.append((path, i, parsed))
     jobs = []
     for path, i, row in todo:
-        jobs.append((row, folder, None, servo))
+        jobs.append((row, folder, None, servo, tip_error))
         for _ in range(args.near):
-            jobs.append((row, folder, (*rng.normal(0, DETECT_POS, 2), rng.normal(0, DETECT_YAW)), servo))
+            jobs.append((row, folder, (*rng.normal(0, DETECT_POS, 2), rng.normal(0, DETECT_YAW)), servo, tip_error))
     print(f"{len(todo)} attempts, {len(jobs)} sim episodes on {args.workers} workers ...", flush=True)
     with Pool(args.workers) as pool:
         results = pool.map(replay_one, jobs, chunksize=1)
@@ -136,16 +147,17 @@ def main():
         exact, near = results[k * per], results[k * per + 1:(k + 1) * per]
         placed, what, flags, log = exact
         run = os.path.dirname(path)
-        np.savez(os.path.join(run, f"ep{int(row['episode']):03d}_replay.npz"), **log)
+        np.savez(os.path.join(run, f"ep{int(row['episode']):03d}_replay{suffix}.npz"), **log)
         other = os.path.basename(run)[:15] < args.policy_since   # run folders are named YYYYMMDD-HHMMSS
         out = tables[path][1][i]
-        out.update(sim_preview="placed" if placed and not flags else "fails", preview_label=what,
-                   preview_flags=";".join(flags),
-                   preview_source=source + (" (run used another policy)" if other else ""),
-                   sim_near=f"{sum(r[0] and not r[2] for r in near)}/{len(near)}" if near else "")
-        print(f"  {os.path.basename(run)} ep {row['episode']}: real {row['label']:12s} | sim {out['sim_preview']:6s}"
-              f" ({what}{'; audit: ' + ', '.join(flags) if flags else ''}) | near {out['sim_near'] or '-'}"
-              f"{'  [other policy]' if 'another' in out['preview_source'] else ''}")
+        result = dict(sim_preview="placed" if placed and not flags else "fails", preview_label=what,
+                      preview_flags=";".join(flags),
+                      preview_source=source + (" (run used another policy)" if other else ""),
+                      sim_near=f"{sum(r[0] and not r[2] for r in near)}/{len(near)}" if near else "")
+        out.update({key + suffix: value for key, value in result.items()})
+        print(f"  {os.path.basename(run)} ep {row['episode']}: real {row['label']:12s} | sim {result['sim_preview']:6s}"
+              f" ({what}{'; audit: ' + ', '.join(flags) if flags else ''}) | near {result['sim_near'] or '-'}"
+              f"{'  [other policy]' if other else ''}")
     for path, (fields, rows) in tables.items():
         with open(path, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=fields)
