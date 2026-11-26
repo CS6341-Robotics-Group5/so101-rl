@@ -19,6 +19,11 @@ Key ideas for a newcomer:
   sim) converts between them.
 - Why vary a failure instead of replaying it exactly: the camera's reading is a few mm off, and one exact pose would
   teach the policy one exact pose. Variations cover the area around it.
+- Not every failure belongs here (2026-11-21). read_trials keeps completed attempts only (no short tests, skips or
+  guard stops) and triage() sorts each failure by how the sim does on the same scene: a scene the sim also fails is
+  a policy weakness; a scene the sim places is a sim-to-real gap, which more training in that same sim can't fix; a
+  scene the sim places only sometimes is borderline. failure_loop/relabel.py brings old logs up to the current label
+  rule (trials_v2.csv); failure_loop/replay.py adds the sim result (10 nudged replays) to logs that lack it.
 """
 import argparse
 import csv
@@ -44,20 +49,70 @@ JITTER = {"vial": 0.01, "vial_yaw": np.radians(10), "rack": 0.005, "rack_yaw": n
 SIM_FAIL_SEEDS = 500_000               # scenes for --from-sim (not training, test, validation or demo scenes)
 
 
+SCENE_COLUMNS = ("vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm", "rack_deg")
+
+
+# Triage by the nudged replays (replay.py's sim_near, "k/N" placed) when a row has them: one replay of a scene is
+# close to a coin flip when the scene sits near the policy's edge (2026-11-21: most logged failures placed 3-7 of
+# 10). Placed share at or below NEAR_WEAK -> policy weakness, at or above NEAR_GAP -> sim gap, in between -> borderline.
+NEAR_WEAK, NEAR_GAP = 0.2, 0.8
+
+
+def near_share(text):
+    """sim_near "k/N" -> k / N, or None when the row has no nudged replays."""
+    try:
+        placed, runs = (int(part) for part in str(text).split("/"))
+    except ValueError:
+        return None
+    return placed / runs if runs else None
+
+
+def triage(row):
+    """Where a failed attempt belongs (Fail2Progress's split): the sim fails the same scene too -> "policy weakness"
+    (more training scenes like it can help: condition C); the sim places it -> "sim gap" (the simulator is wrong
+    there, so more of those scenes can't help: fix the sim instead).
+    With nudged replays (sim_near, replay.py): 0-2 of 10 placed -> policy weakness, 8-10 of 10 -> sim gap, 3-7 ->
+    "borderline" (the scene is on the policy's edge in sim; one replay can't say which). Without them, the single
+    preview decides (sim_preview, as real_place.py logs it live). Rows logged from the sim itself (fail2sim
+    --from-sim, condition B) are "sim failure"; rows with neither (before 2026-11-21, not replayed) are "unknown"."""
+    if row["success"]:
+        return "placed"
+    if row.get("note") == "sim" or row.get("run_type") == "sim":
+        return "sim failure"
+    share = near_share(row.get("sim_near", ""))
+    if share is not None:
+        if share <= NEAR_WEAK + 1e-9:
+            return "policy weakness"
+        return "sim gap" if share >= NEAR_GAP - 1e-9 else "borderline"
+    return {"fails": "policy weakness", "placed": "sim gap"}.get(row.get("sim_preview", ""), "unknown")
+
+
 def read_trials(paths):
-    """Rows of trials.csv files (paths: run folders or csv files), with numbers parsed."""
+    """Rows of trials.csv files (paths: run folders or csv files), with numbers parsed and a "triage" field. In a run
+    folder, trials_v2.csv (failure_loop/relabel.py: current labels, short tests marked) is read when it exists.
+    Kept: completed attempts with a full scene. Dropped: short tests (--stop-after), skipped attempts, guard stops and
+    crashes; those rows exist so the counts add up, but they say nothing about which scenes are hard."""
     rows = []
     for path in paths:
-        csv_path = os.path.join(path, "trials.csv") if os.path.isdir(path) else path
+        if os.path.isdir(path):
+            v2 = os.path.join(path, "trials_v2.csv")
+            csv_path = v2 if os.path.exists(v2) else os.path.join(path, "trials.csv")
+        else:
+            csv_path = path
         with open(csv_path) as csv_file:
             for row in csv.DictReader(csv_file):    # one dict per attempt, every value still a string
                 if "rack_fwd_cm" not in row:        # logs from before the rack was detected can't be rebuilt
                     continue
+                if row.get("run_type", "attempt") not in ("attempt", "sim") or row.get("ended", "completed") != "completed":
+                    continue
+                if any(row[key] in ("", "nan") for key in SCENE_COLUMNS):
+                    continue
                 # keep every column, add the run folder's name, and turn the numeric columns into numbers
-                rows.append({**row, "run": os.path.basename(os.path.dirname(csv_path)), "success": int(row["success"]),
-                             **{key: float(row[key]) for key in ("vial_fwd_cm", "vial_left_cm", "cap_deg",
-                                                                 "rack_fwd_cm", "rack_left_cm", "rack_deg")},
-                             "slot": int(row["slot"])})
+                parsed = {**row, "run": os.path.basename(os.path.dirname(os.path.abspath(csv_path))),
+                          "success": int(row["success"]), **{key: float(row[key]) for key in SCENE_COLUMNS},
+                          "slot": int(row["slot"])}
+                parsed["triage"] = triage(parsed)
+                rows.append(parsed)
     return rows
 
 
@@ -139,7 +194,7 @@ def sim_trials(n, folder="policy-slow", out=None):
     with open(os.path.join(out, "trials.csv"), "w", newline="") as csv_file:
         writer = csv.writer(csv_file)
         writer.writerow(["episode", "slot", "vial_fwd_cm", "vial_left_cm", "cap_deg", "rack_fwd_cm", "rack_left_cm",
-                         "rack_deg", "cap_to_slot_cm", "label", "success", "note"])
+                         "rack_deg", "cap_to_slot_cm", "label", "success", "note"])   # note "sim": triage() reads it
         # run_episode returns (placed, tracker error, outcome label, the scene as set up)
         for episode, (placed, _, outcome, layout) in enumerate(results):
             # back to the log's frame: metres from the world origin -> cm from the arm's base
@@ -157,9 +212,13 @@ def summary(rows):
     outcome_counts = {}
     for row in rows:
         outcome_counts[row["label"]] = outcome_counts.get(row["label"], 0) + 1
+    triage_counts = {}
+    for row in failed_rows:
+        triage_counts[row["triage"]] = triage_counts.get(row["triage"], 0) + 1
     print(f"{len(rows)} attempts, {len(rows) - len(failed_rows)} placed. Outcomes: {outcome_counts}")
+    print(f"Failures by triage: {triage_counts} (loop.py uses policy weaknesses and sim failures by default)")
     for row in failed_rows[:20]:                      # at most 20 lines, so a big log stays readable
-        print(f"  {row['run']} ep {row['episode']}: {row['label']:13s} vial {row['vial_fwd_cm']:.1f} fwd "
+        print(f"  {row['run']} ep {row['episode']}: {row['label']:13s} [{row['triage']}] vial {row['vial_fwd_cm']:.1f} fwd "
               f"{row['vial_left_cm']:.1f} left, cap {row['cap_deg']:.0f} deg; rack {row['rack_fwd_cm']:.1f}/"
               f"{row['rack_left_cm']:.1f}; slot {row['slot']}")
 

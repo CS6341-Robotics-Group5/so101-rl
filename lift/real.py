@@ -35,9 +35,19 @@ import csv
 import json
 import os
 import sys
-import termios
 import threading
 import time
+
+try:
+    import termios                     # macOS / Linux: tcflush drops keys typed while the arm was moving
+except ImportError:                    # Windows has no termios: the same flush through the console's key buffer
+    import msvcrt
+    import types
+
+    def _flush_keys(_stream, _queue):
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    termios = types.SimpleNamespace(tcflush=_flush_keys, TCIFLUSH=0)
 
 import mujoco
 import numpy as np
@@ -199,6 +209,14 @@ class RealArm:
         self.robot = SO101Follower(SO101FollowerConfig(port=port, id=robot_id, use_degrees=True,
                                                        disable_torque_on_disconnect=False,
                                                        position_p_coefficient=p_gain))
+        # connect() ends by switching torque on, and a servo with torque on drives to its goal register. That register
+        # can be stale: 0 after power-up (read on follower 1, 2026-11-25: the elbow's limit is 195 deg from 0), or an
+        # old command after the arm was moved limp. So first set every goal to where the servo is. Writing a goal
+        # switches that servo's torque on (seen on follower 1), so from here each joint holds exactly where it was.
+        bus = self.robot.bus
+        bus.connect()
+        bus.sync_write("Goal_Position", bus.sync_read("Present_Position", normalize=False), normalize=False)
+        bus.disconnect(disable_torque=False)
         self.robot.connect(calibrate=False)        # torque on: the arm holds where it is
         if not self.robot.is_calibrated:
             raise SystemExit(f"no LeRobot calibration for id '{robot_id}': run lerobot-calibrate first")
@@ -664,6 +682,7 @@ def vial_from_args(args, arm, cam_state):
         cam = cam_state["cam"]
     found = vision.detect_vial(img, cam)             # (pos, axis, debug info) or None
     cam_state["frame"] = img
+    cam_state["vial_info"] = None if found is None else found[2]   # top-down map, blob size, cap cue (for the log)
     if found is None:
         return None
     return found[0], found[1]

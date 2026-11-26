@@ -12,7 +12,10 @@ wall.jpg, wrist.jpg and phase.txt there and the page polls them."""
 import json
 import re
 import os
-import pty
+try:
+    import pty                           # runs from the page need a pseudo-terminal (macOS / Linux)
+except ImportError:                      # Windows: the wizard still serves the camera, rack and corner-drag steps;
+    pty = None                           # start real runs from a terminal instead
 import shutil
 import signal
 import subprocess
@@ -161,7 +164,9 @@ SAFE_ARG = re.compile(r"^[\w./:+-]+$")
 def start(args):
     if running():
         return "a run is already going"
-    with LOCK:                                   # let go of the cameras before the run opens them
+    if pty is None:
+        return "runs can't start from the page on Windows: run real_place.py in a terminal (close the wizard first)"
+    with LOCK:                                 # let go of the cameras before the run opens them
         CAMS["pause"] = True
         release_cams()
     time.sleep(0.5)                              # macOS takes a moment to hand a camera over

@@ -226,10 +226,13 @@ def detect_vial(img, cam, z=LYING_Z):
     eigenvalues, eigenvectors = np.linalg.eigh(np.cov((pixels - centre).T))
     long_axis = eigenvectors[:, 1]                            # long axis (pixels)
     on_vial = None if marks is None or marks.dtype != bool else marks & (labels == best)
+    # cue: what told the cap end apart, for the log (the centre's CAP_SHIFT was measured on the blue-cap vial)
     if best_cap >= 30:
+        cue = "blue cap"
         cap_rows, cap_cols = np.nonzero(cap & (labels == best))
         cap_side = (np.array([cap_cols.mean(), cap_rows.mean()]) - centre) @ long_axis
     elif on_vial is not None and np.count_nonzero(on_vial) > 20:   # the cap markers sit on the cap end
+        cue = "cap markers"
         cap_rows, cap_cols = np.nonzero(on_vial)
         cap_side = (np.array([cap_cols.mean(), cap_rows.mean()]) - centre) @ long_axis
     else:   # no blue cap (wrapped in an ArUco strip): the cap end is the one with black marker squares inside the
@@ -243,6 +246,7 @@ def detect_vial(img, cam, z=LYING_Z):
         dark = hsv[..., 2].reshape(-1) < 70
         inside = (across < 12) & (np.abs(along) < half)                                # 12 mm: within the body's radius
         cap_side = np.count_nonzero(dark & inside & (along > half / 2)) - np.count_nonzero(dark & inside & (along < -half / 2))
+        cue = "dark squares"
     if cap_side < 0:
         long_axis = -long_axis                                # point it at the cap
     x, y, _ = TOP @ [*centre, 1]                              # top-down pixel -> robot-frame metres
@@ -253,7 +257,8 @@ def detect_vial(img, cam, z=LYING_Z):
     length, width = 4 * np.sqrt(eigenvalues[1]) * MM * 1000, 4 * np.sqrt(eigenvalues[0]) * MM * 1000
     cv2.line(debug, tuple(int(c) for c in centre), tuple(int(c) for c in centre + 60 * long_axis), (0, 0, 255), 2)
     cv2.circle(debug, tuple(int(c) for c in centre), 4, (0, 0, 255), -1)
-    return np.array([x, y, z]), np.array([*axis, 0.0]), {"debug": debug, "length_mm": length, "width_mm": width}
+    return np.array([x, y, z]), np.array([*axis, 0.0]), {"debug": debug, "length_mm": length, "width_mm": width,
+                                                         "cue": cue}
 
 
 # ---------- calibration ----------
