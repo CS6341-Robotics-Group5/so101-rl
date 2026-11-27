@@ -679,3 +679,98 @@ with one.
 the grasp correction varies. (2) Rack marker reprinted with a white margin. (3) The structural fix for (1): measure
 the grasp error instead of tuning it, either a last wrist look with jaws and vial in one image, or marker shells on
 the links (FidEx, `cameronosmith/FiducialExoskeletons`) so the wall camera measures the arm's real joint angles.
+
+## Session 16 · 2026-11-23 · FidEx shells, gripper check, first placed with it
+
+**Setup.** FidEx shells on the wrist (`4_wrist_roll`, ids 100–108, faces the robot's left) and the fixed jaw (ids
+109–117, never seen by the wall camera). Wall camera re-aimed; lens calibrated at 1280×720 (`lift/wall_720.json`,
+0.63 px rms; the 640×480 mode crops the 16:9 sensor, so scaling the old file was wrong).
+
+**Gripper check (`--gripper-check`).** Before the grasp and before the release the arm stops 2.5 cm above the spot
+(5 cm put the board off the top of the view). The wall camera reads the wrist board (≥ 4 markers, ≤ 2 px) and
+sets new target = believed tip + (target − seen tip). Only the wrist roll lies between board and tip, so the first
+four joints' errors drop out. Corrections over 4 cm (`CHECK_MAX`) are thrown out as bad readings.
+
+**Runs (`real_runs/20261123-14*`–`16*`): 1 placed** (154433: release check 9 markers, 1.0 px, slot moved +1.4 fwd
+−2.2 left). 4 not in slot, 4 cut short by servo bus errors, the rest skipped by the sim preview (rack too close) or no
+vial found. Between 154433 and 160238 the wall camera turned ~15° (tip height −4 cm), so every later check was over
+4 cm and rejected. FidEx touch check: vision 1.4–2.2 cm vs servos 1.0–2.4 cm, with a steady +2 cm left bias from the
+camera calibration.
+
+## Session 17 · 2026-11-25 · camera on a stand, 2/3 placed, then 0/7 after a power-cycle
+
+**Setup.** Wall camera on a locked clamp stand (robot's left, whole mat in view), fresh corner-drag
+(`lift/camera.json`). Plain blue-cap vial. Handoff for teammates: [lift_and_place/HANDOFF.md](../lift_and_place/HANDOFF.md).
+
+**Runs with the check on, good setup: 4 of 6 placed** (Mac `20261125-173604` 2/3; Windows laptop: `180042` and `180550`
+both placed, run by Yusuf; `183316` not in slot). Every check read 8–9 markers at ~1 px. Corrections steady: vial ≈ +0.5–2 fwd, slot ≈ +2–3 fwd,
+sideways under 1 cm. Misses: rack corner at 12.7 cm (too close); tube swung in the jaws and hit the rack.
+
+**Then 0 of 9** (teammate's PR #1 has the details):
+- Marked vial (cap wrapped in the marker strip): 0/2, missed grasps at the cap end. Suspected: `CAP_SHIFT` was
+  measured on the blue cap. Vials were also 23–26 cm out.
+- After a servo bus drop in `191534` and a power-cycle: the grasp check's **sideways** correction jumped from
+  −0.6…−1.0 to −2.7…−3.6 cm and stayed there; forward unchanged. The release corrections passed 4 cm and were
+  thrown out, so releases ran uncorrected. Wall frames before/after, aligned on the mat: the camera moved 1.6 px,
+  but the **parked arm sits a few degrees turned**. Same park command, different pointing: the base turned on the
+  table, or the turntable (shoulder pan) servo horn slipped, likely when the arm dropped during the bus fault.
+  The corner-drag can't see this (it measures the camera against the mat, not the robot).
+- Runs with the check off missed the vial sideways.
+
+**Teammate's triage (PR #1).** Every real attempt replayed in sim. With a fitted tip-error model (believed − true
+tip ≈ 2–3 cm, growing with height; `failure_loop/fit_tip_error.py`), sim predicts 35 of 49 real outcomes (15
+without). Open: real failures are mostly missed grasps; the tip-error replays mostly grasp and then miss the slot.
+
+**Added (not yet on the arm).** Table board (`lift/table_board.png`, ids 2–5): recorded once with `vision.py table`,
+then every wall frame solves the camera's pose from it. Synthetic test: 2–3 mm, also with the camera turned 10°.
+Placement zones for vial and rack: `lift_and_place/placement_zones.png`.
+
+## To do (Yusuf), from 2026-11-25
+
+Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.
+
+1. **Why the evening runs failed.** Check the base clamp and the shoulder-pan horn screw; tape the base's outline on
+   the table. One attempt: sideways correction should be back under ~1 cm. No re-calibration: Omar's camera-based
+   touch fit (`lift/touch_cam.py`) barely helped (2.8 → 2.4 cm rms), and the continuous check (item 3) absorbs a
+   steady offset anyway.
+2. **Print and fit.** Reprint the snapped right-side shell if wanted (the gripper check only needs the left-facing
+   wrist board). Print the base board too, as a backup for item 4.
+3. **Continuous gripper check, no pauses.** Read the wrist board on every wall frame while the arm moves (FidEx is
+   per-frame too), smooth the correction over a few frames, and feed the corrected vial / slot to the policy each
+   step. Replaces both stops and the hard 4 cm cutoff (a correction that grows steadily across many frames is
+   trustworthy; one frame jumping is not). To handle: board visibility during the carry (the wrist rolls), frame /
+   joint-reading timing, smoothing so the policy's target doesn't jump. Build and test in sim first. Once it works
+   on the arm, **remove the stop-above-grasp and stop-above-release checks** (keep them behind a flag as a fallback).
+   Why it works: [the arm's own map](https://claude.ai/artifact/PHbeCyN6Hv8U22zpYwQYsg) (the policy gets the vial
+   relative to the tip the camera sees, in the arm's own believed coordinates, so the servo error cancels).
+4. **No calibration by hand: delete `real.py touch`.** The camera estimates its own pose from the wrist board each
+   run (via the servos, so ~2 cm rough); the tip-vs-target measurement removes that error, so no corner-drag. Try
+   this first; a board fixed to the robot's base (same code as the table board, printed as a backup) is the
+   fallback if the first guesses are too rough. Either way, the goal is that touch calibration is never needed:
+   once this works on the arm, **remove `real.py touch` and its tape-measured spots completely** (and the hand
+   corrections `--tip-dz` / `--vial-shift` that only existed to patch its error). Merge so the team gets it.
+   **End goal: no `real.py` at all.** Nobody should need `zero`, `touch` or any other `real.py` command. Its
+   runtime parts that place still uses (arm connection, speed / torque limits, self-collision guard, current and
+   temperature watch) move into the place runner or a small arm module; then delete `real.py` and every reference
+   to it (READMEs, HANDOFF.md, wizard, scripts) so nobody follows the old calibration path by mistake.
+5. **Wizard: wipe it down to the easy way** once 3 and 4 work. Remove the mat corner-drag, the wrist-camera steps
+   (vial look, rack look, wrist-only, mount calibration), touch / teach / taught-slot steps and the hand
+   corrections. Keep: setup checklist, place the vial and rack (show the zones), one calibration step (the camera
+   finds itself from the board), run with the continuous check, label the result.
+6. **4 vials.** The policy already handles slots 0–3 (`--slot`). Needed: detect several vials (pick one, mask the
+   rest; YOLO fits here), all 4 slots within 22–31 cm, and sim scenes with vials already in the rack / on the mat
+   as obstacles, then retrain.
+7. **Failure tracking → better policy.** Build on PR #1's logging and triage (rows for every attempt, missed-grasp
+   detection, sim replays) rather than redoing it.
+
+**Training: what needs it and what doesn't.**
+- *Placing from more spots:* no retraining. `policy-slow` was trained with the vial anywhere within 26 cm and the
+  rack anywhere with slot 0 22–31 cm out; the real misses are aim errors. Slots closer than 22 cm fail because the
+  script folds the arm (0–30 % in sim): that needs a better script, then a new copy.
+- *Continuous check:* try without retraining (the copy was recorded with tracker noise). If the policy reacts badly
+  to its target drifting mid-motion, re-record the demos with the target nudged during the episode and re-copy.
+- *4 vials:* needs retraining: sim scenes with vials already standing in the rack and others still on the mat, a
+  script that avoids them, new demos, a new copy. Plus multi-vial detection (YOLO fits here).
+- *Failure-guided loop (teammate):* conditions A/B/C re-copy the policy with extra demos around logged failures,
+  now with the arm's tip error in the sim (`failure_loop/`).
+
