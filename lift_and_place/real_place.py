@@ -7,6 +7,7 @@
     uv run python real_place.py --port PORT --teach                       # hand-guide the arm to slot 0 once, record it
     uv run python real_place.py --port PORT --camera 0 --taught           # slot from the taught pose, not the camera
     uv run python real_place.py --port PORT --camera 0 --gripper-check    # wall camera measures tip vs vial / slot first
+    uv run python real_place.py --port PORT --camera 0 --gripper-check --camera-from-arm   # + no corner-drag needed
 
 Taught slot (2026-11-18): with the rack fixed to the arm's base, the slot is a pose, not a camera reading. The policy
 is told the slot is where the arm *believes* its jaws were when they held a vial standing in it, so a constant
@@ -965,7 +966,7 @@ def gripper_check(arm, q, name, cam_state, intrinsics=None, save=None):
         return None
     if save:
         cv2.imwrite(save, frames[-1][0])
-    cam = fidex.wall_camera(CHECK_RES, intrinsics, frames[-1][0])   # pose from the table board when seen
+    cam = fidex.wall_camera(CHECK_RES, intrinsics, frames[-1][0], cam_state.get("pose"))   # table board when seen
     seen = [(seen_tip(img, joints, cam), joints) for img, joints in frames]
     print(f"  gripper check above the {name}: {seen[-1][0][1]}")
     tips = [(tip, joints) for (tip, _), joints in seen if tip is not None]
@@ -974,6 +975,62 @@ def gripper_check(arm, q, name, cam_state, intrinsics=None, save=None):
             if planes else None,
             "tip": (np.median([t for t, _ in tips], axis=0), real.Kin()(np.median([j for _, j in tips], axis=0))[0])
             if tips else None}
+
+
+CAM_ARM_JSON = os.path.join(HERE, "..", "lift", "camera_arm.json")   # the pose camera_from_arm last solved
+
+
+def use_pose(cam_state, camera, R, t):
+    """Set the wall camera's pose for the vial / rack finding ("cam", 640x480) and the gripper check ("pose")."""
+    if "cap" not in cam_state:
+        cam_state["cap"], cam_state["cam"] = vision.open_camera(int(camera)), vision.load_camera()
+    cam_state["pose"] = (np.asarray(R), np.asarray(t))
+    cam_state["cam"] = {**cam_state["cam"], "R": np.asarray(R), "t": np.asarray(t)}
+
+
+def saved_pose(cam_state, camera):
+    """The pose camera_from_arm saved on an earlier run (camera_arm.json), if any; the log column."""
+    if not os.path.exists(CAM_ARM_JSON):
+        return {}
+    with open(CAM_ARM_JSON) as file:
+        saved = json.load(file)
+    use_pose(cam_state, camera, saved["R"], saved["t"])
+    print(f"  camera pose: saved from the arm on {saved['when']} (moved the camera? run with --camera-from-arm)")
+    return {"cam_from_arm": f"saved {saved['when']}"}
+
+
+def camera_from_arm(arm, cam_state, camera, intrinsics=None, save=None):
+    """--camera-from-arm: the wall camera's pose from the gripper boards at fidex.SHOW_POSES (no corner-drag), saved to
+    camera_arm.json so later runs reuse it (saved_pose). camera.json then only gives the lens. ~2 cm rough (the servos'
+    error); the gripper check cancels that. Returns the log columns."""
+    if "cap" not in cam_state:
+        cam_state["cap"], cam_state["cam"] = vision.open_camera(int(camera)), vision.load_camera()
+    if not _RIG:
+        _RIG.update(fidex.make_rig())
+    live("phase.txt", "camera from the arm: showing the gripper boards")
+    frames = []
+    for k, q in enumerate(fidex.SHOW_POSES):
+        real.swing(arm, [*q, arm.read()[5]])
+        time.sleep(0.5)                                  # still: sharp frames
+        got = grab_check(cam_state["cap"], arm, 1)
+        if got:
+            frames += got
+            if save and k == 0:
+                vision.cv2.imwrite(save, got[0][0])
+    real.to_park(arm)
+    got = fidex.camera_from_arm(frames, fidex.wall_camera(CHECK_RES, intrinsics), _RIG)
+    if got is None:
+        print("  camera from the arm: too few gripper markers seen, camera.json's pose used")
+        return {"cam_from_arm": "not solved"}
+    cam, rms, n = got
+    dist, ang = fidex.camera_difference(cam, vision.load_camera())
+    print(f"  camera from the arm: {n} markers over {len(frames)} poses, {rms:.1f} px rms; "
+          f"{dist:.1f} cm / {ang:.1f} deg from camera.json")
+    use_pose(cam_state, camera, cam["R"], cam["t"])
+    with open(CAM_ARM_JSON, "w") as file:
+        json.dump({"R": np.asarray(cam["R"]).tolist(), "t": np.ravel(cam["t"]).tolist(),
+                   "when": time.strftime("%Y-%m-%d %H:%M"), "markers": n, "rms_px": round(rms, 2)}, file, indent=1)
+    return {"cam_from_arm": f"{n} markers {rms:.1f} px", "cam_vs_json_cm": f"{dist:.1f}", "cam_vs_json_deg": f"{ang:.1f}"}
 
 
 def corrected(target, check, label):
@@ -999,7 +1056,8 @@ def check_episode(arm, plan, vial, top, args, cam_state, out, ep):
     hovers = hover_poses(plan, top)
     pos, axis = vial
     parked = grab_check(cam_state["cap"], arm, 1)      # the rack marker with the arm out of the way (else: the checks')
-    plane = parked and rack_plane(parked[0][0], fidex.wall_camera(CHECK_RES, args.intrinsics, parked[0][0]))
+    plane = parked and rack_plane(parked[0][0], fidex.wall_camera(CHECK_RES, args.intrinsics, parked[0][0],
+                                                                  cam_state.get("pose")))
     for k, (name, target) in enumerate((("grasp", pos), ("release", top))):
         found = None
         if hovers[name] is None:
@@ -1188,6 +1246,7 @@ def main():
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, nargs="+", metavar="CM", help="real arm default 2 -1 (2026-11-22). cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
     parser.add_argument("--gripper-check", action="store_true", help="before each real run, the arm stops 5 cm above its grasp and its release (from the sim preview) and the wall camera measures the jaw tip (FidEx boards) against the vial / slot: replaces --vial-shift / --tip-dz (each falls back to them if no gripper board is read)")
+    parser.add_argument("--camera-from-arm", action="store_true", help="run this after moving the wall camera: in the first episode the arm shows its gripper boards to it at 5 poses (tip 16+ cm up, clear of the rack) and the camera's pose is solved from them (no corner-drag; camera.json then only gives the lens) and saved to lift/camera_arm.json. Later --gripper-check runs reuse the saved pose without this flag")
     parser.add_argument("--intrinsics", help="with --gripper-check: the wall camera's lens calibration at 1280x720 (lift/, vision.py intrinsics --res 1280 720 --out FILE); default: camera.json's scaled")
     parser.add_argument("--vial-shift", type=float, nargs=2, metavar=("FWD", "LEFT"), help="real arm default -2 1 (2026-11-22). cm added to the vial position before the run (after --vial-look): if the jaws land 1 cm to the robot's right of the vial, give 0 1")
     parser.add_argument("--mount-cal", type=float, nargs=2, metavar=("FWD", "LEFT"), help="no run: measure the wrist camera mount from aruco.png (id 0) flat on the mat, centre FWD cm forward of its near edge, LEFT cm left of its centre line, top edge away from the robot; saves wrist_mount.json")
@@ -1227,15 +1286,18 @@ def main():
     if args.gripper_check and (args.sim or args.dry_run or args.wrist_only or args.vial_look or args.rack_look or args.taught):
         parser.error("--gripper-check measures against the wall camera's vial and rack on the real arm: no --sim / "
                      "--dry-run / --wrist-only / --vial-look / --rack-look / --taught")
+    if args.camera_from_arm and (args.sim or args.dry_run or args.wrist_only):
+        parser.error("--camera-from-arm moves the real arm in front of the wall camera: no --sim / --dry-run / --wrist-only")
     if args.dry_run and (args.sim or not args.port):
         parser.error("--dry-run reads the real arm: give --port (not --sim)")
     if not args.sim and not args.port:
         parser.error("--port is needed for the real arm (or use --sim)")
     real.SPEED, real.ARM_TORQUE, STEPS = args.speed, args.torque, args.steps
-    # the real arm's measured corrections (2026-11-22, 4 placed with these); none in sim (its arm is exact)
+    # the real arm's measured corrections (2026-11-22, 4 placed with these); none in sim (its arm is exact) and none
+    # with --gripper-check (2026-11-29): the check measures them; a check that reads no board leaves the aim as is
     if args.tip_dz is None:
-        args.tip_dz = [0.0] if args.sim else [2.0, -1.0]
-    if args.vial_shift is None and not args.sim:
+        args.tip_dz = [0.0] if args.sim or args.gripper_check else [2.0, -1.0]
+    if args.vial_shift is None and not args.sim and not args.gripper_check:
         args.vial_shift = [-2.0, 1.0]
     servo = load_servo_fit() if args.sim_servo == "fitted" else None
     if args.sim_servo == "fitted" and servo is None:
@@ -1264,7 +1326,10 @@ def main():
               # dark squares) and its blob's size (mm). 2026-11-25: a marked vial (white marker strip on the cap) missed
               # two grasps at the cap end; the centre's CAP_SHIFT was measured on the blue-cap vial. Pictures:
               # epNNN_scene.jpg (the wall frame the vial and rack came from), epNNN_vial_map.jpg (the detector's map)
-              "vial_id", "vial_cue", "vial_blob_length_mm", "vial_blob_width_mm"]
+              "vial_id", "vial_cue", "vial_blob_length_mm", "vial_blob_width_mm",
+              # --camera-from-arm (2026-11-29): markers / rms of the camera solved from the gripper boards, and how far
+              # it is from camera.json (the corner-drag's pose)
+              "cam_from_arm", "cam_vs_json_cm", "cam_vs_json_deg"]
     extra_cols = {}                            # this attempt's --gripper-check and vial-detection columns
     writer = csv.DictWriter(trials, fieldnames=header)
     writer.writeheader()
@@ -1276,7 +1341,8 @@ def main():
         ("wrist_vial", args.wrist_vial), ("tip_dz", args.tip_dz), ("rack", args.rack), ("cap", args.cap),
         ("pause_release", args.pause_release), ("stop_after", args.stop_after), ("sim_servo", args.sim_servo),
         ("gripper_check", args.gripper_check), ("intrinsics", args.intrinsics), ("vial_shift", args.vial_shift),
-        ("wrist_only", args.wrist_only), ("rack_look", args.rack_look), ("slot", args.slot)))
+        ("wrist_only", args.wrist_only), ("rack_look", args.rack_look), ("slot", args.slot),
+        ("camera_from_arm", args.camera_from_arm)))
     vial_id = args.vial_id or ("sim" if args.sim else "unrecorded")
     if vial_id == "unrecorded":
         print("no --vial-id: trials.csv will say 'unrecorded' (give e.g. --vial-id plain or --vial-id marked)")
@@ -1313,7 +1379,7 @@ def main():
     # cam_state: filled by real.vial_from_args: the open camera (cap), its calibration (cam), the last frame
     sim_arm = args.sim or args.dry_run                     # the commands go to a MuJoCo arm
     real_arm = None if args.sim else real.RealArm(args.port, args.id, p_gain=args.p_gain)   # --dry-run: connected, read, never written
-    cam_state, results, arm = {}, [], real_arm
+    cam_state, results, arm, cam_pose_cols = {}, [], real_arm, {}
     try:
         for ep in range(args.episodes):
             vial = corner = yaw = slot = preview = None   # what this attempt's row can say if it ends early
@@ -1338,7 +1404,9 @@ def main():
                     real.to_park(arm)
                 live("phase.txt", f"episode {ep}: place the vial (and rack), hands clear, then Enter")
                 _LOOKS.clear()
-                input(f"\nEpisode {ep}: put the vial and rack on the mat, hands clear, then press Enter (the wall camera looks; the arm stays still). ")
+                input(f"\nEpisode {ep}: put the vial and rack on the mat, hands clear, then press Enter "
+                      + ("(the arm shows its gripper to the wall camera, high above the mat, then parks and the camera looks). "
+                         if args.camera_from_arm and "pose" not in cam_state else "(the wall camera looks; the arm stays still). "))
                 live("phase.txt", f"episode {ep}: finding the vial and rack")
                 if args.wrist_only:                 # no wall camera: the wrist scans the mat for the vial and the rack
                     if "wrist" not in cam_state:
@@ -1361,6 +1429,14 @@ def main():
                     corner = top0[:2] - vision.rack_slot(np.zeros(2), yaw, 0)
                     top = np.array([*vision.rack_slot(corner, yaw, slot), RACK_TOP])
                 else:
+                    if "pose" in cam_state:                  # solved or loaded earlier this run: keep it
+                        pass
+                    elif args.camera_from_arm:               # once per run, saved for later runs
+                        cam_pose_cols = camera_from_arm(arm, cam_state, args.camera, args.intrinsics,
+                                                          os.path.join(out, f"ep{ep:03d}_cam_from_arm.jpg"))
+                    elif args.gripper_check:
+                        cam_pose_cols = saved_pose(cam_state, args.camera)
+                    extra_cols.update(cam_pose_cols)
                     vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
                     # what the wall camera saw, kept with the attempt (found or not): the frame, the detector's map
                     vision.cv2.imwrite(os.path.join(out, f"ep{ep:03d}_scene.jpg"), cam_state["frame"])

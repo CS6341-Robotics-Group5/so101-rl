@@ -753,6 +753,11 @@ Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; com
    runtime parts that place still uses (arm connection, speed / torque limits, self-collision guard, current and
    temperature watch) move into the place runner or a small arm module; then delete `real.py` and every reference
    to it (READMEs, HANDOFF.md, wizard, scripts) so nobody follows the old calibration path by mistake.
+   *Done offline 2026-11-29 (not yet on the arm):* `real_place.py --gripper-check --camera-from-arm` shows the
+   gripper boards at 5 poses (tip 16–28 cm up) in the first episode, solves the camera pose and saves it to
+   `lift/camera_arm.json`; later `--gripper-check` runs reuse it (rerun the flag only after moving the camera).
+   With the check on, `--tip-dz` / `--vial-shift` default to off. Sim (`lift/test_camera_from_arm.py`): camera
+   ~2.4 cm off with 2–3° servo error, tip-to-target gap still within 1 cm. Left: try it on the arm, then the deletions.
 5. **Wizard: wipe it down to the easy way** once 3 and 4 work. Remove the mat corner-drag, the wrist-camera steps
    (vial look, rack look, wrist-only, mount calibration), touch / teach / taught-slot steps and the hand
    corrections. Keep: setup checklist, place the vial and rack (show the zones), one calibration step (the camera
