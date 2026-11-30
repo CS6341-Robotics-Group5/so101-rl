@@ -862,7 +862,8 @@ def look_at_rack(arm, rack, cam_state):
 # camera.json's error: both ends go through it, and the target's height is taken from the rack marker (4 cm, PnP) rather
 # than from camera.json. Sim, wall camera aimed at the mat's centre line: a board is seen in 84-95 % of grasp hovers and
 # all release hovers (aimed as on 2026-11-22: 47 % / 67 %). Needs the camera at 1280x720 for the check (it switches).
-CHECK_ABOVE = 0.025                    # check this far above the grasp / release (m): the policy descends straight down. ponytail: 5 cm put the wrist board off the top of the wall view (2026-11-23)
+CHECK_ABOVE = 0.045                    # check this far above the grasp / release (m), as the servos believe: the policy descends straight down. The real tip is ~1.7 cm lower than believed: 2.5-3.5 cm touched the vial (2026-11-30); 5 cm put the wrist board off the top of the wall view (2026-11-23)
+CHECK_JAW = 0.1                        # jaw angle during the check (rad): nearly shut (real: -0.16 shut, 1.71 open)
 CHECK_BOARDS = ("wrist", "fixed_jaw")
 CHECK_RES = (1280, 720)                # FidEx markers are ~30 px here, ~15 px (too small) at 640x480
 CHECK_MAX = 0.04                       # a correction bigger than this (m) is a misreading: ignored
@@ -967,15 +968,24 @@ class WallTip(WristRecorder):
     the joint angles read nearest the frame's time (run_place appends them to .readings). In this thread: reading the
     board takes 20-40 ms, longer than a policy step."""
 
+    # only frames taken with the arm nearly still: moving, the board blurs and the frame's joint reading is tens of ms
+    # off (2026-11-30: reading every frame, 1 grasp in 5; the stop-and-look check, still frames, placed)
+    STILL, WINDOW = np.radians(0.5), 0.1          # max joint change (rad) over the last WINDOW s
+
     def __init__(self, cap, path, cam):
-        self.fix, self.cam, self.readings, self.kin = TipFix(), cam, [], real.Kin()
+        self.fix, self.cam, self.readings, self.kin, self.moving = TipFix(), cam, [], real.Kin(), 0
         super().__init__(cap, path)
 
     def on_frame(self, t, img):
         recent = list(self.readings)
-        if recent:
-            q = min(recent, key=lambda r: abs(r[0] - t))[1]
-            self.fix.see(img, q, self.cam, self.kin(q)[0])
+        if not recent:
+            return
+        at = lambda when: min(recent, key=lambda r: abs(r[0] - when))[1]
+        q = at(t)
+        if np.abs(q[:5] - at(t - self.WINDOW)[:5]).max() > self.STILL:
+            self.moving += 1
+            return
+        self.fix.see(img, q, self.cam, self.kin(q)[0])
 
 
 def rack_plane(img, cam):
@@ -1027,7 +1037,10 @@ def gripper_check(arm, q, name, cam_state, intrinsics=None, save=None):
     real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
     input(f"  Press Enter: the arm moves {100 * CHECK_ABOVE:.1f} cm above its {name} for a wall-camera check "
           "(keep hands clear) ")
-    real.swing(arm, [*real.HOME[:5], arm.read()[5]])
+    # jaws nearly shut for the check: the open jaws knocked the vial / rack (2026-11-30). The tip (the fixed jaw's
+    # frame) and the wrist board don't move with the jaw
+    q = np.r_[q[:5], CHECK_JAW]
+    real.swing(arm, [*real.HOME[:5], CHECK_JAW])
     real.swing(arm, q)
     time.sleep(0.5)                                     # still: sharp frames
     frames = grab_check(cam_state["cap"], arm)
@@ -1702,7 +1715,8 @@ def main():
                 cam_state["cap"].set(vision.cv2.CAP_PROP_FRAME_WIDTH, 640)    # back to camera.json's size
                 cam_state["cap"].set(vision.cv2.CAP_PROP_FRAME_HEIGHT, 480)
                 fix = wall_tip.fix
-                print(f"  continuous check: board read in {fix.reads}/{fix.frames} frames, last offset "
+                print(f"  continuous check: {wall_tip.moving} frames skipped (arm moving); board read in "
+                      f"{fix.reads}/{fix.frames} still frames, last offset "
                       f"{100 * fix.offset.round(3)} cm")
                 extra_cols.update(continuous_reads=f"{fix.reads}/{fix.frames}",
                                   continuous_offset_cm=";".join(f"{100 * v:.1f}" for v in fix.offset))

@@ -774,6 +774,35 @@ within 3 mm of the true error (-2.6 / 2.3 / -1.4 cm vs -2.4 / 2.4 / -1.3).
 **Decision (2026-11-30).** Lab runs use policy-slow + `--continuous`. The gap policy (`runs/robustbc_place_rel_s1_*`,
 local only) is parked for later: same score with the check, needs `SO101_OBS=rel`, never run on the arm.
 
+## Session 18 · 2026-11-30 · board swap, continuous check on the arm, stop-and-look is the best config
+
+**Current best config:**
+`real_place.py --port /dev/tty.usbmodem5B901033001 --camera 0 --gripper-check --vial-id plain` with policy-slow
+(default), the plain (unmarked) vial, a fresh corner-drag `camera.json` (the arm-solved pose,
+`lift/camera_arm.json.bak`, was 1.8 cm off by ruler vs the drag's 2.4 cm: a tie, the drag is easier). The check stops
+4.5 cm above the grasp / release (servos' numbers; the real tip is ~1.7 cm lower, so 2.5-3.5 cm touched the vial) with
+the jaws nearly shut (`CHECK_JAW`: open jaws knocked the vial / rack). Struggles with rotated vials: grasps only seen
+with the cap at -11 to -13 deg (0 = pointing away from the robot); keep the cap at 0 to -30 deg, widen later.
+
+**Hardware.** Follower 1's Waveshare board lost its USB-C port (connector ripped off, pads not making contact); it now
+runs on the Seeed board taken from follower 2, port `/dev/tty.usbmodem5B901033001`. Calibration unchanged. Order a
+Waveshare Bus Servo Adapter (A) (SKU 25514). A loose connector is a plausible cause of session 17's servo bus drop
+(-> arm dropped -> base / pan horn shifted -> 0/7). One run printed "servo peaks: 150 deg C": a glitched reading
+(the health watch didn't stop it), watch for it.
+
+**Continuous check on the arm (`--continuous`): 1 grasp in 5.** The board was read in 72-87 % of frames, but:
+- the one that grasped placed ~2 cm left of the hole; the stop-and-look check later measured the slot -2.0 cm left;
+- per-run grasp geometry (jaws vs believed vial) was the same in hits and misses: the camera's vial / tip were off by
+  1-2 cm, not the policy's aim; still frames are sharper and have no frame-to-joint timing error;
+- using only still frames (arm < 0.5 deg in 0.1 s; `WallTip.STILL`) read 156/156 frames, but the correction then
+  jumps mid-approach and policy-slow circled above the vial. It was never trained with a tip estimate that changes
+  during an episode: continuous needs a re-copied policy (demos with the estimate nudged mid-run).
+- Tried and stashed (`git stash`): rack marker found at 720p (detector tuned for 640) and the marker plane for the
+  vial / slot; the plane raised the lying vial from 2.7 to 3.3-3.5 cm and policy-slow closed early, too high.
+
+**Stop-and-look (`--gripper-check`): placed** (8 wrist markers at 0.8-1.2 px; vial moved +0.9 fwd / -1.1 left, slot
++2.1 / -2.0, tip height -1.7 mat / -1.0 rack).
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.
