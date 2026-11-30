@@ -14,6 +14,8 @@ real-arm evaluation (tracked_place.py, real_place.py). Key ideas for a newcomer:
   "contacts" are the touching geom pairs the physics found this step.
 - Inverse kinematics (IK): solving for joint angles that put the tip at a wanted position/orientation.
 """
+import os
+
 import gymnasium as gym
 import mujoco
 import numpy as np
@@ -314,6 +316,11 @@ def rel_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top, progres
                            [progress]]).astype(np.float32)
 
 
+# ponytail: one env var switches every env (PlaceEnv, tracked_place's) and every Pool worker, which re-import this
+# module; a policy must be run with the same setting it was trained with (31 inputs vs 37)
+OBS = rel_obs if os.environ.get("SO101_OBS") == "rel" else place_obs
+
+
 class _StopScript(Exception):
     """Raised inside the scripted motion to stop it at a chosen moment (PlaceEnv's head start)."""
 
@@ -325,16 +332,16 @@ class PlaceEnv(LiftEnv):
         super().__init__(render_mode, episode_steps, pregrasp)
         self.prescript = prescript        # fraction of episodes that start partway through the scripted motion
         # tells RL libraries the observation's shape; the action space (6 values in -1..1) comes from the parent env
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (37,), np.float32)
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (31 if OBS is rel_obs else 37,), np.float32)
 
     def _obs(self):
-        """The 37-value observation from the simulator's true state (see place_obs)."""
+        """The observation (OBS: place_obs, or rel_obs with SO101_OBS=rel) from the simulator's true state."""
         data = self.data
         pos, axis = vial_pose(self.model, data)
         top = np.array([*slot_xy(data, self.slot), RACK_TOP])
         # the true simulator state; the real arm only has estimates of pos/axis (see tracked_place.py)
         # qadr / vadr: where the arm's joints sit in qpos (angles) and qvel (angular velocities)
-        return place_obs(data.qpos[self.qadr], data.qvel[self.vadr], data.site_xpos[self.tip], pos, axis,
+        return OBS(data.qpos[self.qadr], data.qvel[self.vadr], data.site_xpos[self.tip], pos, axis,
                          self.prev_action, top, self.t / self.episode_steps)
 
     def reset(self, seed=None, options=None):

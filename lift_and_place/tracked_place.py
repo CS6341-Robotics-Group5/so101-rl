@@ -29,7 +29,7 @@ import numpy as np
 from so101 import scene
 from so101.env import SUBSTEPS
 from so101.lift import vial_pose
-from so101.place import RACK_TOP, PlaceEnv, place_obs, slot_xy
+from so101.place import OBS, RACK_TOP, PlaceEnv, rel_obs, slot_xy
 
 TICK = 2 * np.pi / 4096                # STS3215 encoder step (rad)
 DETECT_POS, DETECT_YAW = 0.005, np.radians(3)   # camera error on the lying vial (lift/vision.py: ~4-5 mm, < 3 deg)
@@ -149,7 +149,7 @@ class TrackedPlaceEnv(PlaceEnv):
         joint_vel = (joint_angles - self.q_prev) / (SUBSTEPS / 240) if self.quant else data.qvel[self.vadr]
         self.q_prev = joint_angles
         slot = self.slot_seen if self.rack else slot_xy(data, self.slot)
-        return place_obs(joint_angles, joint_vel, tip, pos, axis, self.prev_action, np.array([*slot, RACK_TOP]),
+        return OBS(joint_angles, joint_vel, tip, pos, axis, self.prev_action, np.array([*slot, RACK_TOP]),
                          self.t / self.episode_steps)
 
 
@@ -174,6 +174,9 @@ def load_servo_fit(path=SERVO_FIT):
 ARM_FORCE, GRIP_FORCE = (1.6, 2.3), (0.9, 1.47)   # N m per episode; the real 12 V arm servos ~2.94, gripper 50 % = 1.47
 JOINT_ERR = np.radians(2.0)                        # per-joint calibration error (std)
 CAM_BIAS = 0.01                                    # m, one camera offset shared by the vial and the rack (std)
+# cam mode (wall camera sees tip, vial, slot): per-point error left after the shared shift, and per-frame jitter (m).
+# 5 mm per axis -> ~1.2 cm per gap, what test_rel_obs.py measured with the camera pose off
+CAM_POINT, CAM_JITTER = 0.005, 0.002
 STRAIN, LAG_FREE = 2.0, 0.1                        # penalty per rad^2 of target lead beyond 0.1 rad
 
 
@@ -182,8 +185,12 @@ class RobustPlaceEnv(TrackedPlaceEnv):
     a camera offset. info["strain"] says how far the joint targets ran ahead of the joints. dr=False: exactly
     TrackedPlaceEnv (plus the strain number)."""
 
-    def __init__(self, dr=True, **kw):
-        self.dr, self.e = dr, np.zeros(6)          # e: this episode's calibration error per joint (rad)
+    def __init__(self, dr=True, cam=0.0, **kw):
+        # cam > 0: the wall camera's view instead of the tracker. Every point it sees (vial, slot; with rel_obs also the
+        # tip, from the wrist board) moves by one per-episode shift of std `cam` m per axis (its pose error); with
+        # place_obs the tip stays the servos' FK, as on the real arm
+        self.dr, self.e, self.cam = dr, np.zeros(6), cam          # e: this episode's calibration error per joint (rad)
+        self.shift, self.bias = np.zeros(3), np.zeros((3, 3))   # set per episode in reset (cam > 0)
         super().__init__(**kw)
         self.fk = mujoco.MjData(self.model)        # forward kinematics of the (mis)read angles
 
@@ -202,6 +209,9 @@ class RobustPlaceEnv(TrackedPlaceEnv):
             self.tracker.pos[:2] += camera_bias
             self.slot_seen = self.slot_seen + camera_bias
             self.q_prev = self._q()                # re-read with the new calibration error
+        if self.cam:
+            self.shift = self.np_random.normal(0, self.cam, 3)
+            self.bias = self.np_random.normal(0, CAM_POINT, (3, 3))     # tip, vial, slot
         return self._obs(), {}
 
     def _q(self):
@@ -219,11 +229,18 @@ class RobustPlaceEnv(TrackedPlaceEnv):
         self.fk.qpos[self.qadr] = joint_angles
         mujoco.mj_kinematics(self.model, self.fk)  # where the arm thinks the tip is
         tip, tip_rotation = self.fk.site_xpos[self.tip].copy(), self.fk.site_xmat[self.tip].reshape(3, 3)
-        pos, axis = self.tracker.update(joint_angles, self.q_prev, data.ctrl, tip, tip_rotation)
+        slot_top = np.array([*self.slot_seen, RACK_TOP])
+        if self.cam:   # ponytail: camera sees the vial every frame, even in the jaws; real occlusion -> FK + last offset
+            seen = lambda i, p: p + self.shift + self.bias[i] + self.np_random.normal(0, CAM_JITTER, 3)
+            pos, axis = vial_pose(self.model, data)
+            pos, slot_top = seen(1, pos), seen(2, np.array([*slot_xy(data, self.slot), RACK_TOP]))
+            if OBS is rel_obs:
+                tip = seen(0, data.site_xpos[self.tip])
+        else:
+            pos, axis = self.tracker.update(joint_angles, self.q_prev, data.ctrl, tip, tip_rotation)
         joint_vel = (joint_angles - self.q_prev) / (SUBSTEPS / 240)   # finite difference over one policy step
         self.q_prev = joint_angles
-        return place_obs(joint_angles, joint_vel, tip, pos, axis, self.prev_action,
-                         np.array([*self.slot_seen, RACK_TOP]), self.t / self.episode_steps)
+        return OBS(joint_angles, joint_vel, tip, pos, axis, self.prev_action, slot_top, self.t / self.episode_steps)
 
     def step(self, action):
         """PlaceEnv's step, minus a strain penalty for targets that run far ahead of the joints."""

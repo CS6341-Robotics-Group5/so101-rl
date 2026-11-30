@@ -725,6 +725,36 @@ without). Open: real failures are mostly missed grasps; the tip-error replays mo
 then every wall frame solves the camera's pose from it. Synthetic test: 2–3 mm, also with the camera turned 10°.
 Placement zones for vial and rack: `lift_and_place/placement_zones.png`.
 
+## Offline · 2026-11-29/30 · relative observations: a place policy that sees gaps, not positions
+
+**Idea.** The policy's inputs become gaps (tip→vial, vial→slot, tip→slot) instead of positions measured from the
+base. On the arm all three points come from the wall camera (tip from the wrist board), so the camera pose's error
+moves them together and cancels. `so101/place.py` `rel_obs` (31 values); `SO101_OBS=rel` switches every sim env to it
+(a rel policy must be run with it set). Camera source: `real_place.seen_scene` (the vial and slot need the rack
+marker's plane, not the camera pose alone; a board read on 4 markers can flip to its mirror pose, so a tip > 4 cm from
+FK is dropped). `lift_and_place/test_rel_obs.py`: camera 5.4 cm off, gaps within 1.9 cm vs 4.7 cm for base positions.
+
+**Policy.** Same script, same 5000 scenes (3624 placed), copied with rel_obs. New eval `robust_bc.py eval --cam M`:
+the camera sees tip, vial, slot every frame, each off by one shared shift (std M per axis) + 5 mm of its own + 2 mm
+jitter per frame. 200 validation scenes, exact / randomized arm:
+
+| Policy | Normal eval | `--cam 0.02` (also identical at 0.01) |
+|---|---|---|
+| policy-slow (37 inputs) | 65 / 14 % | 0 / 0 % |
+| `runs/robustbc_place_rel_s1_20261129-230236` | 66 / 15 % | 30.5 / 27 % |
+
+The shared shift cancels fully (same score at 1 and 2 cm). What is left is each point's own error: 5 mm per point
+alone takes the rel copy from 68 % to 36 % (policy-slow 75 → 2 %); 2 mm jitter alone costs it little (62 %).
+
+**Tried and dropped: training with that noise** (per-point error + jitter added to the demos' gaps). Worse: 12.5 / 42 %
+on the normal eval (two seeds). Causal confusion: with the gaps unreliable and the joints + clock clean, the copy
+learned to replay the script's motion from qpos + progress (2.7x less reaction to a 5 cm vial shift). If retried:
+vary the script's speed / pauses per demo so the clock stops predicting the action, and keep the noise smaller.
+
+**Next.** The continuous check (to-do 3): measure the gaps in one frame every step, so the per-point error near
+release (vial in the jaws vs the slot, both in view) is measured together instead of averaged over. With it, the
+tracker, the taught slot and the stop-and-look gripper check all go.
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.
