@@ -501,6 +501,19 @@ def sim_model(shell_dir):
             body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"fx_shell_{link}", pos=shell[:3, 3] + 0.0003 * T[:3, 2], quat=quat,
                           material="fx_shell", contype=0, conaffinity=0, mass=0)
             shells.append(link)
+    # the rack marker (id 1, 4 cm, white margin) taped flat on the rack top over slot 3, as in the lab
+    marker = cv2.aruco.generateImageMarker(vision.ARUCO, 1, 400)
+    path = os.path.join(tmp, "rack_marker.png")
+    cv2.imwrite(path, cv2.cvtColor(cv2.copyMakeBorder(marker, 50, 50, 50, 50, cv2.BORDER_CONSTANT, value=255),
+                                   cv2.COLOR_GRAY2BGR))
+    spec.add_texture(name="fx_rack_marker", type=mujoco.mjtTexture.mjTEXTURE_2D, file=path)
+    spec.add_material(name="fx_rack_marker").textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "fx_rack_marker"
+    half = 0.025                                   # 4 cm marker + 5 mm margin each side
+    spec.add_mesh(name="fx_rack_marker", uservert=[-half, -half, 0, half, -half, 0, half, half, 0, -half, half, 0],
+                  userface=[0, 1, 2, 0, 2, 3], usertexcoord=[0, 1, 1, 1, 1, 0, 0, 0],
+                  inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
+    spec.body("rack").add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="fx_rack_marker", material="fx_rack_marker",
+                               pos=[0.09, 0.09, scene.RACK_H + 0.0005], contype=0, conaffinity=0, mass=0)
     spec.worldbody.add_camera(name="fidex_wall")
     return spec.compile(), shells
 

@@ -908,6 +908,28 @@ def seen_tip(img, joint_angles, cam):
     return np.asarray(cam["R"]).T @ (tip_cam - np.ravel(cam["t"])), note
 
 
+def seen_scene(img, joint_angles, cam, slot):
+    """rel_obs's camera source: the jaw tip (gripper boards), the lying vial (centre, axis) and the slot's top centre,
+    all from one wall frame through one camera model, so their gaps carry neither the servos' error nor the camera
+    pose's. Returns {"tip", "vial", "axis", "top"}, each None when not seen. The vial and the slot need the arm out of
+    the way (parked); the camera doesn't move, so they keep for the episode and pair with the tip of any later frame."""
+    tip = seen_tip(img, joint_angles, cam)[0]
+    # a board read on few markers can flip PnP to its mirror pose (sim, noisy frame: 4 wrist markers, 12 cm off at
+    # 1.2 px rms): drop a tip farther from the servos' than any servo + camera-pose error (as the gripper check does)
+    if tip is not None and np.linalg.norm(tip - real.Kin()(joint_angles)[0]) > CHECK_MAX:
+        tip = None
+    vial, rack, plane = vision.detect_vial(img, cam), vision.detect_rack(img, cam), rack_plane(img, cam)
+    vial_pos = vial and vial[0]
+    top = rack and np.array([*vision.rack_slot(rack[0], rack[1], slot), RACK_TOP])
+    # the tip is a 3D point in the camera's frame (PnP), but the vial and slot are pixel rays met with a plane: through
+    # the camera pose alone that plane's height is off with the pose (sim: camera 5 cm off -> gaps off 2-4 cm); the
+    # rack marker measures the plane in the camera's frame, so all three are then camera-frame points
+    if plane is not None:
+        vial_pos = vial_pos if vial_pos is None else on_plane(vial_pos, cam, plane)
+        top = top if top is None else on_plane(top, cam, plane)
+    return {"tip": tip, "vial": vial_pos, "axis": vial and vial[1], "top": top}
+
+
 def rack_plane(img, cam):
     """The rack marker's centre and its up direction in the camera's frame (PnP on its 4 corners), or None."""
     cv2 = vision.cv2

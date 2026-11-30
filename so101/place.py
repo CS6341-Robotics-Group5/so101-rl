@@ -304,6 +304,16 @@ def place_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top, progr
                            slot_top, slot_top - vial_pos, [progress]]).astype(np.float32)
 
 
+def rel_obs(qpos, qvel, tip, vial_pos, vial_axis, prev_action, slot_top, progress):
+    """place_obs with no position measured from the robot's base: joints (6) + joint speeds (6) + tip->vial (3) +
+    vial axis (3) + vial->slot (3) + tip->slot (3) + last action (6) + progress (1) = 31.
+    Same arguments as place_obs, two sources: sim truth in training; on the real arm the tip the wall camera sees
+    (wrist board, not the servos' FK), the vial and the slot, all through one camera model. The servos' error and
+    the camera pose's error then mostly cancel in the gaps (real_place.seen_scene, lift_and_place/test_rel_obs.py)."""
+    return np.concatenate([qpos, qvel, vial_pos - tip, vial_axis, slot_top - vial_pos, slot_top - tip, prev_action,
+                           [progress]]).astype(np.float32)
+
+
 class _StopScript(Exception):
     """Raised inside the scripted motion to stop it at a chosen moment (PlaceEnv's head start)."""
 
