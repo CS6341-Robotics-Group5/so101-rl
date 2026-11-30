@@ -755,6 +755,25 @@ vary the script's speed / pauses per demo so the clock stops predicting the acti
 release (vial in the jaws vs the slot, both in view) is measured together instead of averaged over. With it, the
 tracker, the taught slot and the stop-and-look gripper check all go.
 
+**Continuous check, built and tested in sim (2026-11-30).** `real_place.py --continuous`: no stops; during the run
+the wall camera (1280x720, its own thread: `WallTip`) reads the wrist board on every frame and the policy's tip input
+is the servos' tip plus the camera's latest offset (`TipFix`: smoothed, readings > 4 cm off dropped, last offset kept
+when the board is hidden). Vial and slot: the parked frame, on the rack marker's plane. Sim with the rendered camera
+(`lift_and_place/test_continuous.py`, 48 scenes, randomized arm, camera pose solved from the arm, board read in
+35-40 % of frames):
+
+| Policy | Tip from the servos only | Continuous check |
+|---|---|---|
+| policy-slow | 6 % | 33 % |
+| rel seed 1 | 4 % | 27 % |
+
+The check is the gain; the gap inputs add nothing on top here (48 scenes: +-7 %). So the lab can try it with
+policy-slow, no retraining. Sim arm with the real arm's tip error, paced at 60 Hz: the offset the camera found was
+within 3 mm of the true error (-2.6 / 2.3 / -1.4 cm vs -2.4 / 2.4 / -1.3).
+
+**Decision (2026-11-30).** Lab runs use policy-slow + `--continuous`. The gap policy (`runs/robustbc_place_rel_s1_*`,
+local only) is parked for later: same score with the check, needs `SO101_OBS=rel`, never run on the arm.
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.
@@ -773,6 +792,8 @@ Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; com
    on the arm, **remove the stop-above-grasp and stop-above-release checks** (keep them behind a flag as a fallback).
    Why it works: [the arm's own map](https://claude.ai/artifact/PHbeCyN6Hv8U22zpYwQYsg) (the policy gets the vial
    relative to the tip the camera sees, in the arm's own believed coordinates, so the servo error cancels).
+   *Built 2026-11-30 (sim only):* `real_place.py --continuous`, see the offline 11-29/30 entry. Left: try it on the
+   arm, then remove the stops.
 4. **No calibration by hand: delete `real.py touch`.** The camera estimates its own pose from the wrist board each
    run (via the servos, so ~2 cm rough); the tip-vs-target measurement removes that error, so no corner-drag. Try
    this first; a board fixed to the robot's base (same code as the table board, printed as a backup) is the

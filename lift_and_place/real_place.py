@@ -53,7 +53,7 @@ import vision  # noqa: E402
 from so101 import scene                                           # noqa: E402
 from so101.env import SUBSTEPS                                    # noqa: E402
 from so101.lift import lying_quat                                 # noqa: E402
-from so101.place import GRIP_ALONG, GRIP_LOW, RACK_TOP, SLOT_FLOOR, PlaceEnv, is_placed, place_obs, slot_xy   # noqa: E402
+from so101.place import GRIP_ALONG, GRIP_LOW, RACK_TOP, SLOT_FLOOR, OBS, PlaceEnv, is_placed, slot_xy   # noqa: E402
 from tracked_place import (HOLD_DWELL, LABEL_VERSION, REAL_EMPTY, TICK, PlaceTracker, grasp_hold_steps,   # noqa: E402
                            label, load_policy, load_servo_fit)
 
@@ -246,20 +246,21 @@ TIP_DZ_HEIGHTS = (0.04, 0.14)   # --tip-dz MAT RACK: tip heights (m, believed) w
 
 
 def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None,
-              stop_after=None, wrist=None):
+              stop_after=None, wrist=None, wall_tip=None):
     """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, STEPS steps, and one grasp try.
     tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
     not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial).
     stop_after: run only the first stop_after policy steps, then hold (a short, watched test on the real arm).
     wrist: a WristRecorder: until the grasp, every new wrist frame that shows the whole cap sets the vial input
     (wrist_vial: jaw-relative, so joint error cancels).
+    wall_tip: a WallTip (--continuous): the tip input is the servos' plus the wall camera's latest offset.
     Returns the per-step log (joint angles, targets, actions, vial estimate, loop time) as arrays."""
     kin, guard, tracker, watch = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm, physical=real_arm), real.HealthWatch()
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     recent, last_frame, wrist_frames, start_vial = [], None, 0, np.array(vial[0], float)
     held, released_at = False, None
-    log = {k: [] for k in ("q", "target", "action", "vial", "dt", "t")}
+    log = {k: [] for k in ("q", "target", "action", "vial", "dt", "t", "tip_fix")}
     LIVE_LOG.clear()
     LIVE_LOG.update(log)                     # same lists: main() saves them if this episode dies (e.g. unplugged)
     STOP["reason"] = f"stop-after {stop_after}" if stop_after is not None and stop_after < STEPS else ""
@@ -292,6 +293,9 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             # too little at the vial and too much at the rack), blended by the tip's height between the two
             dz = tip_dz if np.isscalar(tip_dz) else np.interp(tip[2], TIP_DZ_HEIGHTS, tip_dz)
             tip = tip + [0, 0, dz]
+            if wall_tip is not None:
+                wall_tip.readings = wall_tip.readings[-10:] + [(step_start, joint_angles)]
+                tip = wall_tip.fix(tip)
             pos, axis = tracker.update(joint_angles, prev_joint_angles, target, tip, tip_rotation)
             prev_joint_angles = joint_angles
             # same 37 inputs as in training; t / STEPS is the clock (episode progress)
@@ -299,8 +303,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             seen_q = joint_angles
             if real_arm and tracker.rel is not None:   # holding: show the jaw angle sim shows when holding
                 seen_q = joint_angles + [0, 0, 0, 0, 0, HELD_JAW_SHIFT]
-            action = real.safe_action(policy(place_obs(seen_q, joint_vel, tip, pos, axis, prev_action, slot_top,
-                                                       step / STEPS)))
+            action = real.safe_action(policy(OBS(seen_q, joint_vel, tip, pos, axis, prev_action, slot_top,
+                                                 step / STEPS)))
             # the action (each in -1..1) moves each joint's target by up to max_delta rad, inside the joint limits
             new_target = np.clip(target + max_delta * action, real.LO, real.HI)   # as PlaceEnv.step: nudge targets
             # keep each arm target within LEAD rad of the measured angle (targets may not run far ahead of the joint)
@@ -339,7 +343,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             target = new_target
             arm.write(target)
             prev_action = action
-            for key, value in zip(log, (joint_angles, target, action, np.concatenate([pos, axis]), dt, step_start)):
+            for key, value in zip(log, (joint_angles, target, action, np.concatenate([pos, axis]), dt, step_start,
+                                         wall_tip.fix.offset.copy() if wall_tip else np.zeros(3))):
                 log[key].append(value)
             if step % 5 == 0:
                 live("state.json", {"step": step, "steps": STEPS, "q": joint_angles.tolist(), "target": target.tolist(),
@@ -568,6 +573,7 @@ class WristRecorder(threading.Thread):
                 continue
             self.times.append(time.perf_counter())
             self.latest = (self.times[-1], img)     # for the jaw-relative vial (run_place)
+            self.on_frame(*self.latest)
             if LIVE_DIR is not None and self.times[-1] - getattr(self, "shown", 0) > 0.2:   # --live: 5 Hz
                 self.shown = self.times[-1]
                 live("wrist.jpg", img)
@@ -577,6 +583,9 @@ class WristRecorder(threading.Thread):
             video.write(img)
         if video is not None:
             video.release()
+
+    def on_frame(self, t, img):
+        pass
 
     def close(self):
         self.stop.set()
@@ -930,6 +939,45 @@ def seen_scene(img, joint_angles, cam, slot):
     return {"tip": tip, "vial": vial_pos, "axis": vial and vial[1], "top": top}
 
 
+class TipFix:
+    """The continuous gripper check (ledger to-do 3): the jaw tip as the wall camera sees it (wrist board) on every frame
+    it can read, and between reads the servos' tip plus the last offset seen. Replaces the two stop-and-look checks.
+    One frame can't jerk the policy's target: each reading moves the offset SMOOTH of the way, and a reading farther
+    than CHECK_MAX from the servos' tip is a misreading (PnP mirror flip). Fed to the policy as its tip input."""
+    SMOOTH = 0.3
+
+    def __init__(self):
+        self.offset, self.reads, self.frames = np.zeros(3), 0, 0
+
+    def see(self, img, joint_angles, cam, fk_tip):
+        """One wall frame taken at joint_angles; fk_tip: the servos' tip at those angles (as the policy loop computes it)."""
+        self.frames += 1
+        tip = seen_tip(img, joint_angles, cam)[0]
+        if tip is None or np.linalg.norm(tip - fk_tip) > CHECK_MAX:
+            return
+        self.offset = (tip - fk_tip) if not self.reads else self.offset + self.SMOOTH * (tip - fk_tip - self.offset)
+        self.reads += 1
+
+    def __call__(self, fk_tip):
+        return fk_tip + self.offset
+
+
+class WallTip(WristRecorder):
+    """--continuous: records the wall camera (at CHECK_RES) like WristRecorder and feeds each frame to a TipFix, with
+    the joint angles read nearest the frame's time (run_place appends them to .readings). In this thread: reading the
+    board takes 20-40 ms, longer than a policy step."""
+
+    def __init__(self, cap, path, cam):
+        self.fix, self.cam, self.readings, self.kin = TipFix(), cam, [], real.Kin()
+        super().__init__(cap, path)
+
+    def on_frame(self, t, img):
+        recent = list(self.readings)
+        if recent:
+            q = min(recent, key=lambda r: abs(r[0] - t))[1]
+            self.fix.see(img, q, self.cam, self.kin(q)[0])
+
+
 def rack_plane(img, cam):
     """The rack marker's centre and its up direction in the camera's frame (PnP on its 4 corners), or None."""
     cv2 = vision.cv2
@@ -1067,6 +1115,20 @@ def corrected(target, check, label):
         print(f"  gripper check: more than {100 * CHECK_MAX:.0f} cm: not trusted, hand corrections used")
         return None
     return np.r_[new[:2], target[2]], dz
+
+
+def continuous_aim(arm, cam_state, vial, top, intrinsics=None):
+    """--continuous, arm parked: one 720p wall frame. Returns ((vial, slot top) on the rack marker's plane, or None if
+    the marker isn't seen) and the 720p camera model WallTip reads the board with."""
+    parked = grab_check(cam_state["cap"], arm, 1)
+    if parked is None:
+        raise SystemExit("--continuous: the wall camera won't give 1280x720 frames")
+    cam = fidex.wall_camera(CHECK_RES, intrinsics, parked[0][0], cam_state.get("pose"))
+    plane = rack_plane(parked[0][0], cam)
+    if plane is None:
+        print("  continuous check: rack marker not seen, vial / slot from the camera pose alone")
+        return None, cam
+    return ((on_plane(vial[0], cam, plane), vial[1]), on_plane(top, cam, plane)), cam
 
 
 def check_episode(arm, plan, vial, top, args, cam_state, out, ep):
@@ -1268,6 +1330,7 @@ def main():
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, nargs="+", metavar="CM", help="real arm default 2 -1 (2026-11-22). cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
     parser.add_argument("--gripper-check", action="store_true", help="before each real run, the arm stops 5 cm above its grasp and its release (from the sim preview) and the wall camera measures the jaw tip (FidEx boards) against the vial / slot: replaces --vial-shift / --tip-dz (each falls back to them if no gripper board is read)")
+    parser.add_argument("--continuous", action="store_true", help="the continuous gripper check (no stops): during the run the wall camera (1280x720) reads the wrist board on every frame and the policy's tip input is the servos' plus the camera's offset (TipFix); the vial and slot get the rack marker's plane. Needs the saved camera pose (--camera-from-arm once)")
     parser.add_argument("--camera-from-arm", action="store_true", help="run this after moving the wall camera: in the first episode the arm shows its gripper boards to it at 5 poses (tip 16+ cm up, clear of the rack) and the camera's pose is solved from them (no corner-drag; camera.json then only gives the lens) and saved to lift/camera_arm.json. Later --gripper-check runs reuse the saved pose without this flag")
     parser.add_argument("--intrinsics", help="with --gripper-check: the wall camera's lens calibration at 1280x720 (lift/, vision.py intrinsics --res 1280 720 --out FILE); default: camera.json's scaled")
     parser.add_argument("--vial-shift", type=float, nargs=2, metavar=("FWD", "LEFT"), help="real arm default -2 1 (2026-11-22). cm added to the vial position before the run (after --vial-look): if the jaws land 1 cm to the robot's right of the vial, give 0 1")
@@ -1305,8 +1368,11 @@ def main():
         parser.error("--taught takes the slot from the taught pose: run --teach first")
     if args.wrist_only and not args.sim:
         args.vial_look = True               # the scan finds the vial roughly; the look reads its cap markers
-    if args.gripper_check and (args.sim or args.dry_run or args.wrist_only or args.vial_look or args.rack_look or args.taught):
-        parser.error("--gripper-check measures against the wall camera's vial and rack on the real arm: no --sim / "
+    if args.continuous and args.gripper_check:
+        parser.error("--continuous replaces --gripper-check's stops: give one of them")
+    if (args.gripper_check or args.continuous) and (args.sim or args.dry_run or args.wrist_only or args.vial_look
+                                                    or args.rack_look or args.taught):
+        parser.error("--gripper-check / --continuous measure against the wall camera's vial and rack on the real arm: no --sim / "
                      "--dry-run / --wrist-only / --vial-look / --rack-look / --taught")
     if args.camera_from_arm and (args.sim or args.dry_run or args.wrist_only):
         parser.error("--camera-from-arm moves the real arm in front of the wall camera: no --sim / --dry-run / --wrist-only")
@@ -1318,8 +1384,8 @@ def main():
     # the real arm's measured corrections (2026-11-22, 4 placed with these); none in sim (its arm is exact) and none
     # with --gripper-check (2026-11-29): the check measures them; a check that reads no board leaves the aim as is
     if args.tip_dz is None:
-        args.tip_dz = [0.0] if args.sim or args.gripper_check else [2.0, -1.0]
-    if args.vial_shift is None and not args.sim and not args.gripper_check:
+        args.tip_dz = [0.0] if args.sim or args.gripper_check or args.continuous else [2.0, -1.0]
+    if args.vial_shift is None and not args.sim and not args.gripper_check and not args.continuous:
         args.vial_shift = [-2.0, 1.0]
     servo = load_servo_fit() if args.sim_servo == "fitted" else None
     if args.sim_servo == "fitted" and servo is None:
@@ -1406,6 +1472,7 @@ def main():
         for ep in range(args.episodes):
             vial = corner = yaw = slot = preview = None   # what this attempt's row can say if it ends early
             aim = None                                    # --gripper-check: (vial, slot top) the policy is given
+            wall_cam = None                               # --continuous: the 720p camera model (continuous_aim)
             extra_cols.clear()
             if args.sim:
                 arm = real.Audit(PlaceSimArm(seed=20_000 + ep, servo=servo), args.id, args.max_delta)   # validation scenes
@@ -1456,7 +1523,7 @@ def main():
                     elif args.camera_from_arm:               # once per run, saved for later runs
                         cam_pose_cols = camera_from_arm(arm, cam_state, args.camera, args.intrinsics,
                                                           os.path.join(out, f"ep{ep:03d}_cam_from_arm.jpg"))
-                    elif args.gripper_check:
+                    elif args.gripper_check or args.continuous:
                         cam_pose_cols = saved_pose(cam_state, args.camera)
                     extra_cols.update(cam_pose_cols)
                     vial = real.vial_from_args(argparse.Namespace(vial=None, camera=args.camera), arm, cam_state)
@@ -1585,9 +1652,17 @@ def main():
                                                f"check_{name}_left_cm": f"{left:.1f}"})
                         extra_cols.update(check_dz_mat_cm=f"{100 * tip_dz[0]:.1f}",
                                           check_dz_rack_cm=f"{100 * tip_dz[1]:.1f}")
+                    if args.continuous:     # arm parked: the rack marker's plane for the vial / slot, the 720p model
+                        aim, wall_cam = continuous_aim(arm, cam_state, vial, top, args.intrinsics)
+                        extra_cols["continuous_plane"] = "rack marker" if aim else "not seen (camera pose only)"
                 real.swing(arm, [*real.HOME[:5], 0.0])   # from PARK: raised, clear of the rack
+            wall_tip = None
+            if wall_cam is not None:     # --continuous: the wall camera at 720p, read for the wrist board on every frame (and recorded)
+                cam_state["cap"].set(vision.cv2.CAP_PROP_FRAME_WIDTH, CHECK_RES[0])
+                cam_state["cap"].set(vision.cv2.CAP_PROP_FRAME_HEIGHT, CHECK_RES[1])
+                wall_tip = WallTip(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"), wall_cam)
             rec = (real.Recorder(cam_state["cap"], os.path.join(out, f"ep{ep:03d}.mp4"))
-                   if "cap" in cam_state and not args.dry_run else None)
+                   if "cap" in cam_state and not args.dry_run and not wall_tip else None)
             if not sim_arm and args.wrist >= 0 and "wrist" not in cam_state:
                 cam_state["wrist"] = vision.open_camera(args.wrist, *WRIST_SIZE)
             wrist_rec = (WristRecorder(cam_state["wrist"], os.path.join(out, f"ep{ep:03d}_wrist.mp4"))
@@ -1604,7 +1679,7 @@ def main():
             aim_vial, aim_top = aim if aim else (vial, top)
             try:
                 log = run_place(arm, policy, aim_vial, aim_top, args.max_delta, not sim_arm, tip_dz, args.pause_release,
-                                snap, args.stop_after, wrist_rec if args.wrist_vial else None)
+                                snap, args.stop_after, wrist_rec if args.wrist_vial else None, wall_tip)
             except (real.ServoStop, Exception) as err:   # ServoStop is a SystemExit, not an Exception
                 # the attempt still gets its row (the step log is saved as epNNN_partial.npz below), then the
                 # error goes on as before: after a guard stop the arm is not moved again
@@ -1622,6 +1697,15 @@ def main():
                 rec.close()
             if wrist_rec:
                 wrist_rec.close()
+            if wall_tip:
+                wall_tip.close()
+                cam_state["cap"].set(vision.cv2.CAP_PROP_FRAME_WIDTH, 640)    # back to camera.json's size
+                cam_state["cap"].set(vision.cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                fix = wall_tip.fix
+                print(f"  continuous check: board read in {fix.reads}/{fix.frames} frames, last offset "
+                      f"{100 * fix.offset.round(3)} cm")
+                extra_cols.update(continuous_reads=f"{fix.reads}/{fix.frames}",
+                                  continuous_offset_cm=";".join(f"{100 * v:.1f}" for v in fix.offset))
             if sim_arm:                              # sim: the env's own success test
                 placed, note, dist = is_placed(arm.m, arm.d, slot, arm.env.slot0), "", np.nan
                 real.to_park(arm)                    # audit the way back too, as a real run ends
