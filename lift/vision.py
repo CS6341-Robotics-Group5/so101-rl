@@ -517,7 +517,8 @@ def cmd_extrinsics(args):
 def cmd_table(args):
     """Record the table board's corners in the robot frame, through camera.json's pose (fresh corner-drag first).
     Each later wall frame that sees the board then solves the camera pose by itself (table_pose)."""
-    cam, cap = load_camera(), open_camera(args.camera, *cam["size"].astype(int))
+    cam = load_camera()
+    cap = open_camera(args.camera, *cam["size"].astype(int))
     layout = table_layout(args.size / 100)
     found = {}                                           # id -> list of (4, 3) robot-frame corners, one per frame
     for _ in range(10):

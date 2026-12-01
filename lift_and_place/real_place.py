@@ -863,6 +863,11 @@ def look_at_rack(arm, rack, cam_state):
 # than from camera.json. Sim, wall camera aimed at the mat's centre line: a board is seen in 84-95 % of grasp hovers and
 # all release hovers (aimed as on 2026-11-22: 47 % / 67 %). Needs the camera at 1280x720 for the check (it switches).
 CHECK_ABOVE = 0.045                    # check this far above the grasp / release (m), as the servos believe: the policy descends straight down. The real tip is ~1.7 cm lower than believed: 2.5-3.5 cm touched the vial (2026-11-30); 5 cm put the wrist board off the top of the wall view (2026-11-23)
+CHECK_FLOOR = 0.085                    # ... and at least this high (m, servos' numbers): grasps close with the tip ~2 cm up, so
+                                       # +4.5 left the real tip (~2 cm lower than believed) ~0.5 cm over the cap (2026-11-30)
+CHECK_ABOVE_RELEASE = 0.025            # above the release: the vial is in the jaws (nothing to knock), and the arm often
+                                       # comes in level with the slot: never 4.5 cm higher right above it (2026-11-30)
+RELEASE_HIGH = 0.15                    # a release this high (servos' numbers) clears the rack: stop at the release pose itself
 CHECK_JAW = 0.1                        # jaw angle during the check (rad): nearly shut (real: -0.16 shut, 1.71 open)
 CHECK_BOARDS = ("wrist", "fixed_jaw")
 CHECK_RES = (1280, 720)                # FidEx markers are ~30 px here, ~15 px (too small) at 640x480
@@ -880,10 +885,14 @@ def hover_poses(log, top):
     opens = [k + 1 for k in np.flatnonzero((jaw[:-1] < 0) & (jaw[1:] >= 0))
              if np.linalg.norm(tips[k + 1, :2] - top[:2]) < 0.04]
     out = {}
-    for name, event in (("grasp", closes[:1]), ("release", opens[-1:])):
+    for name, event, rise, floor in (("grasp", closes[:1], CHECK_ABOVE, CHECK_FLOOR),
+                                     ("release", opens[-1:], CHECK_ABOVE_RELEASE, 0.0)):
         above = [j for k in event for j in range(k)
-                 if tips[j, 2] >= tips[k, 2] + CHECK_ABOVE and np.linalg.norm(tips[j, :2] - tips[k, :2]) < 0.025]
+                 if tips[j, 2] >= max(tips[k, 2] + rise, floor) and np.linalg.norm(tips[j, :2] - tips[k, :2]) < 0.025]
         out[name] = log["q"][above[-1]].copy() if above else None
+        # a policy that lets go high (loop copies: ~20 cm) never rises above it: stop at the release pose itself
+        if out[name] is None and name == "release" and event and tips[event[0], 2] >= RELEASE_HIGH:
+            out[name] = log["q"][event[0] - 1].copy()
     return out
 
 
