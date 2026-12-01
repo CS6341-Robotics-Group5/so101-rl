@@ -47,7 +47,10 @@ lerobot-record \
 - Keys: **→** ends an episode early (once the task is done), **←** re-records the current one, **Esc** stops.
 - Crashed or stopped early: run the same command with `--resume=true` to keep adding to the same dataset.
 - Saved to `~/.cache/huggingface/lerobot/<hf user>/<dataset name>`. Upload:
-  `hf upload <hf user>/<dataset name> ~/.cache/huggingface/lerobot/<hf user>/<dataset name> --repo-type=dataset --private`.
+  `hf upload <hf user>/<dataset name> ~/.cache/huggingface/lerobot/<hf user>/<dataset name> --repo-type=dataset --private`,
+  then tag it with the format version (training refuses an untagged dataset):
+  `python -c "from huggingface_hub import HfApi; HfApi().create_tag('<hf user>/<dataset name>', tag='v3.0', repo_type='dataset')"`.
+  After re-uploading, delete and re-create the tag so it points at the new upload.
 - A bad episode you notice later can be dropped with
   `lerobot-edit-dataset --repo_id <hf user>/<dataset name> --new_repo_id <hf user>/<new name> --operation.type delete_episodes --operation.episode_indices "[3, 7]"`.
 
