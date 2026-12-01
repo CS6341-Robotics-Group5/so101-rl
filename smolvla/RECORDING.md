@@ -1,7 +1,7 @@
 # Recording teleop demos on follower 1 (for SmolVLA)
 
 Rig: **leader 2** (`lab_leader`) drives **follower 1** (`lab_follower`, Seeed board). Two cameras: the front camera on
-its stand and the wrist camera on the blue jaw. Yusuf's vial dataset `yfshaikh/so101_place_v2` (30 demos, 2026-12-01)
+its stand and the wrist camera on the blue jaw. The vial dataset `yfshaikh/so101_place_v2` (30 demos, 2026-12-01)
 was recorded on exactly this rig, so anything recorded here can be trained alongside it.
 
 ## 1. Setup (once per laptop)
@@ -11,8 +11,8 @@ uv venv ~/smolvla && source ~/smolvla/bin/activate
 uv pip install "lerobot[smolvla,dataset,feetech,core-scripts,viz]==0.6.1"
 ```
 
-Copy the arms' calibration files from this repo (`lift/calibration/`) to where LeRobot looks for them. **Never run
-`lerobot-calibrate` on these arms**: every policy and dataset depends on these exact files.
+Copy the arms' calibration files from this repo (`lift/calibration/`) to where LeRobot looks for them. Skip
+`lerobot-calibrate` on these arms: every policy and dataset depends on these exact files.
 
 ```
 mkdir -p ~/.cache/huggingface/lerobot/calibration/robots/so_follower ~/.cache/huggingface/lerobot/calibration/teleoperators/so_leader
@@ -22,14 +22,14 @@ cp lift/calibration/lab_leader.json   ~/.cache/huggingface/lerobot/calibration/t
 
 ## 2. Every session: ports, cameras, camera position
 
-- **Ports.** `lerobot-find-port` (unplug / replug when it asks). On Yusuf's Mac: follower `/dev/tty.usbmodem5B901033001`,
+- **Ports.** `lerobot-find-port` (unplug / replug when it asks). On the lab Mac: follower `/dev/tty.usbmodem5B901033001`,
   leader `/dev/tty.usbmodem5B901019411`. Yours may differ.
 - **Cameras.** `lerobot-find-cameras opencv`, then look at the saved pictures in `outputs/captured_images/`: front =
   the whole mat from the stand, wrist = the two jaw tips at the top of the picture. The laptop's own camera also gets
   an index; indices can swap after replugging, so check every session.
 - **Front camera in the same place.** If it was bumped: `cd lift && uv run python ghost.py --camera <front index>`
   (in the `so101-rl` env) shows the live view over the reference picture `ghost_ref.png`; nudge it until the number
-  turns green (< 2 px). Don't re-save the reference.
+  turns green (< 2 px). Keep the existing reference (no `save`).
 
 ## 3. Record
 
@@ -51,8 +51,8 @@ lerobot-record \
 - A bad episode you notice later can be dropped with
   `lerobot-edit-dataset --repo_id <hf user>/<dataset name> --new_repo_id <hf user>/<new name> --operation.type delete_episodes --operation.episode_indices "[3, 7]"`.
 
-**Task text.** Write one exact sentence per kind of demo and never vary its wording; the model is conditioned on it.
-Vial: `Pick up the tube and place it upright in the rack` (Yusuf's dataset; reuse it word for word). Tower of Hanoi:
+**Task text.** One fixed sentence per kind of demo, same wording every time; the model is conditioned on it.
+Vial: `Pick up the tube and place it upright in the rack` (the existing dataset's wording). Tower of Hanoi:
 record **one ring move per episode**, named by ring and pegs, e.g. `Move the small blue ring from the left peg to the
 middle peg` (rings: small blue, medium red, large grey; pegs: left / middle / right as seen from the robot). A planner
 then chains the moves; a whole game in one episode is too long for this model.
@@ -63,18 +63,16 @@ then chains the moves; a whole game in one episode is too long for this model.
   the leader in the same pose the follower is in, close to the usual start pose (arm turned to the side, partly raised;
   copy it from the follower). A big mismatch makes the follower jump hard.
 - **Same start pose every episode.** Bring the leader back to it during the reset time.
-- **Smooth, deliberate motion.** No jerks, no hesitating back and forth, no re-grasps unless the demo is about
-  recovering. Grip the object the same way each time. If an episode goes wrong, press ← and redo it; bad demos teach
+- **Smooth, deliberate motion.** Steady movements and one clean grasp make the best demos (re-grasps only if the demo
+  is about recovering). Grip the object the same way each time. If an episode goes wrong, press ← and redo it; bad demos teach
   the bad motion.
 - **Hands out of both camera views** while an episode runs. Move objects only during the reset time.
-- **Keep everything else fixed:** the front camera, the wrist camera and its mount, the gripper (don't unscrew or turn
-  it), the mat, the lighting and the background (nothing coming and going on the table). For Hanoi, **keep the base in
+- **Keep everything else fixed:** the front camera, the wrist camera and its mount, the gripper (as mounted), the mat, the lighting and the background (nothing coming and going on the table). For Hanoi, **keep the base in
   one marked spot** (tape its outline); vary only which rings are where. For the vial, keep the rack in its taped zone.
 - **Vary what the model must generalise over:** object positions and orientations spread over the work area, not the
   same spot every time.
 - **Wrist roll limit check:** turn the gripper by hand (torque off) past ~±120 deg before a session; nothing should block
-  it. If something blocks it, stop and tell Yusuf.
+  it. If something blocks it, fix that before recording.
 - **Watch for overheating:** if a servo gets hot or the arm sags, stop and let it cool. Switch the follower's power off
   when not recording.
-- **Log the session:** date, dataset name, number of episodes, anything odd, in `docs/real-ledger.md` (or send it to
-  Yusuf).
+- **Log the session:** date, dataset name, number of episodes, anything odd, in `docs/real-ledger.md`.

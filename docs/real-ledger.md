@@ -872,8 +872,8 @@ offset for this gripper.
 front camera index 0 + wrist camera on the blue standard jaw, 640x480 at 30 fps; task "Pick up the tube and place
 it upright in the rack"). The front camera is far from where the earlier 50 (`so101_place_f1`) were recorded, so
 those are dropped. Recorded as `so101_place_v2_20261201_155947` (31 episodes; earlier attempts in 3 other folders
-had issues); episode 0 dropped (`lerobot-edit-dataset ... delete_episodes [0]`) -> 30 episodes, 18,246 frames
-(~20 s each; a few hit the 25 s cap). Front-camera reference for putting it back: `lift/ghost_ref.png`
+had issues); the last episode (30) was recorded while cancelling and is dropped
+(`lerobot-edit-dataset ... delete_episodes [30]`) -> 30 episodes (~20 s each; a few hit the 25 s cap). Front-camera reference for putting it back: `lift/ghost_ref.png`
 (`lift/ghost.py`). Teammate guide for more demos on this rig: `smolvla/RECORDING.md`. **Freeze the rig** (gripper,
 wrist camera, front camera, rack zone) until this model is trained and tested.
 
