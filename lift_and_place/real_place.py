@@ -172,7 +172,7 @@ class PlaceSimArm:
     def __init__(self, seed, scene_config=None, servo=None, tip_error=None):
         """A fresh PlaceEnv scene for `seed` (vial, rack, target slot); the arm starts near HOME. scene_config:
         replaces parts of it (PlaceEnv.reset), e.g. the vial and rack the camera found (--dry-run). servo: (lag,
-        bias) for the 5 arm joints (tracked_place.load_servo_fit()) to make the sim servos as slow as the real
+        bias) or (lag, bias, dead steps) for the 5 arm joints (tracked_place.load_servo_fit()) to make the sim servos as slow as the real
         ones; None = MuJoCo's servos, which reach each target within a step. tip_error: load_tip_error()'s (a, b,
         z_range): the arm reports angles whose tip is a + b * height away from its true tip, as the real servos do
         (2026-11-25: 2-4 cm near the mat, ~1 cm at 9 cm); None = exact."""
@@ -210,10 +210,16 @@ class PlaceSimArm:
         With a tip error, targets are in the servos' believed angles: the true joints go to target - dq."""
         ctrl = np.array(target, float) - self.dq
         if self.servo is not None:
-            lag, bias = self.servo
+            lag, bias = self.servo[:2]
             if self.reached is None:                     # first write: start from where the arm is
                 self.reached = self.d.qpos[self.env.qadr][:5].copy()
-            self.reached = self.reached + lag * (ctrl[:5] + bias - self.reached)
+                self.sent = []
+            heading = ctrl[:5]
+            if len(self.servo) > 2:                      # dead time: joint j answers the target sent dead_j steps ago
+                dead = np.asarray(self.servo[2], int)    # (failure_loop/timing.py: 1-3 steps on the real arm)
+                self.sent = (self.sent + [ctrl[:5].copy()])[-(int(dead.max()) + 1):]
+                heading = np.array([self.sent[max(0, len(self.sent) - 1 - d)][j] for j, d in enumerate(dead)])
+            self.reached = self.reached + lag * (heading + bias - self.reached)
             ctrl[:5] = self.reached
         self.d.ctrl[:] = ctrl
         mujoco.mj_step(self.m, self.d, nstep=round(SUBSTEPS / real.SPEED))   # real.SPEED: a slower loop
