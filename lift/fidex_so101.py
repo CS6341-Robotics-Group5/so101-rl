@@ -281,10 +281,13 @@ def board_vs_model(rig, fit, link):
 
 # ---------- camera ----------
 
-def wall_camera(size, intrinsics=None, img=None):
+def wall_camera(size, intrinsics=None, img=None, pose=None):
     """camera.json (R, t) with intrinsics for this resolution: from --intrinsics, or camera.json's scaled.
-    With img (a frame at size): R, t from the table board instead, when it is recorded and seen."""
+    pose: (R, t) to use instead of camera.json's (camera_from_arm). With img (a frame at size): R, t from the table
+    board instead of either, when it is recorded and seen."""
     cam = vision.load_camera()
+    if pose is not None:
+        cam["R"], cam["t"] = pose
     if intrinsics:
         with open(os.path.join(HERE, intrinsics)) as f:
             cal = json.load(f)
@@ -298,6 +301,38 @@ def wall_camera(size, intrinsics=None, img=None):
               f"assumption: focal {cam['K'][0, 0]:.0f} px). Calibrate at this size for a real check (--intrinsics).")
     cam["size"] = list(size)
     return (img is not None and vision.table_pose(img, cam)) or cam
+
+
+# Arm poses for camera_from_arm (5 joints, the jaw stays as it is): postures near HOME, the jaw tip 16-28 cm above
+# the table (clear of the 7.9 cm rack), spread over the mat; wrist roll -1 turns both gripper boards to the wall
+# camera on the robot's left: 9-11 markers each (sim, camera.json's pose, 2026-11-29).
+SHOW_POSES = np.array([[-0.5, -1.0, 0.6, 0.3, -1.0], [0.0, -1.0, 0.6, 1.0, -1.0], [0.5, -1.3, 1.2, 0.3, -1.0],
+                       [-0.25, -0.7, 0.6, 0.3, -1.0], [0.0, -1.3, 0.6, 1.4, -1.0]])
+
+
+def camera_from_arm(frames, cam, rig, boards=("wrist", "fixed_jaw")):
+    """The wall camera's pose from the gripper boards seen at several arm poses, their corners placed by the servo
+    angles (forward kinematics): no corner-drag. One board at one pose is 45 mm wide, too small to pin the camera's
+    angle; corners from poses spread over the mat are. Servo error moves the answer by about that error (~2 cm), which
+    the gripper check cancels (tip and target go through the same camera).
+    frames: [(BGR frame, 6 joint angles)]; cam: intrinsics (K, dist). Returns ({**cam, R, t}, rms px, markers) or None."""
+    world, pixels = [], []
+    for img, q in frames:
+        found = detect(img, rig)
+        ids = [i for i in found if rig["markers"][i][0] in boards]
+        if len(ids) >= MIN_ARM:
+            world.append(world_points(rig, q, ids))
+            pixels.append(np.concatenate([found[i] for i in ids]))
+    if sum(len(w) for w in world) < 4 * 6 or len(world) < 2:   # ponytail: 6 markers over 2 poses, else too shaky
+        return None
+    world, pixels = np.concatenate(world), np.concatenate(pixels).astype(float)
+    ok, rvec, tvec = cv2.solvePnP(world, pixels, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_SQPNP)
+    if not ok:
+        return None
+    rvec, tvec = cv2.solvePnPRefineLM(world, pixels, cam["K"], cam["dist"], rvec, tvec)
+    err = cv2.projectPoints(world, rvec, tvec, cam["K"], cam["dist"])[0].reshape(-1, 2) - pixels
+    return ({**cam, "R": cv2.Rodrigues(rvec)[0], "t": tvec.ravel()},
+            float(np.sqrt(np.mean(np.sum(err ** 2, axis=1)))), len(world) // 4)
 
 
 def camera_difference(a, b):
@@ -436,6 +471,8 @@ def sim_model(shell_dir):
     # with the robot's base): start the floor in front of the shell
     floor = spec.geom("lightbox_floor")
     floor.size[0], floor.pos[0] = (0.458 - 0.09) / 2, (0.458 + 0.09) / 2
+    for wall in ("wall_back", "wall_left", "wall_right"):   # taken down in the lab (2026-11-25); the wall camera sits outside them
+        spec.geom(wall).rgba = [0, 0, 0, 0]
     spec.add_material(name="fx_shell", rgba=[0.85, 0.85, 0.82, 1])
     shells = []
     for link, (body_name, first, n, side, *_rest) in BOARDS.items():
@@ -464,6 +501,19 @@ def sim_model(shell_dir):
             body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"fx_shell_{link}", pos=shell[:3, 3] + 0.0003 * T[:3, 2], quat=quat,
                           material="fx_shell", contype=0, conaffinity=0, mass=0)
             shells.append(link)
+    # the rack marker (id 1, 4 cm, white margin) taped flat on the rack top over slot 3, as in the lab
+    marker = cv2.aruco.generateImageMarker(vision.ARUCO, 1, 400)
+    path = os.path.join(tmp, "rack_marker.png")
+    cv2.imwrite(path, cv2.cvtColor(cv2.copyMakeBorder(marker, 50, 50, 50, 50, cv2.BORDER_CONSTANT, value=255),
+                                   cv2.COLOR_GRAY2BGR))
+    spec.add_texture(name="fx_rack_marker", type=mujoco.mjtTexture.mjTEXTURE_2D, file=path)
+    spec.add_material(name="fx_rack_marker").textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "fx_rack_marker"
+    half = 0.025                                   # 4 cm marker + 5 mm margin each side
+    spec.add_mesh(name="fx_rack_marker", uservert=[-half, -half, 0, half, -half, 0, half, half, 0, -half, half, 0],
+                  userface=[0, 1, 2, 0, 2, 3], usertexcoord=[0, 1, 1, 1, 1, 0, 0, 0],
+                  inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
+    spec.body("rack").add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="fx_rack_marker", material="fx_rack_marker",
+                               pos=[0.09, 0.09, scene.RACK_H + 0.0005], contype=0, conaffinity=0, mass=0)
     spec.worldbody.add_camera(name="fidex_wall")
     return spec.compile(), shells
 
@@ -495,18 +545,18 @@ def degrade(img, rng):
     return cv2.imdecode(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1], cv2.IMREAD_COLOR)
 
 
-def cmd_sim(args):
-    """Render the boards from the wall camera's pose at known joint angles; does the pipeline recover them?"""
-    model, shells = sim_model(os.path.expanduser(args.shells))
+def sim_wall(res, shells="~/Downloads/fidex_so101", mirror=False):
+    """The board scene rendered from camera.json's pose: (model, data, renderer, the render's exact camera model)."""
+    model, shells = sim_model(os.path.expanduser(shells))
     print(f"shells rendered: {shells or 'none (STLs not found: boards float on the links)'}")
     data = mujoco.MjData(model)
-    cam_json = wall_camera(args.res)
-    if args.mirror_camera:     # the wall camera moved to the robot's right (mirrored in y): where the arm boards face
+    cam_json = wall_camera(res)
+    if mirror:     # the wall camera moved to the robot's right (mirrored in y): where the arm boards face
         flip = np.diag([1, -1, 1])
         cam_json["R"] = np.diag([-1, 1, 1]) @ np.asarray(cam_json["R"]) @ flip   # keep it right-handed
         cam_json["t"] = np.diag([-1, 1, 1]) @ np.ravel(cam_json["t"])
     # the render's own camera: camera.json's pose, the scaled focal, centred, no distortion
-    width, height = args.res
+    width, height = res
     f = cam_json["K"][1, 1]
     # (OpenCV puts pixel centres on integers, OpenGL on half-integers: the image centre is at W/2 - 0.5)
     truth_cam = {**cam_json, "K": np.array([[f, 0, width / 2 - 0.5], [0, f, height / 2 - 0.5], [0, 0, 1]]),
@@ -518,7 +568,20 @@ def cmd_sim(args):
     mujoco.mju_mat2Quat(quat, (world_to_cam.T @ np.diag([1, -1, -1])).ravel())   # OpenCV -> MuJoCo camera axes
     model.cam_quat[cam_id] = quat
     model.cam_fovy[cam_id] = np.degrees(2 * np.arctan(height / 2 / f))
-    renderer = mujoco.Renderer(model, height, width)
+    return model, data, mujoco.Renderer(model, height, width), truth_cam
+
+
+def sim_frame(model, data, renderer, q):
+    """The wall camera's BGR frame of the board scene at joint angles q."""
+    data.qpos[:6] = q
+    mujoco.mj_forward(model, data)
+    renderer.update_scene(data, "fidex_wall")
+    return cv2.cvtColor(renderer.render(), cv2.COLOR_RGB2BGR)
+
+
+def cmd_sim(args):
+    """Render the boards from the wall camera's pose at known joint angles; does the pipeline recover them?"""
+    model, data, renderer, truth_cam = sim_wall(args.res, args.shells, args.mirror_camera)
     rig, kin, rng = make_rig(), real.Kin(), np.random.default_rng(0)
     out_dir = os.path.join(HERE, "outputs", "fidex_sim")
     os.makedirs(out_dir, exist_ok=True)
@@ -533,10 +596,7 @@ def cmd_sim(args):
     rows = {case: [] for case in cases}
     false_4x4 = 0
     for k, q_true in enumerate(sim_poses(model)):
-        data.qpos[:6] = q_true
-        mujoco.mj_forward(model, data)
-        renderer.update_scene(data, "fidex_wall")
-        img = cv2.cvtColor(renderer.render(), cv2.COLOR_RGB2BGR)
+        img = sim_frame(model, data, renderer, q_true)
         false_4x4 += len(vision.marker_ids(img))       # our 4x4 detector must not read the 6x6 boards
         degraded = degrade(img, rng)
         for case, frame, q_read, cam_in in (("clean", img, q_true, truth_cam),

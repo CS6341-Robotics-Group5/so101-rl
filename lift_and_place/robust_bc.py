@@ -98,9 +98,9 @@ def train(args):
 
 def episode(job):
     """(placed, mean strain) for one validation scene. job = (policy folder, randomized?, seed)."""
-    folder, dr, seed = job
+    folder, dr, seed, cam = job
     # same episode length as the demos: the policy's progress input is t / STEPS
-    policy, env = load_policy(folder), RobustPlaceEnv(dr=dr, episode_steps=STEPS)
+    policy, env = load_policy(folder), RobustPlaceEnv(dr=dr, cam=cam, episode_steps=STEPS)
     obs, _ = env.reset(seed=seed)
     done, strain = False, []   # strain: how far the joint targets ran ahead of the joints (RobustPlaceEnv)
     while not done:
@@ -116,7 +116,7 @@ def evaluate(args):
     cost on top."""
     for dr in (False, True):
         with Pool(args.workers) as pool:
-            results = pool.map(episode, [(args.folder, dr, VAL_SEEDS + i) for i in range(args.episodes)])
+            results = pool.map(episode, [(args.folder, dr, VAL_SEEDS + i, args.cam) for i in range(args.episodes)])
         print(f"{'randomized' if dr else 'no randomization':17s}: placed {100 * np.mean([r[0] for r in results]):.1f} %, "
               f"strain {np.mean([r[1] for r in results]):.3f}  ({args.episodes} validation scenes)", flush=True)
 
@@ -157,5 +157,6 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--scene", type=int, default=0, help="video: which validation scene")
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--cam", type=float, default=0.0, help="eval: wall-camera view, camera pose error std (m/axis)")
     args = parser.parse_args()
     {"collect": collect, "train": train, "eval": evaluate, "video": video}[args.cmd](args)

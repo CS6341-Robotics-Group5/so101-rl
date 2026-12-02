@@ -167,20 +167,30 @@ def detect_vial(img, cam, z=LYING_Z):
     # join cap and body: on the real vial the dark band where the cap screws on splits them into two blobs
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
     # label each separate blob (0 = background); stats[i] holds blob i's bounding box and area (pixels)
-    n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    n_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
     debug = top.copy()
     debug[mask > 0] = (0.5 * debug[mask > 0] + (0, 100, 0)).astype(np.uint8)   # tint detected pixels green
     # blobs on or against the yellow rack are not the vial (2026-11-22: the no-blue fallback below took the rack's
     # ArUco or a lit edge for the vial about half the time): over 30 % of a blob within 2 cm of yellow
-    near_rack = cv2.dilate((cv2.inRange(hsv, RACK_LO, RACK_HI) > 0).astype(np.uint8), np.ones((41, 41), np.uint8)) > 0
+    yellow = (cv2.inRange(hsv, RACK_LO, RACK_HI) > 0).astype(np.uint8)
+    near_rack = cv2.dilate(yellow, np.ones((41, 41), np.uint8)) > 0
+    on_top = cv2.dilate(yellow, np.ones((21, 21), np.uint8)) > 0   # within 1 cm: a vial on the rack, not beside it
     on_rack = {label for label in range(1, n_labels)
                if np.count_nonzero(near_rack & (labels == label)) > 0.3 * stats[label, cv2.CC_STAT_AREA]}
     debug[near_rack & (mask == 0)] = (0.7 * debug[near_rack & (mask == 0)]).astype(np.uint8)   # darken the ignored zone
     # the blob holding the most cap pixels, within the size range of a vial
     best, best_cap = None, 0
     for label in range(1, n_labels):
-        if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1] and label not in on_rack:
+        if AREA[0] <= stats[label, cv2.CC_STAT_AREA] <= AREA[1]:
             cap_count = np.count_nonzero(cap & (labels == label))
+            # the near-rack rule is for the no-blue fallbacks; a blob with the blue cap is the vial even right beside
+            # the rack (2026-12-02: a vial 0-2 cm from the rack was thrown out, 5 of 5 "no vial found")
+            if label in on_rack and cap_count < 30:
+                continue
+            # ... but not a vial lying on the rack itself (a failed place, 2026-12-02): > 60 % of it within 1 cm of
+            # yellow there, 25-35 % for vials beside the rack
+            if np.count_nonzero(on_top & (labels == label)) > 0.6 * stats[label, cv2.CC_STAT_AREA]:
+                continue
             if cap_count > best_cap:
                 best, best_cap = label, cap_count
     marks = None                                              # cap-marker pixels on the map (no-blue case)
@@ -331,9 +341,16 @@ def table_pose(img, cam):
         return None
     points = np.concatenate([world[i] for i, _ in seen])
     pixels = np.concatenate([c for _, c in seen]).astype(float)
-    ok, rvec, tvec = cv2.solvePnP(points, pixels, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_SQPNP)
-    if not ok:
+    # a small flat board seen from afar has two poses that both fit within ~1 px (the mirror ambiguity): 2026-12-02 the
+    # pick flipped between frames and put the board's corners on the rack. IPPE gives both; keep the one whose
+    # orientation is closest to cam's own (camera.json / camera_arm.json: right to a few degrees), then refine
+    ok, rvecs, tvecs, _ = cv2.solvePnPGeneric(points, pixels, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_IPPE)
+    if not ok or not len(rvecs):
         return None
+    prior = np.asarray(cam["R"], float)
+    turn = [np.degrees(np.arccos(np.clip((np.trace(prior.T @ cv2.Rodrigues(r)[0]) - 1) / 2, -1, 1))) for r in rvecs]
+    best = int(np.argmin(turn))
+    rvec, tvec = cv2.solvePnPRefineLM(points, pixels, cam["K"], cam["dist"], rvecs[best].copy(), tvecs[best].copy())
     rms = np.sqrt(np.mean(np.sum((cv2.projectPoints(points, rvec, tvec, cam["K"], cam["dist"])[0].reshape(-1, 2)
                                   - pixels) ** 2, axis=1)))
     if rms > 2.0:
@@ -363,7 +380,59 @@ def open_camera(index, width=640, height=480):
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
     if not cap.isOpened():
         raise SystemExit(f"camera {index} didn't open (macOS: allow camera access for the terminal / VS Code)")
+    # auto-exposure needs ~1 s after opening: 2026-12-02 every batch's first scene frame came out half as bright (52 vs
+    # ~107) and found no vial. Read frames until the brightness settles (at most ~3 s)
+    last = None
+    for _ in range(90):
+        ok, img = cap.read()
+        if not ok:
+            continue
+        level = float(img.mean())
+        if last is not None and abs(level - last) < 0.5 and level > 20:
+            break
+        last = level
     return cap
+
+
+_VIEW = {}                     # show(): which window kind works here, and the matplotlib window's parts
+
+
+def show(title, img):
+    """Show a BGR frame in a window; returns the key pressed ("" if none), or None once the window is closed.
+    cv2.imshow where OpenCV has a GUI (macOS); else a matplotlib window (Windows laptop, 2026-12-02: the project's
+    opencv-python-headless has no imshow). In the matplotlib window q closes it, as everywhere."""
+    if _VIEW.get("cv2", True):
+        try:
+            cv2.imshow(title, img)
+            key = cv2.waitKey(30) & 0xFF
+            _VIEW["cv2"] = True
+            return "" if key == 255 else chr(key)
+        except cv2.error:                     # headless build: no window support
+            _VIEW["cv2"] = False
+    import matplotlib.pyplot as plt
+    if "fig" not in _VIEW:
+        plt.ion()
+        fig, ax = plt.subplots(figsize=(img.shape[1] / 100, img.shape[0] / 100))
+        ax.axis("off")
+        fig.subplots_adjust(0, 0, 1, 1)
+        keys = []
+        fig.canvas.mpl_connect("key_press_event", lambda event: keys.append(event.key or ""))
+        fig.canvas.manager.set_window_title(title)
+        _VIEW.update(fig=fig, artist=ax.imshow(img[:, :, ::-1]), keys=keys)
+    if not plt.fignum_exists(_VIEW["fig"].number):    # closed (q, or the window's close button)
+        return None
+    _VIEW["artist"].set_data(img[:, :, ::-1])         # BGR -> RGB
+    plt.pause(0.03)
+    return _VIEW["keys"].pop(0) if _VIEW["keys"] else ""
+
+
+def close_windows():
+    """Close what show() opened."""
+    if _VIEW.get("cv2"):
+        cv2.destroyAllWindows()
+    if "fig" in _VIEW:
+        import matplotlib.pyplot as plt
+        plt.close(_VIEW.pop("fig"))
 
 
 def grab(cap):
@@ -517,7 +586,8 @@ def cmd_extrinsics(args):
 def cmd_table(args):
     """Record the table board's corners in the robot frame, through camera.json's pose (fresh corner-drag first).
     Each later wall frame that sees the board then solves the camera pose by itself (table_pose)."""
-    cam, cap = load_camera(), open_camera(args.camera, *cam["size"].astype(int))
+    cam = load_camera()
+    cap = open_camera(args.camera, *cam["size"].astype(int))
     layout = table_layout(args.size / 100)
     found = {}                                           # id -> list of (4, 3) robot-frame corners, one per frame
     for _ in range(10):
