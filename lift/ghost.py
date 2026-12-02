@@ -7,6 +7,8 @@ import argparse
 import cv2
 import numpy as np
 
+import vision
+
 REF = "ghost_ref.png"
 
 ap = argparse.ArgumentParser()
@@ -40,6 +42,6 @@ while True:
     view = cv2.addWeighted(ref, 0.5, frame, 0.5, 0)
     cv2.putText(view, f"shift {shift:.1f} px", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1,
                 (0, 255, 0) if shift < 2 else (0, 0, 255), 2)
-    cv2.imshow("ghost (q quits)", view)
-    if cv2.waitKey(1) & 0xFF == ord("q"):
+    if vision.show("ghost (q quits)", view) in (None, "q"):   # cv2 window, or matplotlib where OpenCV has none
         break
+vision.close_windows()

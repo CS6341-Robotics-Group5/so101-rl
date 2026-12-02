@@ -7,7 +7,8 @@
 # Each loop.py writes runs/loop_<tag>/report.json; this script's own log is runs/abc_<time>.log.
 # -Python: a python.exe with the project installed, e.g. one with a CUDA build of PyTorch (robust_bc.copy then trains
 # on the GPU: 2026-11-26, a copy took 21 min on an RTX 5080 laptop GPU vs 136 min on the CPU). Default: `uv run python`.
-param([string]$Python = "")
+# -Mix: share of B's and C's extra scenes that are failure variations, the rest random (loop.py --mix; 1 = round 1).
+param([string]$Python = "", [double]$Mix = 1.0)
 $ErrorActionPreference = "Stop"
 $uv = "uv"
 if (Test-Path "C:\Users\dal932200\AppData\Roaming\Python\Python314\Scripts\uv.exe") {
@@ -42,6 +43,7 @@ $realRuns = Get-ChildItem real_runs -Directory | Where-Object {
     ForEach-Object { "real_runs/$($_.Name)" }
 
 Step "condition A (uniform)" @("failure_loop/loop.py", "--uniform")
-Step "condition B (sim failures: $simfail)" @("failure_loop/loop.py", "real_runs/$simfail")
-Step "condition C (real failures)" (@("failure_loop/loop.py") + $realRuns + @("--include-borderline"))
+$mixArgs = @("--mix", [string]::Format([Globalization.CultureInfo]::InvariantCulture, "{0}", $Mix))
+Step "condition B (sim failures: $simfail)" (@("failure_loop/loop.py", "real_runs/$simfail") + $mixArgs)
+Step "condition C (real failures)" (@("failure_loop/loop.py") + $realRuns + @("--include-borderline") + $mixArgs)
 "`n===== done ($(Get-Date -Format 'HH:mm:ss'))" | Tee-Object -FilePath $log -Append
