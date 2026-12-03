@@ -904,13 +904,16 @@ Pause the background training jobs while the arm runs: `pkill -STOP -f "robust_b
 **YOLO (B):** `uv run --no-sync python real_place.py --port /dev/tty.usbmodem5B901033001 --camera 0 --gripper-check --intrinsics wall_720.json --yolo --episodes 5`.
 Check the `ep*_vial_map.jpg` it saves: the vial outline should sit on the vial.
 
-**1. Push-T fine-tune (lab GPU).** In Hammad's repo (github.com/Hammadomar1/Sim2Real2Sim), folder `s2r2s/`:
+**1. Push-T fine-tune (lab GPU).** In Hammad's repo (github.com/Hammadomar1/Sim2Real2Sim), folder `s2r2s/`. First the robot
+model (not in git; his `scripts/setup.ps1` fetches it, Windows only). On Linux, from `Sim2Real2Sim/`:
+`git clone --filter=blob:none --no-checkout https://github.com/google-deepmind/mujoco_menagerie.git assets/menagerie`,
+`git -C assets/menagerie sparse-checkout set robotstudio_so101`, `git -C assets/menagerie checkout 4d038b3feae26ec82b46a4d586379114012a8ac7`.
 ```
 uv sync
-python -m s2r2s.train --run tee_flat_v1 --init runs\tee_v1\best.pt --no-curriculum --minutes 30 --set scene.lightbox=false rand.joint_offset_deg=1.0 rand.backlash_deg=1,1,1,1 rand.table_friction=0.2,0.9 rand.obs_latency_steps=0,3
+uv run python -m s2r2s.train --run tee_flat_v1 --init runs/tee_v1/best.pt --no-curriculum --minutes 30 --set scene.lightbox=false rand.joint_offset_deg=1.0 rand.backlash_deg=1,1,1,1 rand.table_friction=0.2,0.9 rand.obs_latency_steps=0,3
 ```
 His lightbox recipe (`LIGHTBOX.md`) with `scene.lightbox=false`: the flat table plus +-1 deg calibration, backlash,
-friction, camera delay. Result: `runs\tee_flat_v1\best.pt`. Slashes: `\` on Windows, `/` on Mac/Linux.
+friction, camera delay. Result: `runs/tee_flat_v1/best.pt`. Lab machine is Linux: `/` slashes, and `uv run` (plain `python` is the system 3.9).
 
 **2. Hammad's fixes (merged: IPPE mirror-pose fix, auto-exposure wait, vial beside the rack, `--retry`).**
 ```
@@ -968,6 +971,90 @@ and compare.py's) are likely pessimistic. Real stop-and-look attempts are worth 
 **YOLO vial detector (`yolo_vial.py`):** 144 hand-labelled wall frames (cap middle + bottom end), training on the Mac;
 `check` compares it with the colour detector on 24 held-out frames (`yolo/check.log`). Use on the arm with `--yolo`
 (`uv run --no-sync`), only if `check` says it beats the colour detector.
+
+## Session 20 · 2026-12-03 · lab day (in progress)
+
+**For Hammad: what changed today (summary).**
+- **The gripper check was still using the old black jaw's tip.** Since the blue jaw went on (12-01), `seen_tip` found
+  the tip from the wrist board through the model's tip, because `lift/gripper_tip.json` was never saved
+  (`tip_board/readings.json` had 1 reading; `fit` needs 2+). So 12-02's runs (steady ~-2.9 cm corrections, 1/7) had it
+  too. Today: measured with `tip_board.py` and saved, one tip for jaws down (the grasp check) and one for jaws turned
+  (the release check: 1.2 cm apart along the jaw). `seen_tip` picks by the jaw direction.
+- **Unchanged:** both policies, `real_cal.json` (servos), camera files (`camera.json`, `wall_720.json`, table board),
+  scene lists, `failure_loop/`. The only new saved calibration is `lift/gripper_tip.json`.
+- `tip_board/readings.json`: the 12-02 reading was dropped (1.7 cm off today's, other session);
+  `readings_with_1202.json` keeps it.
+- **Opt-in only** (off unless passed): `--yolo` (YOLO vial; colour's centre sits 1-2 cm toward the cap),
+  `--check-dz-offset`, `--slot-shift` (workarounds tried before the tip was measured; not needed now),
+  `camera_eval.py`, `policy-cont`.
+- **Your 12-02 runs used the old tip, so they don't compare with runs from today on.** For the eval_s2 head-to-head,
+  run policy-slow and policy-C-r2 under today's setup:
+  `real_place.py --port <port> --camera 0 --gripper-check --intrinsics wall_720.json [--yolo] --policy policy-C-r2 --scene-id eval-XX`.
+  Same `--yolo` choice for both policies.
+
+**Camera check, offline (`lift_and_place/camera_eval.py`, run on each run's saved wall frame).** Rack: the yellow
+outline's slot vs the rack marker's centre, same pixel-to-rack-top mapping: **2-4 mm on all six 12-01 frames.** The
+rack is found well. (The marker sits over a different slot from the one `RACK_MARKER`'s comment says: the slot under it
+is 6 cm from slot 3. Harmless: nothing uses it for the slot.) Vial: colour vs YOLO centres differ by 12-34 mm, mostly
+forward (a steady ~15 mm on the 12-01 frames). One of them is biased; neither is the truth, so this needs a reference
+(placement template, see below) before deciding.
+
+**Push-T fine-tune done** (`tee_flat_v1`, 30 min, 99.5 M samples, lab machine `~/Documents/Sim2Real2Sim/s2r2s/runs/tee_flat_v1/best.pt`):
+flat table with +-1 deg calibration, backlash, friction, camera delay. Eval, 512 fixed scenes: **98.6 % success**, 1.0 mm / 1.3 deg
+mean (p90 2.2 mm / 4.0 deg), 1.0 % failures, 4.6 s to goal. (tee_v1 without the errors: 96.6 %, 79.8 % with backlash.)
+
+**Runs.** (filled in as they happen)
+- `20261203-103039` ep0: skipped, sim preview failed (missed grasp in sim). Vial 23.9 fwd / -4.6 left = ~24 cm from
+  the pan axis, near policy-slow's 26 cm edge: move vials to ~18-20 cm fwd. Camera: rack found (no rack marker today),
+  vial found, cap direction right; colour centre 22 mm toward the cap vs YOLO. The colour mask misses the clear conical
+  tip (`CAP_SHIFT` = 12 mm was measured in sim, where the tip renders grey), so the colour centre is likely ~1-2 cm
+  toward the cap on the real vial. Along the vial, so the grasp tolerates it best.
+- `20261203-105218` ep0: "no vial found" at runtime, yet the saved frame detects fine (colour 677 cap px, YOLO, 40/40
+  with added noise, rack 2 mm from its marker). Not reproduced; ep1 same scene found it.
+- `20261203-105218` ep1 (policy-slow, `--gripper-check`, vial ~20 fwd / -3 left, cap away): **missed grasp.** The
+  video: the moving jaw came down at the cap end and pushed the vial ~3 cm toward the robot, then closed beyond it.
+  Grip target = vial centre + 3.5 cm toward the cap; the colour centre was 11 mm further toward the cap than YOLO's,
+  so the jaws aimed ~4.6 cm out, at the wider cap. Same bias as above: next runs with `--yolo`.
+  (The wrist video shows the laptop's own webcam: the wrist camera index is wrong today.)
+- `20261203-110401` ep0 (`--yolo --gripper-check`, vial 17.0 fwd / -1.4 left, cap -1 deg, preview placed): **missed
+  grasp.** Checks: 9 wrist markers at 0.9-1.0 px; vial moved +1.4 fwd / -0.6 left, tip -2.6 cm (camera - servos);
+  slot +2.9 fwd / -0.6 left, tip -2.2. (An earlier note here blamed a -3 cm sideways check error: wrong, it read the
+  tracker's logged vial, not the check. Also: the wall video spans the checks and the swing back, so policy steps
+  can't be mapped to video frames by proportion; the 105218 frame reading above may be off too.)
+- **Both misses (105218 ep1 colour, 110401 ep0 YOLO), as seen by Yusuf: aim good (slightly toward the cap, centred
+  across), jaws closed too high.** The check's tip height (-2.6 / -2.2 cm) is larger than the touch measurement on 11-30
+  (~-1.7), and height is the camera's weakest axis from the side. New flag `--check-dz-offset CM` (+ = lower), applied
+  only to checks that read the board. Trying +1.0.
+- **Root cause: the check still used the old black jaw's tip.** Hammad's `lift/tip_board.py` (merged) measures the
+  blue jaw's tip, but `gripper_tip.json` was never saved (1 reading). Today: spots from the table board, readings at the
+  rack marker's 4 corners (9 wrist markers, 1.0-1.3 px; spots 1-2 hung / board not visible). The old 12-02 reading
+  disagreed by 1.7 cm (other session) and was dropped (`tip_board/readings_with_1202.json` keeps it). Fit, 4 readings:
+  tip - spot rms servos 1.5 cm, board + old tip 1.5 cm (always ~0.6 cm low, ~1 cm left), **board + fitted tip 0.5 cm**.
+  New tip 1.4 cm from the model's (-1.1, -0.7, +0.4 cm in the gripper frame), saved to `lift/gripper_tip.json`.
+  Caveat: all four spots are at one height and within 4 cm; a low spot would pin the fit better.
+- `20261203-111825` ep0 (`--yolo --gripper-check`, new jaw tip): **grasped correctly**, then missed the hole on the
+  place: **the vial came down upright but ~3 cm too far forward** of slot 0 (over the gap toward the far holes; photos
+  from Yusuf, no tilt). Checks: grasp +1.0 fwd / +0.1 left, tip -1.7 cm (was -2.6 with the old tip; matches 11-30's
+  touch ~-1.7); release slot **+3.4 fwd** / 0.0 left, tip -1.0. So the release check's forward correction overshot.
+  Likely: the tip fit's readings all had the jaws pointing down; at the release the gripper is turned (vial upright),
+  so the fit's leftover error lands forward there. Proper fix: tip_board readings with the gripper turned as at the
+  release. Workaround: `--slot-shift FWD LEFT` (cm after the release check): `--slot-shift -3 0`.
+- **Root cause of the release overshoot (measured, no offsets):** the release check sees the tip with the gripper
+  turned (jaws horizontal), the tip was fitted with the jaws down. 4 more tip_board readings with the gripper turned
+  (spots 5-8): each orientation fits itself to 0.4-0.5 cm, but the two tips differ by 1.2 cm along the jaw and 0.9 cm
+  across (one tip for both: 0.9 cm rms). `gripper_tip.json` now holds both (`tip_in_gripper` jaws down, `tip_turned`);
+  `real_place.seen_tip` picks by the jaw direction (down if its z < -0.7). Replaying 111825's release check on its saved
+  photo: +3.4 fwd with the down tip (= what the run did), **+2.4 with the turned tip**. The turned readings' own servo
+  error is ~+1.6 fwd, so ~0.8 cm remains: those readings had the jaws ~17 deg below horizontal (z -0.3), the release
+  check is horizontal (z 0.0). Next: 2-3 readings with the jaws as horizontal as possible, refit, replay.
+  Rack detection itself is fine: yellow slot vs rack marker 2-4 mm on today's frames. Vial: going with YOLO (colour's
+  centre sits 1-2 cm toward the cap: its mask misses the clear tip).
+- **policy-cont (`--continuous`) not tested today (decision).** Stop-and-look with policy-slow is the config being
+  fixed and is what the presentation needs; Push-T is still untouched (2+ h). policy-cont's sim gain was borderline
+  (26 vs 16 %, under a tip-error model now known to be off). It wouldn't fix today's problem: `--continuous` reads the
+  tip from the same wrist board (`seen_tip`, so it inherits the per-orientation tip fix), and the board blurs in motion
+  (reads only on near-still frames: 1 grasp in 5 before). What it would add: no stops, correction at every height, and
+  the report's contribution story. Try it (3 attempts, ~15 min) after Push-T or on another lab day.
 
 ## To do (Yusuf), from 2026-11-25
 
