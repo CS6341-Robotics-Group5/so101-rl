@@ -972,7 +972,7 @@ and compare.py's) are likely pessimistic. Real stop-and-look attempts are worth 
 `check` compares it with the colour detector on 24 held-out frames (`yolo/check.log`). Use on the arm with `--yolo`
 (`uv run --no-sync`), only if `check` says it beats the colour detector.
 
-## Session 20 · 2026-12-03 · lab day (in progress)
+## Session 20 · 2026-12-03 · lab day (paused)
 
 **For Hammad: what changed today (summary).**
 - **The gripper check was still using the old black jaw's tip.** Since the blue jaw went on (12-01), `seen_tip` found
@@ -1002,6 +1002,27 @@ forward (a steady ~15 mm on the 12-01 frames). One of them is biased; neither is
 **Push-T fine-tune done** (`tee_flat_v1`, 30 min, 99.5 M samples, lab machine `~/Documents/Sim2Real2Sim/s2r2s/runs/tee_flat_v1/best.pt`):
 flat table with +-1 deg calibration, backlash, friction, camera delay. Eval, 512 fixed scenes: **98.6 % success**, 1.0 mm / 1.3 deg
 mean (p90 2.2 mm / 4.0 deg), 1.0 % failures, 4.6 s to goal. (tee_v1 without the errors: 96.6 %, 79.8 % with backlash.)
+
+**Push-T setup on the Mac (in progress).** Hammad's repo at `~/Desktop/Projects/so101/Sim2Real2Sim` + pinned Menagerie.
+His `uv sync` can't install on macOS (torch pinned to the CUDA 12.8 index: Linux/Windows wheels only), so his code runs
+from our venv: `env PYTHONPATH=. ../../so101-rl/.venv/bin/python` in `s2r2s/`. **His arm model and ours are identical**
+(gripper pose matches to 0.0 mm / 0.0 deg at 5 poses), so our `real_cal.json` converts exactly:
+`calibration/joint_map.json` = sign [1,1,1,1,1], offset_deg [7.93, 1.11, 12.28, -8.45, -4.88] (`-degrees(offset)`).
+LeRobot calibration copied to id `s2r2s_follower`. Offline safety self-test 10/10. His tools fail with the arm when run
+as `python -m s2r2s.hardware.safety` ("SO101Robot needs a SafetyGuard": the module loads twice, as `__main__` and as
+`safety`, so isinstance fails); run as `python -c "from s2r2s.hardware.safety import main; main()" <args>`.
+Concern: our servo calibration's tip error is 0.7-2.1 cm (today's tip_board readings); Push-T wants ~1 deg.
+
+**Paused here (2026-12-03, midday). Where things stand / next:**
+- Vial: grasp fixed (blue-jaw tip measured). Release: per-orientation tip in place; replay says the check now corrects
+  +2.4 fwd instead of +3.4, ~0.8 cm still to go. **Next: one test run with the new tips** (command above, `--yolo`, no
+  offsets); if it lands ~1 cm forward, 2-3 tip_board readings with the jaws as horizontal as possible, refit, replay.
+- Push-T: Mac setup done up to the safety test with the arm (`python -c "from s2r2s.hardware.safety import main;
+  main()" --robot so101 --port <port> --map calibration/joint_map.json --wiggle`; not run yet). Then: decide on
+  the joint map (converted ours, or refit offsets from the 8 tip_board readings + 2-3 at mat height: our tip error is
+  1.5 cm rms), move the camera to the back, his `camera_calibrate settings / intrinsics / extrinsics / colours /
+  check`, then the runner with `tee_flat_v1` (download from `yfshaikh/push-t-tee-flat-v1` if the upload ran).
+- policy-cont: skipped today (see above). SmolVLA: model saved on the lab machine, untested.
 
 **Runs.** (filled in as they happen)
 - `20261203-103039` ep0: skipped, sim preview failed (missed grasp in sim). Vial 23.9 fwd / -4.6 left = ~24 cm from
