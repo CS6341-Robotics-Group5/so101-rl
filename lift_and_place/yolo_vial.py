@@ -265,7 +265,7 @@ def on_plane(cam, pixels, z):
 
 
 def detect(img, cam, z=vision.LYING_Z):
-    """vision.detect_vial's contract: (centre xyz, unit axis toward the cap, debug picture) or None."""
+    """vision.detect_vial's contract: (centre xyz, unit axis toward the cap, info dict: debug picture, cue, size) or None."""
     k = keypoints(img)
     if k is None:
         return None
@@ -275,7 +275,8 @@ def detect(img, cam, z=vision.LYING_Z):
     debug = img.copy()
     cv2.circle(debug, tuple(int(v) for v in k[0]), 6, (255, 255, 0), 2)
     cv2.drawMarker(debug, tuple(int(v) for v in k[1]), (0, 0, 255), cv2.MARKER_TILTED_CROSS, 12, 2)
-    return centre, axis, debug
+    length = 1000 * np.linalg.norm(cap - base)
+    return centre, axis, {"debug": debug, "cue": "yolo", "length_mm": length, "width_mm": 0.0}   # detect_vial's info
 
 
 def check(args):

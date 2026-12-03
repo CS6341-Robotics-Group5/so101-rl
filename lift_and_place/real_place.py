@@ -961,7 +961,11 @@ def seen_tip(img, joint_angles, cam):
     tip = (data.site_xpos[real.MODEL.site("gripperframe").id] - origin) @ rotation
     if os.path.exists(GRIPPER_TIP_JSON):       # the jaw's tip as measured after a gripper change (lift/tip_board.py)
         with open(GRIPPER_TIP_JSON) as f:
-            tip = np.array(json.load(f)["tip_in_gripper"])
+            measured = json.load(f)
+        # jaws pointing down (the grasp) vs turned (the release, vial upright): measured separately, 1.2 cm apart
+        # along the jaw (2026-12-03: one tip for both left the release check ~1.2 cm off, overshooting forward)
+        jaws_down = (rotation @ [0.0, 0.0, -1.0])[2] < -0.7
+        tip = np.array(measured["tip_in_gripper"] if jaws_down or "tip_turned" not in measured else measured["tip_turned"])
     pixels = np.concatenate([found[i] for i in ids]).astype(float)
     ok, rvec, tvec = cv2.solvePnP(local, pixels, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_SQPNP)
     if not ok:
@@ -1237,6 +1241,12 @@ def check_episode(arm, plan, vial, top, args, cam_state, out, ep):
             pos = found[0]
         else:
             top = found[0]
+    if any(args.check_dz_offset):         # the check's height reads high: closes above the vial (2026-12-03)
+        offset = np.resize(np.array(args.check_dz_offset, float) / 100, 2)    # one value -> both; two: MAT RACK
+        dz = dz + np.where([n in read for n in ("grasp", "release")], offset, 0.0)
+    if args.slot_shift:                   # the release check's forward correction overshot ~3 cm (2026-12-03)
+        top = top + np.r_[np.array(args.slot_shift) / 100, 0]
+        print(f"  slot target shifted by hand: {args.slot_shift[0]:+.1f} fwd {args.slot_shift[1]:+.1f} left cm")
     print(f"  tip height corrections: mat {100 * dz[0]:+.1f}, rack {100 * dz[1]:+.1f} cm")
     return (pos, axis), top, dz, read
 
@@ -1400,6 +1410,8 @@ def main():
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, nargs="+", metavar="CM", help="real arm default 2 -1 (2026-11-22). cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
     parser.add_argument("--gripper-check", action="store_true", help="before each real run, the arm stops 5 cm above its grasp and its release (from the sim preview) and the wall camera measures the jaw tip (FidEx boards) against the vial / slot: replaces --vial-shift / --tip-dz (each falls back to them if no gripper board is read)")
+    parser.add_argument("--check-dz-offset", type=float, nargs="+", default=[0.0], metavar="CM", help="with --gripper-check: one value, or two (MAT RACK): cm added to the check's tip height correction (+ = the arm goes lower). 2026-12-03: the check said -2.6 cm and the jaws closed ~1 cm above the vial's middle; touch said ~-1.7")
+    parser.add_argument("--slot-shift", type=float, nargs=2, metavar=("FWD", "LEFT"), help="with --gripper-check: cm added to the slot target after the release check (2026-12-03: the vial came down ~3 cm too far forward after a +3.4 fwd check correction: try -3 0)")
     parser.add_argument("--yolo", action="store_true", help="find the vial with yolo_vial.py's keypoint model (yolo/vial.pt) instead of the colour detector; run with `uv run --no-sync` (ultralytics is installed outside uv sync)")
     parser.add_argument("--continuous", action="store_true", help="the continuous gripper check (no stops): during the run the wall camera (1280x720) reads the wrist board on every frame and the policy's tip input is the servos' plus the camera's offset (TipFix); the vial and slot get the rack marker's plane. Needs the saved camera pose (--camera-from-arm once)")
     parser.add_argument("--camera-from-arm", action="store_true", help="run this after moving the wall camera: in the first episode the arm shows its gripper boards to it at 5 poses (tip 16+ cm up, clear of the rack) and the camera's pose is solved from them (no corner-drag; camera.json then only gives the lens) and saved to lift/camera_arm.json. Later --gripper-check runs reuse the saved pose without this flag")

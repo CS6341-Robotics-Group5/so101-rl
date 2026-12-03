@@ -1,0 +1,22 @@
+{
+ "tip_in_gripper": [
+  0.0009214656724378797,
+  -0.0076237574976188395,
+  -0.09397303064895068
+ ],
+ "model_tip": [
+  0.012000000000000007,
+  -0.00021800000000001804,
+  -0.09812700000000002
+ ],
+ "when": "2026-12-03 (down: 4 readings, turned: 4)",
+ "readings": 8,
+ "rms_cm": 0.52,
+ "rms_model_cm": 1.49,
+ "why": "gripper rebuilt 2026-12-01 (blue standard jaw): the tip the wrist board predicts moved; tip_turned: readings with the gripper turned as at the release (jaws not pointing down)",
+ "tip_turned": [
+  0.0005535516891694756,
+  -0.016924834275564102,
+  -0.1061384255564838
+ ]
+}
