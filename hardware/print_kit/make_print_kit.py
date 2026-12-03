@@ -32,13 +32,14 @@ for name, od in (("hanoi_ring_small", 34), ("hanoi_ring_medium", 44), ("hanoi_ri
     save(revolve([(ri + CH, 0), (ro - 1, 0), (ro, 1), (ro, H - 1), (ro - 1, H), (ri + CH, H), (ri, H - CH), (ri, CH)]), name)
 
 # ---- base with pegs, one piece: 160 mm disc, 8 mm thick; pegs on a 47 mm radius (triangle side 81 mm: the largest
-# ring is 54 mm, leaving ~27 mm for the jaws between neighbours). Peg: 16 mm shaft for 62 mm (3 rings x 20 + 2), then a
-# 14 mm cone to a 6 mm tip, so a ring lands even when it arrives ~7 mm off centre (hole 22 vs tip 6).
+# ring is 54 mm, leaving ~27 mm for the jaws between neighbours). Peg: 16 mm shaft to z=50, then an 8 mm cone to an 8 mm
+# tip at z=58 (was 70/84). Short pegs let the gripper come straight down over them and carry rings low enough for a
+# top-down grip; matches PEG_SHAFT_TOP / PEG_TIP in so101/hanoi.py (sim: 98% single moves vs 51% with the 84 mm pegs).
 R_PEG, ANGLES = 47.0, (90, 210, 330)
 base = cylinder(radius=80, height=8, sections=SEG)
 base.apply_translation([0, 0, 4])
 for a in ANGLES:
-    peg = revolve([(0, 7), (8, 7), (8, 70), (3, 84), (0, 84)])     # starts 1 mm inside the disc so they fuse
+    peg = revolve([(0, 7), (8, 7), (8, 50), (4, 58), (0, 58)])     # starts 1 mm inside the disc so they fuse
     peg.apply_translation([R_PEG * math.cos(math.radians(a)), R_PEG * math.sin(math.radians(a)), 0])
     base = base.union(peg)
 pad = box([34, 34, 1.2])                                          # 0.6 mm deep pocket for the paper marker (id 6)

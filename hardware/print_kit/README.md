@@ -10,7 +10,7 @@ bed works.
 
 | File | Qty | Size | Notes |
 |---|---|---|---|
-| `hanoi_base_with_pegs.stl` | 1 | 160 × 160 × 84 mm | Base and 3 pegs in one piece. Pegs taper to a point so a ring lands even ~7 mm off center. |
+| `hanoi_base_with_pegs.stl` | 1 | 160 × 160 × 58 mm | Base and 3 pegs in one piece. Short pegs (shaft to 50 mm, cone to 58 mm) so the gripper can grasp top-down. The first print had 84 mm pegs. |
 | `hanoi_ring_large.stl` | 1 | Ø54 × 20 mm | 22 mm hole, chamfered both sides |
 | `hanoi_ring_medium.stl` | 1 | Ø44 × 20 mm | |
 | `hanoi_ring_small.stl` | 1 | Ø34 × 20 mm | |
@@ -32,7 +32,7 @@ Material: **PLA, matte** (not silk, metallic or translucent: shiny or see-throug
 | Supports | **Off** | **Off** | Off |
 | Brim | Off | Off (8 mm brim only if the first layer lifts) | Off |
 | Orientation | Flat, as loaded | Flat on the disc, pegs up, as loaded | Flat, pocket up |
-| Rough time / filament | ~40–70 min and ~10–35 g each | ~4–5 h, ~120 g | ~30 min, ~15 g |
+| Rough time / filament | ~40–70 min and ~10–35 g each | ~4 h, ~110 g | ~30 min, ~15 g |
 
 Total: about 200 g of filament. The chamfers and the peg cones are 45° or steeper, so nothing needs supports.
 

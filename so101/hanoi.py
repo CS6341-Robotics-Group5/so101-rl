@@ -1,12 +1,11 @@
 """Tower of Hanoi kit in sim: base with 3 pegs + 3 rings (hardware/print_kit). Step 1 of the Hanoi pipeline
 (scene -> scripted move -> demos -> BC copy, the same path as place.py -> policy-slow).
 
-Grip (checked against the model's jaw collision geoms, 2026-11-30): across the ring's outer diameter, fingers
-horizontal, ring axis along the jaws' y (the same tip orientation as the upright vial carry, so place.ik_axis with
-axis UP applies). All three rings fit: the ring centre 20-30 mm back from the tips needs the jaw open to
-q = 0.36 (34 mm), 0.51 (44 mm), 0.74-0.97 (54 mm) of its 1.75 range. The palm is ~60 mm behind the tips, so the open
-jaws can come down over a peg with the peg between the fingers. Top-down (fingers pointing down) can't work:
-the peg sticks up 64+ mm above a low ring, into the palm.
+Grip: top-down, jaws across the ring's outer diameter (all three rings fit the jaw). The side grip fails (the wrist
+lands on a neighbouring peg). Top-down needs the peg to stay out of the palm and the carry over the peg tips to stay
+low enough for the hand to point down, so the pegs are shorter than printed (tip 58 mm, not 84).
+Script success, 128 random moves / 48 full 7-move solves (2026-12-02): short pegs 125/128 and 37/48; as printed
+65/128; 24 mm spacers under the rings (LIFT) 106/128 (single moves measured before the grip-offset fix).
 """
 import json
 import os
@@ -16,18 +15,20 @@ import numpy as np
 
 from so101 import scene
 from so101.lift import PAN_XY
-from so101.place import _driver, ik_axis
+from so101.place import _driver
 
 # Kit (make_print_kit.py), metres. Heights are from the base's underside.
 BASE_R, BASE_T = 0.080, 0.008
 PEG_R, PEG_ANGLES = 0.047, np.radians([90, 210, 330])
-PEG_SHAFT_R, PEG_SHAFT_TOP, PEG_TIP_R, PEG_TIP = 0.008, 0.070, 0.003, 0.084
+PEG_SHAFT_R, PEG_SHAFT_TOP, PEG_TIP_R, PEG_TIP = 0.008, 0.050, 0.004, 0.058   # printed: 0.070, 0.003, 0.084
 RING_OD = (0.034, 0.044, 0.054)   # ring 0 small (blue), 1 medium (red), 2 large (grey)
 RING_HOLE, RING_H = 0.022, 0.020
 RING_MASS = (0.012, 0.020, 0.030)  # TODO: weigh the printed rings (30 % gyroid)
 RING_RGBA = ([0.1, 0.3, 0.9, 1], [0.85, 0.1, 0.1, 1], [0.55, 0.55, 0.55, 1])
 KIT_FRICTION = [0.4, 5e-3, 1e-4]   # PLA on PLA  # TODO: measure
 KIT_SOLREF = [0.01, 1]             # stiffer than the 0.02 default (as the jaws): light rings sank into the base and jittered
+LIFT = 0.0                         # rings rest this far above the base top (a spacer sleeve on each peg); 0: on the base
+COLLAR_R = 0.015                   # under the smallest ring (17 mm), over the 8 mm shaft
 SEGMENTS = 16                      # boxes per ring
 CYL, BOX, MESH = scene.CYL, scene.BOX, mujoco.mjtGeom.mjGEOM_MESH
 
@@ -48,15 +49,20 @@ def add_hanoi(spec):
     # - ring-on-ring as boxes: 16 x 16 segment pairs, ~220 contacts per stacked pair; the solver left them unresolved
     #   and kicked rings off at up to 5 m/s (stacks held 10-21 of 24). So ring boxes (contype 2, conaffinity 1) don't
     #   touch each other; a ring rests on the one below on 4 feet (contype 16, conaffinity 2).
-    # Ring boxes still hit the mat, pegs and jaws (bit 1) and the square (contype 8, conaffinity 2).
+    # Ring boxes still hit the mat, pegs and jaws (bit 1). The square (contype 8, conaffinity 16) takes only the feet:
+    # 16 boxes resting on it hopped and launched a lone ring off a short peg (2026-12-02).
     kit.add_geom(name="hanoi_base", type=CYL, size=[BASE_R, BASE_T / 2, 0], pos=[0, 0, BASE_T / 2], mass=0.1,
                  contype=4, conaffinity=1, friction=KIT_FRICTION, solref=KIT_SOLREF, rgba=[0.75, 0.75, 0.78, 1])
     # ponytail: corners reach 106 mm vs the disc's 80; a ring knocked off at 45 deg could rest on one. Ring footprints
     # reach 47 + 27 = 74 mm, so 75 is the smallest square that holds them
-    kit.add_geom(name="hanoi_ring_floor", type=BOX, size=[0.075, 0.075, BASE_T / 2], pos=[0, 0, BASE_T / 2], mass=0,
-                 contype=8, conaffinity=2, group=3, friction=KIT_FRICTION, solref=KIT_SOLREF, rgba=[0, 0, 0, 0])
+    kit.add_geom(name="hanoi_ring_floor", type=BOX, size=[0.075, 0.075, BASE_T / 2], pos=[0, 0, BASE_T / 2 + LIFT], mass=0,
+                 contype=8, conaffinity=16, group=3, friction=KIT_FRICTION, solref=KIT_SOLREF, rgba=[0, 0, 0, 0])
     for i, (x, y) in enumerate(peg_offsets()):
         # the mesh is recentred on its own centroid when compiled; pos/refpos=0 keeps it where we put the vertices
+        if LIFT:   # visible collar; rings rest on the raised invisible square (contype 4: only the arm hits it)
+            kit.add_geom(name=f"hanoi_collar{i}", type=CYL, size=[COLLAR_R, LIFT / 2, 0], pos=[x, y, BASE_T + LIFT / 2],
+                         mass=0.003, contype=4, conaffinity=1, friction=KIT_FRICTION, solref=KIT_SOLREF,
+                         rgba=[1, 0.55, 0.1, 1])
         kit.add_geom(name=f"hanoi_peg{i}", type=MESH, meshname="hanoi_peg", pos=[x, y, 0], mass=0.007,
                      friction=KIT_FRICTION, solref=KIT_SOLREF, rgba=[0.75, 0.75, 0.78, 1])
     for k, od in enumerate(RING_OD):
@@ -119,7 +125,7 @@ def place_kit(model, data, center, yaw, stacks):
     for peg, stack in enumerate(stacks):
         for level, k in enumerate(stack):
             scene.place_free_body(model, data, f"ring{k}",
-                                  [*peg_xy(data, peg), scene.MAT_TOP + BASE_T + RING_H * (level + 0.5)])
+                                  [*peg_xy(data, peg), ring_z(level)])
 
 
 def ring_pos(data, k):
@@ -130,103 +136,138 @@ def on_peg(data, k, peg, level, tol=0.004):
     """Ring k sits on peg at stack level (0 = on the base): centred within tol and at that height (3 mm)."""
     pos = ring_pos(data, k)
     return bool(np.linalg.norm(pos[:2] - peg_xy(data, peg)) < tol
-                and abs(pos[2] - (scene.MAT_TOP + BASE_T + RING_H * (level + 0.5))) < 0.003)
+                and abs(pos[2] - ring_z(level)) < 0.003)
 
 
 # ---- scripted move (the "expert" the BC copy will learn from, like place.scripted_place) ----
-DEPTH = 0.025        # ring centre this far behind the fingertips (along the tip's x): the jaws wrap past its middle
-FIXED_JAW_Z = -0.019  # the fixed jaw's inner face, along the tip's z (probe: same at every opening; the moving jaw is +z)
-JAW_CLEAR = 0.006    # aim the ring's edge this far off the fixed jaw; the moving jaw side keeps 15+ mm at JAW_OPEN
-GRIP_UP = 0.003      # grip 3 mm above the ring's middle: the fingers' lower edge stays off the wider ring below
-JAW_OPEN, JAW_CLOSE = 1.3, -0.17   # close: target past the ring, so the jaw squeezes it (as the vial)
+# Top-down grip (fingers straight down, jaws closing across the ring's outer diameter). The side grip (fingers level)
+# failed 360/360 in sim: the wrist trails at ring height and lands on the near peg. Top-down only needs the peg to stay
+# out of the palm: the peg may reach ~58 mm above the fingertips (jaw probe, 2026-12-02), so LIFT raises the rings.
+DEPTH = 0.002        # ring centre this far above the fingertips: tips 6 mm above its bottom, clear of the wider ring below
+FIXED_JAW_Z = -0.019  # the fixed jaw's inner face, along the tip's z (the moving jaw is on +z)
+JAW_CLEAR = 0.003    # ring edge this far off the fixed jaw
+JAW_OPEN = (0.5, 0.6, 0.8)          # per ring, small to large: moving jaw 7-11 mm off the ring's edge. Wider, closing swept
+                                    # the jaw down through ~7 cm out and into the next stack (fully open it swings up)
+JAW_CLOSE = -0.17                   # target past the ring, so the jaw squeezes it (as the vial)
+JAW_SIDE = 1                        # 1: fixed jaw on the kit's outside, moving jaw opens toward the centre; -1: flipped
 CARRY_CLEAR = 0.015  # carried ring's bottom this far above the peg tips
-RELEASE_UP = 0.078   # let go with the ring's bottom here (above the base's underside): around the cone (70-84 mm),
-                     # where a ring up to ~6 mm off centre still finds the shaft; it then slides down
+DROP = 0.004         # let go with the ring's bottom this far above where it will rest
 UP = np.array([0.0, 0.0, 1.0])
 
 
-def tip_rotation(center):
-    """Starting guess for the tip frame (columns x, y, z in world) holding a ring at center: fingers level, pointing
-    straight away from the pan axis; jaw y down, so the wrist-camera holder (along the jaw's -y) rides above the grip,
-    as place.SIDES. The 5-joint arm can't hold this frame exactly (asking for it left 12.7 mm of position error);
-    ring_ik only asks for jaw y down and recomputes the ring offset in the frame the arm actually reaches."""
-    x = np.array([*(center[:2] - PAN_XY), 0.0])
-    x /= np.linalg.norm(x)
-    return np.column_stack([x, -UP, np.cross(x, -UP)])
+def grip_rotation(jaw):
+    """Goal tip frame (columns x, y, z): fingers straight down, jaws closing along horizontal unit jaw (z)."""
+    return np.column_stack([-UP, np.cross(jaw, -UP), jaw])
 
 
-def tip_for(center, k, rotation):
-    """Tip position that holds ring k (centre at center) as the jaw probe found best, in tip frame rotation."""
-    return center + DEPTH * rotation[:, 0] - (FIXED_JAW_Z + RING_OD[k] / 2 + JAW_CLEAR) * rotation[:, 2] + GRIP_UP * UP
+def inward(data, peg):
+    """Horizontal unit vector from peg toward the kit centre. With the jaw z along it, the fixed jaw (on -z) sits on
+    the outside of the kit and the moving jaw opens into the gap between the other two pegs. Closing sideways to the
+    arm instead put the fixed jaw's wide paddle against a neighbouring peg (64 scenes, 2026-12-02)."""
+    v = np.array([*(data.body("hanoi").xpos[:2] - peg_xy(data, peg)), 0.0])
+    return v / np.linalg.norm(v)
 
 
-def ring_ik(model, center, k, start, rounds=3):
-    """Joint angles holding ring k at center with the jaw's y straight down (place.ik_axis), and the IK error (m).
-    Each round re-aims the tip using the frame the previous answer really reached."""
+def tip_for(center, k, rotation, grip=None):
+    """Tip position holding ring k (centre at center) in tip frame rotation. grip: the ring centre in the tip frame
+    as measured once held (None: where the grasp aims it)."""
+    if grip is not None:
+        return center - rotation @ grip
+    return center + DEPTH * rotation[:, 0] - (RING_OD[k] / 2 + FIXED_JAW_Z + JAW_CLEAR) * rotation[:, 2]
+
+
+def ring_ik(model, center, k, jaw, start, grip=None, iters=300):
+    """Joint angles holding ring k at center, and the position error (m). Position comes first; the hand gets as
+    near grip_rotation as the arm allows (straight down only reaches ~6 cm above the mat, IK sweep 2026-12-02, so it
+    tilts higher up). jaw: the horizontal direction the jaws close along. The ring offset is taken in the frame actually reached, so the grip holds while tilted.
+    """
     scratch, tip = mujoco.MjData(model), model.site("gripperframe").id
-    rotation, joints = tip_rotation(center), np.array(start, dtype=float)
-    for _ in range(rounds):
-        joints, err = ik_axis(model, tip_for(center, k, rotation), -UP, joints)
+    goal, joints = grip_rotation(jaw), np.array(start, dtype=float)
+    jac_pos, jac_rot = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    for i in range(iters):
         scratch.qpos[:6] = joints
         mujoco.mj_kinematics(model, scratch)
+        mujoco.mj_comPos(model, scratch)
         rotation = scratch.site_xmat[tip].reshape(3, 3)
-    return joints, err
+        err_p = tip_for(center, k, rotation, grip) - scratch.site_xpos[tip]
+        err_r = 0.5 * sum(np.cross(rotation[:, i], goal[:, i]) for i in range(3))
+        mujoco.mj_jacSite(model, scratch, jac_pos, jac_rot, tip)
+        jacobian = np.vstack([jac_pos[:, :5], jac_rot[:, :5]])
+        # as lift.ik (rotation weighted 0.5) for the first half, to find the hand angle; then 0.02 so an unreachable hand angle can't pull the tip off
+        # (at 0.1 the tip ended ~6 mm off and the carry never left the src peg; projecting the rotation into the
+        # position's null space ignored the joint limits and diverged)
+        step = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6), np.concatenate([err_p, (0.5 if i < iters // 2 else 0.02) * err_r]))
+        joints[:5] = np.clip(joints[:5] + step, model.jnt_range[:5, 0], model.jnt_range[:5, 1])
+    return joints, float(np.linalg.norm(err_p))
 
 
 def ring_z(level):
-    """Height of a ring's centre sitting at stack level (0 = on the base)."""
-    return scene.MAT_TOP + BASE_T + RING_H * (level + 0.5)
+    """Height of a ring's centre sitting at stack level (0 = lowest)."""
+    return scene.MAT_TOP + BASE_T + LIFT + RING_H * (level + 0.5)
 
 
 CARRY_Z = scene.MAT_TOP + PEG_TIP + CARRY_CLEAR + RING_H / 2       # ring centre height while carried
-RELEASE_Z = scene.MAT_TOP + RELEASE_UP + RING_H / 2
 
 
-def scripted_move(model, data, k, dst, record=None):
-    """Hand-written (no RL): take ring k off the top of its stack and put it on peg dst.
-    Open -> above the ring -> straight down around it (the peg between the fingers) -> close -> straight up until it
-    clears the peg tips -> carry along a straight line -> aim by where the ring really is -> lower around dst's cone
-    -> let go (it slides down) -> back up. record(data) is called every 8 physics steps, as in scripted_place."""
+def scripted_move(model, data, k, src, dst, level, record=None):
+    """Hand-written (no RL): take ring k off the top of peg src and put it on peg dst at stack level.
+    Open -> above the ring -> straight down around it -> close -> straight up until it clears the peg tips -> carry
+    along a straight line -> aim by where the ring really is -> lower until just above where it will rest -> let go
+    -> back up. record(data) is called every 8 physics steps, as in scripted_place."""
     sim, glide = _driver(model, data, record)
-    center = ring_pos(data, k)
-    guesses = (data.qpos[:6].copy(), [0, -1, 1, 0, 1.5, 0], [0, -1, 1, 0, -1.5, 0], [0, -0.5, 0.5, 1.2, 0, 0])
-    joints, _ = min((ring_ik(model, np.array([*center[:2], CARRY_Z]), k, g) for g in guesses), key=lambda r: r[1])
-    data.ctrl[5] = JAW_OPEN
+    center, grip = ring_pos(data, k), None
+    guesses = (data.qpos[:6].copy(), [0, -1, 1, 1.5, 0, 0], [0, -0.5, 0.5, 1.5, 1.5, 0], [0, -0.5, 0.5, 1.5, -1.5, 0])
+    jaw, jaw_dst = JAW_SIDE * inward(data, src), JAW_SIDE * inward(data, dst)
+    joints, _ = min((ring_ik(model, np.array([*center[:2], CARRY_Z]), k, jaw, g) for g in guesses), key=lambda r: r[1])
+    data.ctrl[5] = JAW_OPEN[k]
     sim(0.5)
-    glide(joints, 1.5)                  # above the ring, jaw open
+    high, _ = ring_ik(model, np.array([*center[:2], CARRY_Z + 0.04]), k, jaw, joints, grip)
+    glide(high, 1.5)                    # well above the ring first: a joint-space swing dips, and the open jaw caught peg tips
+    glide(joints, 0.5)                  # above the ring, jaw open
     for z in np.linspace(CARRY_Z, center[2], max(int((CARRY_Z - center[2]) / 0.01), 1) + 1)[1:]:
-        joints, _ = ring_ik(model, np.array([*center[:2], z]), k, joints)   # straight down, 1 cm steps
+        joints, _ = ring_ik(model, np.array([*center[:2], z]), k, jaw, joints, grip)   # straight down, 1 cm steps
         data.ctrl[:5] = joints[:5]
         sim(0.15)
     sim(0.3)
     data.ctrl[5] = JAW_CLOSE
     sim(0.7)
+    tip = model.site("gripperframe").id
+    # closing pushes the ring ~3 mm toward the fixed jaw: hold it where it really is, or every later waypoint drags
+    # the ring (and through its peg, the base) by that much. Base slid ~1 cm a move before this (2026-12-02)
+    grip = data.site_xmat[tip].reshape(3, 3).T @ (ring_pos(data, k) - data.site_xpos[tip])
     here = ring_pos(data, k)[:2]
-    joints, _ = ring_ik(model, np.array([*here, CARRY_Z]), k, joints)
-    glide(joints, 1.5)                  # straight up off the peg
+    for z in np.linspace(center[2], CARRY_Z, max(int((CARRY_Z - center[2]) / 0.01), 1) + 1)[1:]:
+        joints, _ = ring_ik(model, np.array([*here, z]), k, jaw, joints, grip)   # straight up, 1 cm steps: one joint-space
+        glide(joints, 0.15)                                                 # glide arced the ring into the next stack
     target = peg_xy(data, dst)
+    jaw_src = jaw
     for fraction in np.linspace(0, 1, 11)[1:]:   # a straight line in space, 10 IK waypoints (as scripted_hover)
-        joints, _ = ring_ik(model, np.array([*(here + fraction * (target - here)), CARRY_Z]), k, joints)
+        jaw = (1 - fraction) * jaw_src + fraction * jaw_dst   # turning the held ring to face dst's centre
+        jaw /= np.linalg.norm(jaw)
+        joints, _ = ring_ik(model, np.array([*(here + fraction * (target - here)), CARRY_Z]), k, jaw, joints, grip)
         glide(joints, 0.15)
     sim(0.5)
     aim = target.copy()
     for _ in range(3):                  # the ring sits a few mm off where the tip thinks: aim by the real ring
         aim += np.clip(target - ring_pos(data, k)[:2], -0.02, 0.02)   # clipped: a dropped ring can't drag it off
-        joints, _ = ring_ik(model, np.array([*aim, CARRY_Z]), k, joints)
+        joints, _ = ring_ik(model, np.array([*aim, CARRY_Z]), k, jaw, joints, grip)
         glide(joints, 0.3)
         sim(0.3)
-    joints, _ = ring_ik(model, np.array([*aim, RELEASE_Z]), k, joints)
-    glide(joints, 1.0)                  # down around the cone
+    for z in np.linspace(CARRY_Z, ring_z(level) + DROP, 6)[1:]:
+        joints, _ = ring_ik(model, np.array([*aim, z]), k, jaw, joints, grip)   # down over the peg
+        glide(joints, 0.25)
     sim(0.3)
-    data.ctrl[5] = JAW_OPEN             # let go
+    data.ctrl[5] = JAW_OPEN[k]             # let go
     sim(0.7)
-    joints, _ = ring_ik(model, np.array([*aim, CARRY_Z + 0.02]), k, joints)
-    glide(joints, 0.7)                  # back up
+    joints, _ = ring_ik(model, np.array([*aim, CARRY_Z + 0.02]), k, jaw, joints, grip)
+    glide(joints, 1.0)                  # back up
     sim(1.0)
 
 
 # ---- scenes and success ----
-BASE_REACH = (0.24, 0.33)   # every peg this far from the pan axis: where the level grip is reachable (IK within 1 cm)
+BASE_REACH = (0.11, 0.21)   # every peg this far from the pan axis. Top-down needs the hand straight down at the ring,
+                            # which the arm only reaches close in (src pegs past 21 cm: 24/45 vs 68/83, 2026-12-02)
+YAW_JITTER = np.radians(10)  # the kit is set down at one yaw (peg 1 toward the robot) give or take this
 
 
 def legal_moves(stacks):
@@ -236,13 +277,16 @@ def legal_moves(stacks):
 
 
 def sample_hanoi(rng, yaw=None):
-    """A move scene: base on the mat with every peg in BASE_REACH, turned yaw (random if None), a random legal
+    """A move scene: base on the mat with every peg in BASE_REACH, peg 1 pointing at the robot (yaw None: +- YAW_JITTER;
+    else turned yaw from there), a random legal
     arrangement (each ring on a random peg; size order is forced, so all 27 are legal), and a random legal move."""
     mat_low = np.array(scene.MAT_CENTER) - scene.MAT_HALF + BASE_R
     mat_high = np.array(scene.MAT_CENTER) + scene.MAT_HALF - BASE_R
     while True:
         center = rng.uniform(mat_low, mat_high)
-        base_yaw = rng.uniform(-np.pi, np.pi) if yaw is None else yaw
+        # peg 1 sits at 210 deg in the kit frame: turn it to face the pan axis
+        toward = np.arctan2(*(PAN_XY - center)[::-1]) - PEG_ANGLES[1]
+        base_yaw = toward + (rng.uniform(-YAW_JITTER, YAW_JITTER) if yaw is None else yaw)
         rot = np.array([[np.cos(base_yaw), -np.sin(base_yaw)], [np.sin(base_yaw), np.cos(base_yaw)]])
         reach = np.linalg.norm(center + peg_offsets() @ rot.T - PAN_XY, axis=1)
         if BASE_REACH[0] <= reach.min() and reach.max() <= BASE_REACH[1]:
@@ -283,7 +327,7 @@ def run_scene(seed, yaw=None):
     place_kit(model, data, sc["center"], sc["yaw"], sc["stacks"])
     mujoco.mj_step(model, data, nstep=120)
     base0 = data.body("hanoi").xpos[:2].copy()
-    scripted_move(model, data, sc["ring"], sc["dst"])
+    scripted_move(model, data, sc["ring"], sc["src"], sc["dst"], len(sc["stacks"][sc["dst"]]))
     return {**sc, "seed": seed, "ok": move_done(model, data, after_move(sc["stacks"], sc["ring"], sc["src"], sc["dst"]), base0)}
 
 
@@ -309,7 +353,7 @@ if __name__ == "__main__":
         below = [r for r in (2, 1) if r > k]
         for off, bottom in ((0, 0.09), (0.004, 0.08), (0.006, 0.08), (0.007, 0.08), (0, 0.04), (0.003, 0.03)):
             reset([[], below, []])
-            bottom = max(bottom, BASE_T + RING_H * len(below) + 0.005)
+            bottom = max(bottom, BASE_T + LIFT + RING_H * len(below) + 0.005)
             scene.place_free_body(model, data, f"ring{k}", [*(peg_xy(data, 1) + [off, 0]), scene.MAT_TOP + bottom + RING_H / 2])
             mujoco.mj_step(model, data, nstep=480)
             assert on_peg(data, k, 1, len(below)), (k, off, bottom, ring_pos(data, k))
