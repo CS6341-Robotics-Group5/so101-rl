@@ -877,6 +877,98 @@ had issues); the last episode (30) was recorded while cancelling and is dropped
 (`lift/ghost.py`). Teammate guide for more demos on this rig: `smolvla/RECORDING.md`. **Freeze the rig** (gripper,
 wrist camera, front camera, rack zone) until this model is trained and tested.
 
+## Plan · 2026-12-03 · lab day (time unknown: timeboxed, most important first)
+
+**Before leaving (Mac, 5 min):**
+- `origin/main` is merged into `robot-board` but **not committed** (Hammad's camera fixes, round 2). Say "commit" or
+  run `git commit` yourself, else the lab machine won't have them if it pulls.
+- Overnight result: `tail lift_and_place/runs/cont_overnight.log`. The last lines are the sim eval, four rows:
+  policy-slow / policy-cont x (no check, live fix), measured tip error, 100 scenes. **Gate for testing policy-cont on
+  the arm: its "live fix" row beats policy-slow's "live fix" row by >= 10 points.** Else skip it.
+- Push-T needs printed things (see 4). Print them before you go if you can.
+
+**Order (updated 2026-12-03 morning).** Vial work first, because Push-T moves the wall camera (after that the vial
+setup is gone). Start the Push-T GPU fine-tune (1) on arrival if a GPU is free, so it's ready later.
+
+| # | What | Time | Skip if |
+|---|------|------|---------|
+| A | Hammad's fixes: policy-slow, `--gripper-check`, 5+ attempts (section 2) | 40 min | never: the baseline |
+| B | YOLO vial: same command + `--yolo`, 3-5 attempts | 25 min | `yolo/check.log` says it isn't better than colour |
+| C | policy-cont, `--continuous`, 3 attempts (section 3) | 20 min | A or B ran long |
+| D | Evaluate: label every attempt in trials.csv, commit the real_runs logs, note what failed | 10 min | never |
+| E | Push-T (section 4) | 2-2.5 h | never: the presentation task |
+| F | SmolVLA | 30 min+ | anything above ran long |
+
+Pause the background training jobs while the arm runs: `pkill -STOP -f "robust_bc.py|yolo_vial.py"`
+(`pkill -CONT ...` to resume).
+**YOLO (B):** `uv run --no-sync python real_place.py --port /dev/tty.usbmodem5B901033001 --camera 0 --gripper-check --intrinsics wall_720.json --yolo --episodes 5`.
+Check the `ep*_vial_map.jpg` it saves: the vial outline should sit on the vial.
+
+**1. Push-T fine-tune (lab GPU).** In Hammad's repo (github.com/Hammadomar1/Sim2Real2Sim), folder `s2r2s/`:
+```
+uv sync
+python -m s2r2s.train --run tee_flat_v1 --init runs\tee_v1\best.pt --no-curriculum --minutes 30 --set scene.lightbox=false rand.joint_offset_deg=1.0 rand.backlash_deg=1,1,1,1 rand.table_friction=0.2,0.9 rand.obs_latency_steps=0,3
+```
+His lightbox recipe (`LIGHTBOX.md`) with `scene.lightbox=false`: the flat table plus +-1 deg calibration, backlash,
+friction, camera delay. Result: `runs\tee_flat_v1\best.pt`. Slashes: `\` on Windows, `/` on Mac/Linux.
+
+**2. Hammad's fixes (merged: IPPE mirror-pose fix, auto-exposure wait, vial beside the rack, `--retry`).**
+```
+cd lift_and_place
+uv run python real_place.py --port /dev/tty.usbmodem5B901033001 --camera 0 --gripper-check --intrinsics wall_720.json --episodes 5
+```
+Optional: set the vial/rack from his held-out list so attempts count for his comparison:
+`uv run python failure_loop/scene_list.py show scenes/eval_s2.csv eval-01 --camera 0`, then add `--scene-id eval-01`.
+Watch for: does the check read the board (8+ markers, ~1 px), is the correction steady (12-02 was -2.9 cm left every
+time: if it's still there, that's calibration, tell Hammad), grasp, place. Commit the real_runs logs after.
+
+**3. policy-cont (only if the sim gate passed).**
+```
+uv run python real_place.py --port /dev/tty.usbmodem5B901033001 --camera 0 --continuous --policy policy-cont --intrinsics wall_720.json --episodes 3
+```
+Needs the saved camera pose (`--camera-from-arm` once, if the camera moved since). Good = it doesn't circle, it
+grasps. If it works, tell Hammad (the recipe, `cont_bc.py`, works for any policy). If not, drop it.
+
+**4. Push-T (Hammad's `s2r2s/HARDWARE.md`, the real list is longer than "move the camera").**
+- Need: the pusher rod (30 mm, dia 12 mm, else set `pusher_tip_z` / `pusher_radius` in `s2r2s/scene.py`), the T
+  printed in a saturated matte colour (blue; no yellow/orange/black/white), his calibration prints
+  (`python -m s2r2s.hardware.camera_calibrate boards`: ChArUco board + 8 mat markers, print at 100 %).
+- Steps, with time:
+  1. LeRobot calibration under his id `s2r2s_follower` (or copy our follower's calibration file to that name): 5 min.
+  2. Joint map. Our `real_cal.json` converts to `sign [1,1,1,1,1]`, `offset_deg [7.93, 1.11, 12.28, -8.45, -4.88]`
+     (`offset_deg = -degrees(offset)`), *if* both models share Menagerie's zeros. But our calibration leaves 2-4 cm
+     of tip error near the mat, the thing that hurts the vial. Push-T needs ~1 deg. **His 9-point touch tool is one
+     command with a pass/fail (RMS < 2 mm), ~15 min. Do it.** `python -m s2r2s.hardware.calibrate --robot so101 --port <port> --verify --no-fit-rod`
+  3. Camera at the back wall (he measured no loss from there, side wall 69 %), ~25 cm up, whole mat in view:
+     `camera_calibrate settings`, `intrinsics` (25 board views), `extrinsics` (the 8 markers on the mat; from the back
+     wall it sees 3-7), `colours`, `check --expect ...` (pass: <= 2 mm / 2 deg): 40 min.
+  4. `python -m s2r2s.hardware.safety --robot so101 --port <port> --map calibration/joint_map.json --wiggle`: 5 min.
+  5. Runner with `tee_flat_v1` (or `tee_v1`), 10 trials, log each: 30-45 min.
+- Ask Hammad to be on call for this one: it's his stack.
+
+**5. SmolVLA** (`yfshaikh/so101_place_v2`, trained on the lab machine): only with time left, same held-out scenes.
+
+**policy-cont result (2026-12-03, rerun after a sim-arm fix): borderline, optional on the arm.** `cont_bc.py`, 8000
+scenes -> 2998 demos, copied on the CPU in 35 min. Bug found on the way: `PlaceSimArm._belief_offset` (warm-started
+Gauss-Newton) can jump to a far solution in fast moves (pan 0.5 / elbow -0.7 rad off for a 3 cm error; the
+self-collision guard then refuses moves). `cont_bc.Arm` re-solves from zero each step. `failure_loop/compare.py`'s
+tip-error rows use the unfixed one: tell Hammad. Sim, fitted tip error, 100 scenes each:
+
+| Policy | No check | Live fix (`--continuous`) | Stop-and-look (`--gripper-check`) |
+|---|---|---|---|
+| policy-slow | 12 % | 16 % | 13 % |
+| policy-cont | 7 % | 26 % | 19 % |
+
+policy-cont + live fix is +10 over policy-slow + live fix (the gate, just). But the fitted error model (7 touch
+readings) puts ~2 cm of change between the 4.5 cm hover and the mat, so no hover-based check can work in it; the real
+arm placed 9/18 with stop-and-look. Other error models, policy-slow, 60 scenes: perfect arm 72 % (55 % with the
+check: one noisy reading per stop), constant 3 cm offset 0 % -> 28 % with the check. So the tip-error sim rows (ours
+and compare.py's) are likely pessimistic. Real stop-and-look attempts are worth more than any of these numbers.
+
+**YOLO vial detector (`yolo_vial.py`):** 144 hand-labelled wall frames (cap middle + bottom end), training on the Mac;
+`check` compares it with the colour detector on 24 held-out frames (`yolo/check.log`). Use on the arm with `--yolo`
+(`uv run --no-sync`), only if `check` says it beats the colour detector.
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.

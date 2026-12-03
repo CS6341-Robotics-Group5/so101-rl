@@ -19,6 +19,8 @@ lift_and_place/real_runs/*-sim/
 lift_and_place/real_runs/**/*.mp4
 docs/
 lift_and_place/outputs/
+lift_and_place/reports/
+lift_and_place/research_notes/
 .env
 !oneshot/runs/
 oneshot/runs/**/*.mp4
@@ -27,3 +29,9 @@ oneshot/runs/**/*.jpg
 lift/outputs/
 lift_and_place/live/
 lift/camera.json.bak
+# yolo_vial.py: keep frames, labels, dropped.txt and the final vial.pt; the rest is rebuilt by `train`
+lift_and_place/yolo/data/
+lift_and_place/yolo/data.yaml
+lift_and_place/yolo/warm.pt
+lift_and_place/yolo/*.log
+lift_and_place/yolo11n-pose.pt
