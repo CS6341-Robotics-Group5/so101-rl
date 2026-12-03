@@ -5,6 +5,7 @@
     ... --include-borderline                                   # also failures the sim places 3-7 of 10 times
     ... --include-unknown                                      # also runs that logged no sim preview (pre 2026-11-21)
     ... --all-failures                                         # every failure, sim gaps included (no triage)
+    ... --mix 0.5                                              # half failure variations, half random scenes
     uv run python failure_loop/loop.py real_runs/*-simfail     # from sim failures (fail2sim.py --from-sim: condition B)
     uv run python failure_loop/loop.py --uniform               # same extra compute, random scenes (condition A)
     ... --install                                              # also copy the chosen copy into policy-slow/
@@ -82,7 +83,13 @@ def main():
                         help="also learn from failures with no logged sim preview (runs before 2026-11-21)")
     parser.add_argument("--all-failures", action="store_true",
                         help="learn from every failure, sim gaps included (the behaviour before triage)")
+    parser.add_argument("--mix", type=float, default=1.0,
+                        help="share of the extra scenes that are failure variations; the rest are random scenes (the "
+                             "proposal's fixed mixture of the uniform sampler and the failure density). 1.0 = all "
+                             "failure variations (round 1, 2026-11-26: C then lost ~9 points on random scenes)")
     args = parser.parse_args()
+    if not 0.0 <= args.mix <= 1.0:
+        sys.exit("--mix is a share: 0 to 1")
 
     rows = fail2sim.read_trials([path for pattern in args.runs for path in glob.glob(pattern)])
     # Which failures teach the policy something (fail2sim.triage): ones its sim preview also failed (policy weakness)
@@ -99,12 +106,15 @@ def main():
                  "--include-borderline or --include-unknown, or use --uniform")
     print(f"failures by triage: {counts}; learning from {len(failures)}")
     tag = time.strftime("%Y%m%d-%H%M%S") + ("-uniform" if args.uniform else f"-{len(failures)}fail")
+    if not args.uniform and args.mix < 1.0:
+        tag += f"-mix{round(100 * args.mix)}"
     out = os.path.join(ROOT, "runs", f"loop_{tag}")
     os.makedirs(out)
     print(f"round {tag}: {len(rows)} logged attempts, {len(failures)} failures")
 
-    # 1. extra demonstrations: variations of the failures (or random scenes), recorded from the hand-written script
-    scenes = [None] * args.extra if args.uniform else fail2sim.mixture(failures, args.extra, 1.0, seed=1)
+    # 1. extra demonstrations: variations of the failures (a --mix share; the rest random), or all random (--uniform),
+    # recorded from the hand-written script
+    scenes = [None] * args.extra if args.uniform else fail2sim.mixture(failures, args.extra, args.mix, seed=1)
     # only the successful episodes are kept; same speed and length as the base demos
     new = imitate.collect(args.extra, scenes=scenes, first_seed=700_000, speed=SPEED, episode_steps=STEPS)
     base = dict(np.load(os.path.join(ROOT, args.base)))
@@ -128,7 +138,8 @@ def main():
     score = lambda result: np.nanmean([result["val"], result["val_fail"]])   # nanmean skips a missing number
     best = max(results, key=score)
     current = judge(os.path.join(ROOT, args.policy), failures, args.val, args.val_fail)   # the policy in use, same scenes
-    report = {"tag": tag, "failures": len(failures), "extra_kept": new["episodes"], "copies": results,
+    report = {"tag": tag, "failures": len(failures), "mix": None if args.uniform else args.mix,
+              "extra_kept": new["episodes"], "copies": results,
               "best": best, "current_policy": {"val": current[0], "val_fail": current[1]}}
     json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1, default=float)
     print(f"current policy: random {100 * current[0]:.1f} %, failure variations {100 * current[1]:.1f} %")

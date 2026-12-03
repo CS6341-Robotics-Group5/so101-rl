@@ -35,6 +35,7 @@ Key ideas for a newcomer:
 """
 import argparse
 import csv
+import itertools
 import json
 import threading
 import os
@@ -156,6 +157,28 @@ HELD_JAW_SHIFT = 0.11
 AFTER_RELEASE = 60                     # steps run after letting go (the arm lifts clear by ~+60; at ~+80 it re-closes)
 
 
+COOL_TEMP = 45     # deg C: a --retry waits until every servo is at most this (real.TEMP_MAX, 60, stops a run)
+
+
+def cool_down(arm, limit=COOL_TEMP, wait=10, longest=180):
+    """Before a retry (--retry): wait until the servos are cool, reading their own sensors every `wait` s; after
+    `longest` s a person decides. Real arm only (sim arms have no sensors)."""
+    if not getattr(arm, "realtime", False):
+        return
+    start = time.time()
+    while True:
+        temps, _ = arm.health()
+        if temps.max() <= limit:
+            print(f"  servos at most {temps.max():.0f} deg C: ok to retry")
+            return
+        if time.time() - start > longest:
+            input(f"  servos still warm ({real.ARM[temps.argmax()]} {temps.max():.0f} deg C): let them rest; press "
+                  "Enter when you want to go on ")
+            return
+        print(f"  cooling down: {real.ARM[temps.argmax()]} at {temps.max():.0f} deg C (the retry waits for <= {limit})")
+        time.sleep(wait)
+
+
 def load_tip_error(path=os.path.join(HERE, "tip_error.json")):
     """(a, b, z_range) from failure_loop/fit_tip_error.py for PlaceSimArm(tip_error=...), or None if not fitted."""
     if not os.path.exists(path):
@@ -172,7 +195,7 @@ class PlaceSimArm:
     def __init__(self, seed, scene_config=None, servo=None, tip_error=None):
         """A fresh PlaceEnv scene for `seed` (vial, rack, target slot); the arm starts near HOME. scene_config:
         replaces parts of it (PlaceEnv.reset), e.g. the vial and rack the camera found (--dry-run). servo: (lag,
-        bias) for the 5 arm joints (tracked_place.load_servo_fit()) to make the sim servos as slow as the real
+        bias) or (lag, bias, dead steps) for the 5 arm joints (tracked_place.load_servo_fit()) to make the sim servos as slow as the real
         ones; None = MuJoCo's servos, which reach each target within a step. tip_error: load_tip_error()'s (a, b,
         z_range): the arm reports angles whose tip is a + b * height away from its true tip, as the real servos do
         (2026-11-25: 2-4 cm near the mat, ~1 cm at 9 cm); None = exact."""
@@ -210,10 +233,16 @@ class PlaceSimArm:
         With a tip error, targets are in the servos' believed angles: the true joints go to target - dq."""
         ctrl = np.array(target, float) - self.dq
         if self.servo is not None:
-            lag, bias = self.servo
+            lag, bias = self.servo[:2]
             if self.reached is None:                     # first write: start from where the arm is
                 self.reached = self.d.qpos[self.env.qadr][:5].copy()
-            self.reached = self.reached + lag * (ctrl[:5] + bias - self.reached)
+                self.sent = []
+            heading = ctrl[:5]
+            if len(self.servo) > 2:                      # dead time: joint j answers the target sent dead_j steps ago
+                dead = np.asarray(self.servo[2], int)    # (failure_loop/timing.py: 1-3 steps on the real arm)
+                self.sent = (self.sent + [ctrl[:5].copy()])[-(int(dead.max()) + 1):]
+                heading = np.array([self.sent[max(0, len(self.sent) - 1 - d)][j] for j, d in enumerate(dead)])
+            self.reached = self.reached + lag * (heading + bias - self.reached)
             ctrl[:5] = self.reached
         self.d.ctrl[:] = ctrl
         mujoco.mj_step(self.m, self.d, nstep=round(SUBSTEPS / real.SPEED))   # real.SPEED: a slower loop
@@ -245,14 +274,21 @@ class Guard(real.SelfGuard):
 TIP_DZ_HEIGHTS = (0.04, 0.14)   # --tip-dz MAT RACK: tip heights (m, believed) where each applies: grasp ~4, carry ~14+
 
 
+LATE_JAW = 0.1         # --late-open: the jaw target until the tip is near the vial (rad; real: -0.16 shut, 1.71 open)
+LATE_NEAR = 0.04       # ... near = within this of the vial sideways (m) ...
+
+
 def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None,
-              stop_after=None, wrist=None, wall_tip=None):
+              stop_after=None, wrist=None, wall_tip=None, late_open=None):
     """One episode from HOME: real.run_policy with place's 37 inputs, its tracker, STEPS steps, and one grasp try.
     tip_dz (m) is added to the tip height from forward kinematics: the calibration fits forward/left well but
     not height (2026-10-22: the tip read 1.4 cm below the mat while touching it, so grasps closed above the vial).
     stop_after: run only the first stop_after policy steps, then hold (a short, watched test on the real arm).
     wrist: a WristRecorder: until the grasp, every new wrist frame that shows the whole cap sets the vial input
     (wrist_vial: jaw-relative, so joint error cancels).
+    late_open (m) or None: keep the jaws nearly shut (LATE_JAW) until the tip is within LATE_NEAR of the vial sideways
+    and late_open above it; then the policy's jaw is free for the rest of the episode. policy-slow opens its jaws at
+    step 5, 12 cm up, and the open moving jaw caught the rack on a vial close to it (2026-12-02, episode 4).
     wall_tip: a WallTip (--continuous): the tip input is the servos' plus the wall camera's latest offset.
     Returns the per-step log (joint angles, targets, actions, vial estimate, loop time) as arrays."""
     kin, guard, tracker, watch = real.Kin(), Guard(), PlaceTracker(*vial, real=real_arm, physical=real_arm), real.HealthWatch()
@@ -260,6 +296,7 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     recent, last_frame, wrist_frames, start_vial = [], None, 0, np.array(vial[0], float)
     held, released_at = False, None
+    jaw_free = late_open is None                 # --late-open: the jaw is held nearly shut until over the vial
     log = {k: [] for k in ("q", "target", "action", "vial", "dt", "t", "tip_fix")}
     LIVE_LOG.clear()
     LIVE_LOG.update(log)                     # same lists: main() saves them if this episode dies (e.g. unplugged)
@@ -311,6 +348,11 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             new_target[:5] = np.clip(new_target[:5], joint_angles[:5] - real.LEAD, joint_angles[:5] + real.LEAD)
             if guard(new_target):                   # would self-collide: hold the arm joints, still let the jaw move
                 new_target[:5] = target[:5]
+            if late_open is not None and not jaw_free:   # --late-open: jaws nearly shut until over the vial
+                grip = start_vial + GRIP_ALONG * np.asarray(vial[1], float)   # where the script grips: toward the cap
+                jaw_free = (np.linalg.norm(tip[:2] - grip[:2]) < LATE_NEAR and tip[2] < start_vial[2] + late_open)
+                if not jaw_free:
+                    new_target[5] = min(new_target[5], LATE_JAW)
             # closed on nothing: told to close and shut anyway (the jaw also starts shut, at JAW_MIN: not a miss)
             closed |= target[5] < 0 and joint_angles[5] < (REAL_EMPTY if real_arm else -0.1)
             # about to let go (the jaw target leaves 'closed'; it moves <= MAX_DELTA a step, so test the crossing of 0,
@@ -872,6 +914,9 @@ CHECK_JAW = 0.1                        # jaw angle during the check (rad): nearl
 CHECK_BOARDS = ("wrist", "fixed_jaw")
 CHECK_RES = (1280, 720)                # FidEx markers are ~30 px here, ~15 px (too small) at 640x480
 CHECK_MAX = 0.04                       # a correction bigger than this (m) is a misreading: ignored
+# the jaw tip in the gripper's frame, measured by lift/tip_board.py after the 2026-12-01 gripper change; without the
+# file the model's tip (site gripperframe, which matched the old black jaw) is used
+GRIPPER_TIP_JSON = os.path.join(HERE, "..", "lift", "gripper_tip.json")
 _RIG = {}
 
 
@@ -914,6 +959,9 @@ def seen_tip(img, joint_angles, cam):
     rotation, origin = data.xmat[gripper].reshape(3, 3), data.xpos[gripper]
     local = (corners - origin) @ rotation                        # corners in the gripper's frame
     tip = (data.site_xpos[real.MODEL.site("gripperframe").id] - origin) @ rotation
+    if os.path.exists(GRIPPER_TIP_JSON):       # the jaw's tip as measured after a gripper change (lift/tip_board.py)
+        with open(GRIPPER_TIP_JSON) as f:
+            tip = np.array(json.load(f)["tip_in_gripper"])
     pixels = np.concatenate([found[i] for i in ids]).astype(float)
     ok, rvec, tvec = cv2.solvePnP(local, pixels, cam["K"], cam["dist"], flags=cv2.SOLVEPNP_SQPNP)
     if not ok:
@@ -1363,6 +1411,12 @@ def main():
     parser.add_argument("--session", default=time.strftime("%Y%m%d"), help="lab session name for trials.csv (default: today's date)")
     parser.add_argument("--vial-id", help="which vial is on the mat, for trials.csv (e.g. plain = blue cap, marked = "
                                           "marker strip on the cap); the camera finds them differently")
+    parser.add_argument("--retry", action="store_true",
+                        help="recovery: after a missed grasp or a drop, offer one retry from where the vial lies now "
+                             "(you confirm it; it is a full attempt: camera, sim preview, gripper check, every guard; "
+                             "logged with retry_of = the first try's episode; it doesn't count toward --episodes)")
+    parser.add_argument("--scene-id", help="the scene's id from a failure_loop/scene_list.py list (e.g. collect-04, "
+                                           "eval-07), for trials.csv; eval-... rows are held out of training")
     # default ideal (2026-11-25): with the fitted servos (Nov 12-19 fit) the preview turned away a scene the real arm
     # had placed that day (24.3 fwd 8.6 right: fitted 0/3, ideal 3/3). Replays (failure_loop/replay.py) keep fitted.
     parser.add_argument("--sim-servo", choices=("fitted", "ideal"), default="ideal",
@@ -1439,7 +1493,15 @@ def main():
               "vial_id", "vial_cue", "vial_blob_length_mm", "vial_blob_width_mm",
               # --camera-from-arm (2026-11-29): markers / rms of the camera solved from the gripper boards, and how far
               # it is from camera.json (the corner-drag's pose)
-              "cam_from_arm", "cam_vs_json_cm", "cam_vs_json_deg"]
+              "cam_from_arm", "cam_vs_json_cm", "cam_vs_json_deg",
+              # --continuous: what its reads gave (these were set but had no column: DictWriter refused the row)
+              "continuous_plane", "continuous_reads", "continuous_offset_cm",
+              # 2026-12-02: the scene list's id (failure_loop/scene_list.py; "eval-..." rows never feed training), the
+              # wall camera's own verdict after the release (placed / not placed / no reading: cap_to_slot_cm against
+              # vision.PLACED_TOL), and who set the label: "camera" (Enter kept its guess), "operator" (typed y / n)
+              "scene_id", "camera_guess", "label_source",
+              # --retry (2026-12-02): the episode this attempt retries (the vial left where the first try put it)
+              "retry_of"]
     extra_cols = {}                            # this attempt's --gripper-check and vial-detection columns
     writer = csv.DictWriter(trials, fieldnames=header)
     writer.writeheader()
@@ -1465,7 +1527,8 @@ def main():
         row = {key: "" for key in header}
         row.update(episode=ep, success=int(placed), note=note, run_type=run_type, ended=ended, reason=reason,
                    cap_to_slot_cm=f"{100 * dist:.1f}", label_version=LABEL_VERSION, options=options,
-                   session_id=args.session, slot="" if slot is None else slot, vial_id=vial_id)
+                   session_id=args.session, slot="" if slot is None else slot, vial_id=vial_id,
+                   scene_id=args.scene_id or "")
         if vial is not None:                   # PAN_XY: the shoulder-pan axis, so cm forward / left of the arm's base
             vial_fwd, vial_left = 100 * (vial[0][:2] - real.PAN_XY)
             row.update(vial_fwd_cm=f"{vial_fwd:.1f}", vial_left_cm=f"{vial_left:.1f}",
@@ -1490,12 +1553,21 @@ def main():
     sim_arm = args.sim or args.dry_run                     # the commands go to a MuJoCo arm
     real_arm = None if args.sim else real.RealArm(args.port, args.id, p_gain=args.p_gain)   # --dry-run: connected, read, never written
     cam_state, results, arm, cam_pose_cols = {}, [], real_arm, {}
+    firsts, retry_next = 0, None                         # --retry: first tries done; the episode a retry is for
+    tries = []                                           # (retry_of or None, placed) per finished real attempt
     try:
-        for ep in range(args.episodes):
+        for ep in itertools.count():
+            # --episodes counts first tries; a confirmed retry (--retry) runs on top of them
+            this_retry, retry_next = retry_next, None
+            if this_retry is None:
+                if firsts >= args.episodes:
+                    break
+                firsts += 1
             vial = corner = yaw = slot = preview = None   # what this attempt's row can say if it ends early
             aim = None                                    # --gripper-check: (vial, slot top) the policy is given
             wall_cam = None                               # --continuous: the 720p camera model (continuous_aim)
             extra_cols.clear()
+            extra_cols["retry_of"] = "" if this_retry is None else this_retry
             if args.sim:
                 arm = real.Audit(PlaceSimArm(seed=20_000 + ep, servo=servo), args.id, args.max_delta)   # validation scenes
                 slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)   # sim: true pose, no camera
@@ -1515,7 +1587,11 @@ def main():
                     real.to_park(arm)
                 live("phase.txt", f"episode {ep}: place the vial (and rack), hands clear, then Enter")
                 _LOOKS.clear()
-                input(f"\nEpisode {ep}: put the vial and rack on the mat, hands clear, then press Enter "
+                if this_retry is not None:
+                    cool_down(arm)
+                input((f"\nEpisode {ep}: RETRY of episode {this_retry}: leave the vial where it lies, hands clear, then "
+                       "press Enter " if this_retry is not None else
+                       f"\nEpisode {ep}: put the vial and rack on the mat, hands clear, then press Enter ")
                       + ("(the arm shows its gripper to the wall camera, high above the mat, then parks and the camera looks). "
                          if args.camera_from_arm and "pose" not in cam_state else "(the wall camera looks; the arm stays still). "))
                 live("phase.txt", f"episode {ep}: finding the vial and rack")
@@ -1709,6 +1785,12 @@ def main():
                 partial = {key: np.array(value) for key, value in LIVE_LOG.items()}
                 write_row(ep, ended, STOP["reason"] or str(err).strip() or type(err).__name__, vial, corner, yaw,
                           slot, partial, preview=preview)
+                for recorder in (rec, wrist_rec, wall_tip):   # keep the failure's videos (they are written on close)
+                    if recorder:
+                        try:
+                            recorder.close()
+                        except Exception as video_err:        # never hide the run's own error
+                            print(f"  video not saved: {video_err}")
                 raise
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
             LIVE_LOG.clear()        # saved: else a later skipped episode's crash save copies it as its epNNN_partial
@@ -1731,6 +1813,7 @@ def main():
                                   continuous_offset_cm=";".join(f"{100 * v:.1f}" for v in fix.offset))
             if sim_arm:                              # sim: the env's own success test
                 placed, note, dist = is_placed(arm.m, arm.d, slot, arm.env.slot0), "", np.nan
+                extra_cols.update(camera_guess="", label_source="sim")
                 real.to_park(arm)                    # audit the way back too, as a real run ends
                 print(arm.report())
             else:                                    # real: swing aside, then the camera judges; a person confirms
@@ -1743,6 +1826,9 @@ def main():
                 answer = input(f"Is the vial standing in the slot? Press y or n (Enter keeps the camera's guess: "
                                f"{'yes' if guess else 'no'}, {seen}) ")
                 placed = answer.strip().lower().startswith("y") if answer.strip() else guess   # Enter keeps the guess
+                # failure detection's own record: the camera's verdict, and whether a person overrode it
+                extra_cols.update(camera_guess="no reading" if dist is None else "placed" if guess else "not placed",
+                                  label_source="operator" if answer.strip() else "camera")
                 note = input("Type a note on what went wrong, or press Enter to skip: ").strip()
                 dist = np.nan if dist is None else dist
             live("phase.txt", f"episode {ep}: done")
@@ -1753,6 +1839,16 @@ def main():
             what = write_row(ep, ended, STOP["reason"], vial, corner, yaw, slot, log, placed, dist, note, preview)
             print(f"  {what}")
             results.append(placed)
+            tries.append((this_retry, placed))
+            # --retry (recovery): a first try that missed the grasp or dropped the vial gets one more go from where the
+            # vial lies, if a person says so. A vial on the rack or against it is not retried (the policy only learned
+            # to pick a vial lying on the mat): the person answers n and resets it by hand
+            if (args.retry and not sim_arm and this_retry is None and ended == "completed"
+                    and what in ("missed grasp", "dropped")):
+                real.termios.tcflush(sys.stdin, real.termios.TCIFLUSH)
+                if input(f"  Recovery: retry episode {ep} from where the vial lies now? Only if it lies flat on the mat, "
+                         "clear of the rack. Enter = retry, n = no: ").strip().lower() != "n":
+                    retry_next = ep
             print(f"  {'placed' if placed else 'failed'} ({len(log['q'])} steps, loop dt mean {1000 * log['dt'].mean():.1f} ms)")
     finally:
         if LIVE_LOG.get("q") and not os.path.exists(os.path.join(out, f"ep{ep:03d}.npz")) and not sim_arm:
@@ -1764,6 +1860,11 @@ def main():
                 real.to_park(real_arm)
             real_arm.close()                # asks you to support the arm, then switches the motors off
     print(f"\n{sum(results)}/{len(results)} placed -> {out}")
+    if args.retry and tries:
+        first = [placed for retry_of, placed in tries if retry_of is None]
+        retried = [placed for retry_of, placed in tries if retry_of is not None]
+        print(f"recovery: {sum(first)}/{len(first)} placed on the first try; {len(retried)} retries, {sum(retried)} placed; "
+              f"{sum(first) + sum(retried)}/{len(first)} placed with recovery")
 
 
 if __name__ == "__main__":

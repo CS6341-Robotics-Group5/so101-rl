@@ -1,0 +1,432 @@
+{
+ "sessions": {
+  "20261119": {
+   "episodes": [
+    "20261119-115133/ep000.npz",
+    "20261119-120808/ep000.npz",
+    "20261119-121131/ep000.npz",
+    "20261119-124953/ep000.npz",
+    "20261119-125605/ep000.npz",
+    "20261119-131921/ep000.npz",
+    "20261119-134535/ep000.npz",
+    "20261119-150523/ep000.npz"
+   ],
+   "loop": {
+    "all": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 19.8,
+     "p95_ms": 20.5,
+     "max_ms": 758.2,
+     "late_pct": 0.1,
+     "rate_hz": 50.5,
+     "steps": 5146
+    },
+    "wrist camera on": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 19.8,
+     "p95_ms": 20.5,
+     "max_ms": 758.2,
+     "late_pct": 0.1,
+     "rate_hz": 50.6,
+     "steps": 4530
+    },
+    "wrist camera off": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 19.8,
+     "p95_ms": 20.5,
+     "max_ms": 20.5,
+     "late_pct": 0.0,
+     "rate_hz": 50.5,
+     "steps": 616
+    }
+   },
+   "servo": [
+    {
+     "joint": "shoulder_pan",
+     "dead_steps": 0,
+     "lag": 0.14,
+     "catch_up_steps": 7.1,
+     "bias_deg": -0.5,
+     "rms_deg": 0.9
+    },
+    {
+     "joint": "shoulder_lift",
+     "dead_steps": 2,
+     "lag": 0.22,
+     "catch_up_steps": 4.5,
+     "bias_deg": 0.75,
+     "rms_deg": 1.51
+    },
+    {
+     "joint": "elbow_flex",
+     "dead_steps": 2,
+     "lag": 0.24,
+     "catch_up_steps": 4.2,
+     "bias_deg": 1.5,
+     "rms_deg": 1.35
+    },
+    {
+     "joint": "wrist_flex",
+     "dead_steps": 1,
+     "lag": 0.24,
+     "catch_up_steps": 4.2,
+     "bias_deg": 0.25,
+     "rms_deg": 0.53
+    },
+    {
+     "joint": "wrist_roll",
+     "dead_steps": 1,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 0.0,
+     "rms_deg": 0.78
+    }
+   ],
+   "wrist": {
+    "episodes": 7,
+    "frame_ms": 33.0,
+    "fps": 30.3,
+    "age_median_ms": 16.5,
+    "age_p95_ms": 31.5
+   }
+  },
+  "20261120": {
+   "episodes": [
+    "20261120-160400/ep000.npz"
+   ],
+   "loop": {
+    "all": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 19.6,
+     "p95_ms": 20.5,
+     "max_ms": 22.3,
+     "late_pct": 0.2,
+     "rate_hz": 51.1,
+     "steps": 839
+    }
+   },
+   "servo": [
+    {
+     "joint": "shoulder_pan",
+     "dead_steps": 2,
+     "lag": 0.24,
+     "catch_up_steps": 4.2,
+     "bias_deg": -0.25,
+     "rms_deg": 0.32
+    },
+    {
+     "joint": "shoulder_lift",
+     "dead_steps": 4,
+     "lag": 0.3,
+     "catch_up_steps": 3.3,
+     "bias_deg": 0.75,
+     "rms_deg": 1.06
+    },
+    {
+     "joint": "elbow_flex",
+     "dead_steps": 1,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 1.25,
+     "rms_deg": 0.61
+    },
+    {
+     "joint": "wrist_flex",
+     "dead_steps": 0,
+     "lag": 0.18,
+     "catch_up_steps": 5.6,
+     "bias_deg": 0.25,
+     "rms_deg": 0.32
+    },
+    {
+     "joint": "wrist_roll",
+     "dead_steps": 2,
+     "lag": 0.28,
+     "catch_up_steps": 3.6,
+     "bias_deg": 0.0,
+     "rms_deg": 0.26
+    }
+   ],
+   "wrist": {
+    "episodes": 1,
+    "frame_ms": 33.0,
+    "fps": 30.3,
+    "age_median_ms": 16.7,
+    "age_p95_ms": 31.3
+   }
+  },
+  "20261122": {
+   "episodes": [
+    "20261122-102159/ep000.npz",
+    "20261122-102909/ep000.npz",
+    "20261122-104158/ep000.npz",
+    "20261122-104451/ep000.npz",
+    "20261122-110643/ep000.npz",
+    "20261122-111209/ep000.npz",
+    "20261122-111209/ep001.npz",
+    "20261122-111209/ep002.npz",
+    "20261122-111209/ep004.npz",
+    "20261122-144931/ep000.npz",
+    "20261122-151027/ep000.npz",
+    "20261122-151308/ep000.npz",
+    "20261122-151440/ep000.npz",
+    "20261122-151645/ep000.npz"
+   ],
+   "loop": {
+    "all": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 19.3,
+     "p95_ms": 20.5,
+     "max_ms": 142.1,
+     "late_pct": 1.9,
+     "rate_hz": 51.7,
+     "steps": 9204
+    }
+   },
+   "servo": [
+    {
+     "joint": "shoulder_pan",
+     "dead_steps": 1,
+     "lag": 0.16,
+     "catch_up_steps": 6.2,
+     "bias_deg": -0.25,
+     "rms_deg": 0.81
+    },
+    {
+     "joint": "shoulder_lift",
+     "dead_steps": 2,
+     "lag": 0.22,
+     "catch_up_steps": 4.5,
+     "bias_deg": 0.5,
+     "rms_deg": 1.61
+    },
+    {
+     "joint": "elbow_flex",
+     "dead_steps": 1,
+     "lag": 0.18,
+     "catch_up_steps": 5.6,
+     "bias_deg": 1.25,
+     "rms_deg": 2.21
+    },
+    {
+     "joint": "wrist_flex",
+     "dead_steps": 1,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 0.5,
+     "rms_deg": 1.01
+    },
+    {
+     "joint": "wrist_roll",
+     "dead_steps": 2,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 0.0,
+     "rms_deg": 0.61
+    }
+   ],
+   "wrist": {
+    "episodes": 14,
+    "frame_ms": 33.0,
+    "fps": 30.3,
+    "age_median_ms": 16.6,
+    "age_p95_ms": 31.4
+   }
+  },
+  "20261123": {
+   "episodes": [
+    "20261123-145723/ep000.npz",
+    "20261123-151637/ep000.npz",
+    "20261123-151927/ep000.npz",
+    "20261123-153142/ep000.npz",
+    "20261123-154433/ep000.npz"
+   ],
+   "loop": {
+    "all": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 20.0,
+     "p95_ms": 20.5,
+     "max_ms": 26.2,
+     "late_pct": 0.2,
+     "rate_hz": 49.9,
+     "steps": 3416
+    }
+   },
+   "servo": [
+    {
+     "joint": "shoulder_pan",
+     "dead_steps": 2,
+     "lag": 0.26,
+     "catch_up_steps": 3.8,
+     "bias_deg": 0.0,
+     "rms_deg": 0.38
+    },
+    {
+     "joint": "shoulder_lift",
+     "dead_steps": 3,
+     "lag": 0.32,
+     "catch_up_steps": 3.1,
+     "bias_deg": 0.75,
+     "rms_deg": 1.3
+    },
+    {
+     "joint": "elbow_flex",
+     "dead_steps": 0,
+     "lag": 0.16,
+     "catch_up_steps": 6.2,
+     "bias_deg": 1.25,
+     "rms_deg": 2.06
+    },
+    {
+     "joint": "wrist_flex",
+     "dead_steps": 1,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 0.5,
+     "rms_deg": 0.71
+    },
+    {
+     "joint": "wrist_roll",
+     "dead_steps": 2,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 0.0,
+     "rms_deg": 0.62
+    }
+   ],
+   "wrist": {
+    "episodes": 5,
+    "frame_ms": 33.0,
+    "fps": 30.3,
+    "age_median_ms": 16.6,
+    "age_p95_ms": 31.8
+   }
+  },
+  "20261125": {
+   "episodes": [
+    "20261125-173604/ep000.npz",
+    "20261125-173604/ep002.npz",
+    "20261125-173604/ep004.npz",
+    "20261125-180042/ep000.npz",
+    "20261125-180550/ep000.npz",
+    "20261125-183316/ep004.npz",
+    "20261125-185140/ep000.npz",
+    "20261125-185140/ep002.npz",
+    "20261125-191534/ep000.npz",
+    "20261125-192714/ep000.npz",
+    "20261125-192714/ep003.npz",
+    "20261125-193541/ep000.npz",
+    "20261125-193541/ep001.npz",
+    "20261125-202404/ep000.npz",
+    "20261125-202404/ep001.npz",
+    "20261125-202404/ep002.npz"
+   ],
+   "loop": {
+    "all": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 17.1,
+     "p95_ms": 20.4,
+     "max_ms": 76.2,
+     "late_pct": 0.4,
+     "rate_hz": 58.5,
+     "steps": 6715
+    },
+    "wrist camera on": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 19.8,
+     "p95_ms": 20.5,
+     "max_ms": 76.2,
+     "late_pct": 1.6,
+     "rate_hz": 50.4,
+     "steps": 1610
+    },
+    "wrist camera off": {
+     "speeds": [
+      1.0
+     ],
+     "asked_ms": 16.7,
+     "median_ms": 17.1,
+     "p95_ms": 17.2,
+     "max_ms": 18.0,
+     "late_pct": 0.0,
+     "rate_hz": 58.6,
+     "steps": 5105
+    }
+   },
+   "servo": [
+    {
+     "joint": "shoulder_pan",
+     "dead_steps": 2,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 0.0,
+     "rms_deg": 0.48
+    },
+    {
+     "joint": "shoulder_lift",
+     "dead_steps": 3,
+     "lag": 0.22,
+     "catch_up_steps": 4.5,
+     "bias_deg": 1.0,
+     "rms_deg": 1.39
+    },
+    {
+     "joint": "elbow_flex",
+     "dead_steps": 2,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 1.5,
+     "rms_deg": 1.18
+    },
+    {
+     "joint": "wrist_flex",
+     "dead_steps": 1,
+     "lag": 0.18,
+     "catch_up_steps": 5.6,
+     "bias_deg": 0.25,
+     "rms_deg": 0.63
+    },
+    {
+     "joint": "wrist_roll",
+     "dead_steps": 2,
+     "lag": 0.2,
+     "catch_up_steps": 5.0,
+     "bias_deg": 0.0,
+     "rms_deg": 0.74
+    }
+   ],
+   "wrist": {
+    "episodes": 3,
+    "frame_ms": 33.3,
+    "fps": 30.0,
+    "age_median_ms": 16.4,
+    "age_p95_ms": 31.5
+   }
+  }
+ },
+ "policy_ms": 0.18
+}

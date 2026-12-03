@@ -87,11 +87,13 @@ def triage(row):
     return {"fails": "policy weakness", "placed": "sim gap"}.get(row.get("sim_preview", ""), "unknown")
 
 
-def read_trials(paths):
+def read_trials(paths, include_eval=False):
     """Rows of trials.csv files (paths: run folders or csv files), with numbers parsed and a "triage" field. In a run
     folder, trials_v2.csv (failure_loop/relabel.py: current labels, short tests marked) is read when it exists.
     Kept: completed attempts with a full scene. Dropped: short tests (--stop-after), skipped attempts, guard stops and
-    crashes; those rows exist so the counts add up, but they say nothing about which scenes are hard."""
+    crashes; those rows exist so the counts add up, but they say nothing about which scenes are hard. Also dropped
+    unless include_eval: held-out evaluation attempts (scene_id "eval-...", failure_loop/scene_list.py), so their
+    failures never reach training (the proposal's held-out configurations)."""
     rows = []
     for path in paths:
         if os.path.isdir(path):
@@ -106,6 +108,8 @@ def read_trials(paths):
                 if row.get("run_type", "attempt") not in ("attempt", "sim") or row.get("ended", "completed") != "completed":
                     continue
                 if any(row[key] in ("", "nan") for key in SCENE_COLUMNS):
+                    continue
+                if not include_eval and (row.get("scene_id") or "").startswith("eval"):
                     continue
                 # keep every column, add the run folder's name, and turn the numeric columns into numbers
                 parsed = {**row, "run": os.path.basename(os.path.dirname(os.path.abspath(csv_path))),

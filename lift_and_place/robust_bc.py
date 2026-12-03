@@ -73,7 +73,12 @@ def copy(demos_file, seed):
     # An SB3 PPO model is just the container: its actor network (31 -> 256 -> 256 -> 6) is what pretrain fits, and
     # PPO's own settings are never used (no RL after the copy; PPO fine-tunes only made copies worse). These are the
     # settings every shipped copy was made with (the archived train.py's "place_bc"); keep them so seeds reproduce.
-    model = PPO("MlpPolicy", venv, gamma=0.98, device="cpu", seed=seed, tensorboard_log=out, verbose=1,
+    # device: a CUDA GPU when PyTorch has one (2026-11-26: copying took 2 h 16 min on a laptop CPU, 99 % of a copy's
+    # time), else the CPU; SO101_BC_DEVICE=cpu forces the CPU. The same seed gives a slightly different copy on a GPU.
+    # The saved policy loads on the CPU either way (tracked_place.load_policy).
+    import torch
+    device = os.environ.get("SO101_BC_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+    model = PPO("MlpPolicy", venv, gamma=0.98, device=device, seed=seed, tensorboard_log=out, verbose=1,
                 n_steps=2048, batch_size=1024, learning_rate=lambda progress_left: 1e-5 * progress_left, target_kl=0.01,
                 policy_kwargs=dict(net_arch=[256, 256], features_extractor_class=imitate.NoPrevAction))
     demos = np.load(demos_file)
