@@ -1,0 +1,1 @@
+Round 2, condition C (real failures, mix 0.5), copy seed 2: runs/robustbc_loop_20261202-183240-20fail-mix50_s2_20261202-191058 (trained 2026-12-02; demos loop_20261202-183240-20fail-mix50). Sim comparison: runs/compare_20261202-193948.json
