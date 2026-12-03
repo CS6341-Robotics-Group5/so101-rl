@@ -1400,6 +1400,7 @@ def main():
     parser.add_argument("--pause-release", action="store_true", help="hold still just before letting go (to measure aim)")
     parser.add_argument("--tip-dz", type=float, nargs="+", metavar="CM", help="real arm default 2 -1 (2026-11-22). cm added to the tip height (mirror reads -x on the mat: give +x); two values MAT RACK: one for the grasp, one for the carry/place (positive = the arm goes lower)")
     parser.add_argument("--gripper-check", action="store_true", help="before each real run, the arm stops 5 cm above its grasp and its release (from the sim preview) and the wall camera measures the jaw tip (FidEx boards) against the vial / slot: replaces --vial-shift / --tip-dz (each falls back to them if no gripper board is read)")
+    parser.add_argument("--yolo", action="store_true", help="find the vial with yolo_vial.py's keypoint model (yolo/vial.pt) instead of the colour detector; run with `uv run --no-sync` (ultralytics is installed outside uv sync)")
     parser.add_argument("--continuous", action="store_true", help="the continuous gripper check (no stops): during the run the wall camera (1280x720) reads the wrist board on every frame and the policy's tip input is the servos' plus the camera's offset (TipFix); the vial and slot get the rack marker's plane. Needs the saved camera pose (--camera-from-arm once)")
     parser.add_argument("--camera-from-arm", action="store_true", help="run this after moving the wall camera: in the first episode the arm shows its gripper boards to it at 5 poses (tip 16+ cm up, clear of the rack) and the camera's pose is solved from them (no corner-drag; camera.json then only gives the lens) and saved to lift/camera_arm.json. Later --gripper-check runs reuse the saved pose without this flag")
     parser.add_argument("--intrinsics", help="with --gripper-check: the wall camera's lens calibration at 1280x720 (lift/, vision.py intrinsics --res 1280 720 --out FILE); default: camera.json's scaled")
@@ -1424,6 +1425,9 @@ def main():
                              "within a step; fitted = its servos lag and sag like the real ones (servo_fit.json, "
                              "failure_loop/fit_servo.py; fitted at --p-gain 16 and the default torque; refit it first)")
     args = parser.parse_args()
+    if args.yolo:                     # the YOLO keypoint vial (yolo_vial.py) wherever the colour detector ran
+        import yolo_vial
+        vision.detect_vial = yolo_vial.detect
     global LIVE_DIR
     if args.live:
         LIVE_DIR = args.live
