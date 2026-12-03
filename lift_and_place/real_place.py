@@ -1785,6 +1785,12 @@ def main():
                 partial = {key: np.array(value) for key, value in LIVE_LOG.items()}
                 write_row(ep, ended, STOP["reason"] or str(err).strip() or type(err).__name__, vial, corner, yaw,
                           slot, partial, preview=preview)
+                for recorder in (rec, wrist_rec, wall_tip):   # keep the failure's videos (they are written on close)
+                    if recorder:
+                        try:
+                            recorder.close()
+                        except Exception as video_err:        # never hide the run's own error
+                            print(f"  video not saved: {video_err}")
                 raise
             np.savez(os.path.join(out, f"ep{ep:03d}.npz"), **log)      # saved before the arm moves again
             LIVE_LOG.clear()        # saved: else a later skipped episode's crash save copies it as its epNNN_partial
