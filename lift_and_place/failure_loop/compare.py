@@ -12,6 +12,11 @@ real-failure variations), so the three reports can't be lined up. Here every pol
   sim_B       fresh variations of B's sim failures (the -simfail log)
   tip_test    random test scenes on the sim arm with the real arm's measured tip error (tip_error.json)
   tip_real    the logged real scenes (all completed real attempts) on that sim arm, as replay.py --tip-error
+  tip_test_check, tip_real_check   the same scenes with the gripper check (--gripper-check), as the real runs use it:
+              a sim preview on an exact arm gives the two hover poses (real_place.hover_poses), the tip-error arm stops
+              there, the camera "sees" the true tip + N(0, CHECK_NOISE) per axis, the servos' tip is Kin(arm.read()),
+              and real_place.corrected() moves the vial / slot and sets the tip heights, as real_place.check_episode
+              (a correction over 4 cm is not trusted: that target stays uncorrected; the real run uses hand corrections)
 All but the tip_ sets run in the real-arm view (tracked_place.TrackedPlaceEnv, as loop.py's judge). Variations use a
 seed none of the rounds used (900_000). Each number is the placed fraction with a 95 % interval (normal approximation).
 Results: printed, and written to runs/compare_<time>.json.
@@ -45,23 +50,66 @@ def latest_round(kind):
     return None
 
 
+CHECK_NOISE = 0.005    # m per axis: the wall camera's error on the jaw tip in the gripper check (Yusuf, 2026-12-03)
+
+
+def sim_check(arm, plan, vial, top, rng):
+    """real_place.check_episode on a sim arm: stop above the grasp and the release (hover_poses of the preview plan),
+    compare the true tip (+ camera noise) with the servos' tip, correct the vial / slot with real_place.corrected.
+    Returns (vial, slot top, tip_dz (mat, rack)) for run_place."""
+    import real_place as rp
+    real, kin = rp.real, rp.real.Kin()
+    pos, axis = vial
+    dz = np.zeros(2)
+    hovers = rp.hover_poses(plan, top)
+    for k, (name, target) in enumerate((("grasp", np.asarray(pos, float)), ("release", top))):
+        if hovers[name] is None:
+            continue
+        real.swing(arm, [*real.HOME[:5], rp.CHECK_JAW])
+        real.swing(arm, np.r_[hovers[name][:5], rp.CHECK_JAW])
+        seen = kin(arm.d.qpos[arm.env.qadr])[0] + rng.normal(0, CHECK_NOISE, 3)   # true tip, as the camera sees it
+        believed = kin(arm.read())[0]                                              # read() carries the tip error
+        real.swing(arm, [*real.HOME[:5], arm.read()[5]])
+        found = rp.corrected(target, (seen, believed), "vial" if name == "grasp" else "slot")
+        if found is None:
+            continue
+        dz[k] = found[1]
+        if name == "grasp":
+            pos = found[0]
+        else:
+            top = found[0]
+    return (pos, axis), top, dz
+
+
 def tip_episode(job):
-    """One episode on real_place.PlaceSimArm with the measured tip error: placed or not. job = (folder, seed, scene)."""
+    """One episode on real_place.PlaceSimArm with the measured tip error: placed or not. job = (folder, seed, scene[,
+    check]); check: run the gripper check first (sim_check), as real runs with --gripper-check."""
     import contextlib
     import io
 
     import real_place as rp
-    folder, seed, scene = job
+    folder, seed, scene = job[:3]
+    check = len(job) > 3 and job[3]
     real = rp.real
-    arm = real.Audit(rp.PlaceSimArm(seed, scene, tip_error=rp.load_tip_error()), "lab_follower", real.MAX_DELTA)
-    slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)
-    top = np.array([*rp.slot_xy(arm.d, slot), rp.RACK_TOP])
     if folder not in tip_episode.policies:
         tip_episode.policies[folder] = rp.load_policy(folder)
-    with contextlib.redirect_stdout(io.StringIO()):
+    policy = tip_episode.policies[folder]
+
+    def fresh(tip_error):
+        arm = real.Audit(rp.PlaceSimArm(seed, scene, tip_error=tip_error), "lab_follower", real.MAX_DELTA)
         real.start_at(arm, np.r_[real.PARK[:5], 0.0])
         real.swing(arm, [*real.HOME[:5], 0.0])
-        rp.run_place(arm, tip_episode.policies[folder], vial, top, real.MAX_DELTA, False)
+        return arm
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        arm = fresh(rp.load_tip_error())
+        slot, vial = arm.env.slot, real.lift.vial_pose(arm.m, arm.d)
+        top = np.array([*rp.slot_xy(arm.d, slot), rp.RACK_TOP])
+        tip_dz = 0.0
+        if check:   # the live sim preview (an exact arm, the camera's scene) gives the poses to stop at
+            plan = rp.run_place(fresh(None), policy, vial, top, real.MAX_DELTA, False)
+            vial, top, tip_dz = sim_check(arm, plan, vial, top, np.random.default_rng(seed))
+        rp.run_place(arm, policy, vial, top, real.MAX_DELTA, False, tip_dz)
     return bool(rp.is_placed(arm.m, arm.d, slot, arm.env.slot0))
 
 
@@ -85,6 +133,7 @@ def main():
     parser.add_argument("--n-var", type=int, default=200, help="variations per failure set")
     parser.add_argument("--n-tip", type=int, default=200, help="random test scenes with the tip error")
     parser.add_argument("--workers", type=int, default=os.cpu_count() - 2)
+    parser.add_argument("--sets", nargs="+", help="only these scene sets (e.g. tip_test tip_test_check); default all")
     args = parser.parse_args()
 
     if args.policies:
@@ -116,6 +165,10 @@ def main():
         sets[name] = [(VAR_SEED + i, scene) for i, scene in enumerate(scenes)]
     tip_sets = {"tip_test": [(TEST_SEEDS + i, None) for i in range(args.n_tip)],
                 "tip_real": [(20_000 + int(r["episode"]), fail2sim.env_scene(fail2sim.to_scene(r))) for r in real_rows]}
+    tip_sets.update({f"{name}_check": [(s, sc, True) for s, sc in jobs] for name, jobs in list(tip_sets.items())})
+    if args.sets:
+        sets = {k: v for k, v in sets.items() if k in args.sets}
+        tip_sets = {k: v for k, v in tip_sets.items() if k in args.sets}
 
     results = {}
     start = time.time()
@@ -125,7 +178,7 @@ def main():
             for set_name, jobs in sets.items():
                 results[name][set_name] = pool.map(tracked, [(folder, s, sc) for s, sc in jobs], chunksize=4)
             for set_name, jobs in tip_sets.items():
-                results[name][set_name] = pool.map(tip_episode, [(folder, s, sc) for s, sc in jobs], chunksize=4)
+                results[name][set_name] = pool.map(tip_episode, [(folder, *job) for job in jobs], chunksize=4)
             print(f"  {name} done ({(time.time() - start) / 60:.0f} min)", flush=True)
 
     columns = list(sets) + list(tip_sets)

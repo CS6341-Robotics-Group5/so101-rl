@@ -877,6 +877,65 @@ had issues); the last episode (30) was recorded while cancelling and is dropped
 (`lift/ghost.py`). Teammate guide for more demos on this rig: `smolvla/RECORDING.md`. **Freeze the rig** (gripper,
 wrist camera, front camera, rack zone) until this model is trained and tested.
 
+## Lab · 2026-12-02 · Hammad, Windows laptop: policy-slow with the gripper check, 1/7 placed
+
+Windows lab laptop: arm on `COM10`, cameras 0 = wall C920 (on a stand), 1 = laptop webcam, 2 = wrist (pass `--wrist 2`;
+the default 1 recorded the webcam, so no wrist videos today). Blue jaw, rack taped down. Policy-slow,
+`--gripper-check` (runs `20261202-134730`, `-135451`, `-141758`, `-142038`, `-142403`; relabelled `trials_v2.csv`).
+- 7 completed attempts: **1 placed** (cap 0.8 cm from the slot, the camera agreed), 1 missed grasp, 2 not in slot,
+  2 dropped, 1 stopped by cutting power (`142403` ep4: the open moving jaw caught the rack; policy-slow opens its jaws
+  at step 5, 12 cm up). The wall camera's verdict matched the operator's label on every attempt.
+- The grasp check's correction was steady at about +1 fwd / **-2.9 left** cm. *Later (session 20): these checks still
+  used the old black jaw's tip, so that -2.9 is mostly the jaw, not the servos. Don't compare 12-02 with 12-03 on.*
+- What worked: vial ~20-21 cm out, ~1 cm right of centre, cap pointing away, a few cm from the rack.
+- Fix: a crashed or guard-stopped attempt now saves its wall / wrist videos (they were written only at a normal end,
+  so the `142403` ep4 crash has none). Videos stay local, not in git.
+
+## Offline · 2026-12-02 · round 2 of the failure loop (A/B/C with a 50 % mixture)
+
+`run_abc.ps1 -Mix 0.5` on the laptop GPU (RTX 5080, ~21 min per copy): A uniform, B 125 sim failures, C 20 real
+failures (55 logged attempts, 12-02 included). All 7 policies on the same sim scenes (`failure_loop/compare.py`,
+`failure_loop/results/compare_20261202-*.json`, graphs in `failure_loop/results/figs/`, PR #4):
+
+| Scene set | policy-slow | A | B | **C** |
+|---|---|---|---|---|
+| Random held-out (400) | 69.8 | 71.2 | 70.5 | 68.8 |
+| Real failures C learned from (200 variations) | 53.0 | 52.0 | 51.5 | **85.5** |
+| All real failures (200) | 59.0 | 57.0 | 61.5 | **76.5** |
+| Random + tip error (200) | 17.5 | 15.5 | 24.0 | 22.0 |
+
+Over rounds on C's failures: C 53 -> 70.5 -> 85.5 %, B 53 -> 66 -> 51.5, A flat. The mixture fixed round 1's loss on
+random scenes (C 61.5 -> 68.8). Copy for the arm: `policy-C-r2/`; held-out real test list `scenes/eval_s2.csv`
+(15 scenes x policy-slow / policy-C-r2, shuffled). **Not yet run on the arm** (run it under the 12-03 jaw tip).
+
+## Offline · 2026-12-02/03 night · training with the tip error (`failure_loop/tip_train.py`): no gain
+
+Question: does a copy trained on an arm with a tip error, told what the gripper check would tell it, do better under
+that error? `TipCheckEnv`: real-arm view, a random tip error per episode around `tip_error.json` (offset +-1.5 cm,
+slope x0.6-1.4, 20 % none), vial / slot / tip height corrected as `check_episode` does (3 mm check noise). Copy **T** =
+policy-slow's demos + 3000 such scenes (2127 kept); control **T0** = the same 3000 scenes with no tip error. All
+through `run_place` on `PlaceSimArm` at speed 1.0, 200 test scenes each, % placed (+-5-7):
+
+| Policy | Exact arm | Tip error, no check | Tip error + check | 12-02 error + check |
+|---|---|---|---|---|
+| policy-slow | 65.0 | 22.5 | 25.5 | 22.0 |
+| A round 2 | 69.5 | 16.5 | 15.5 | 17.0 |
+| C round 2 | 70.0 | 24.5 | 31.0 | 30.5 |
+| T0 (control) | **70.5** | **31.0** | **36.5** | **31.5** |
+| T (tip error) | 62.5 | 14.0 | 32.0 | **31.5** |
+
+- **T doesn't beat T0**: the error left after a hover check (it changes ~2 cm between the 8.5 cm check and the mat in
+  the fitted model) is invisible to the policy, so randomizing it only adds noise. Same as the 11-15 attempt.
+- T0 (extra demos in the real-arm view) is ahead everywhere, one seed: a hint, not a result.
+- "12-02 error" was built from the 12-02 check reading, which used the old jaw tip (session 20): treat that column
+  as a larger sideways error, not the real arm. The fitted model itself is from 7 touches before the jaw change.
+- `PlaceSimArm._belief_offset` diverged under the larger sideways error (53 cm off, every policy 0 %): same bug Yusuf
+  found for policy-cont. Fixed in place: if the 3 plain steps end > 2 mm off, damped steps from the last dq and from
+  zero, keeping the closest; where the plain steps converge nothing changes (tip_test rows unchanged).
+- Copies `runs/robustbc_tiptrain_*`, results `runs/tip_eval_20261202-235147.json` / `-235907.json` (not in git).
+- Next lever is what the policy sees near the vial (wrist-camera vial `--wrist-vial`, live check `--continuous` /
+  policy-cont), not more sim training on the error.
+
 ## Plan · 2026-12-03 · lab day (time unknown: timeboxed, most important first)
 
 **Before leaving (Mac, 5 min):**
@@ -1076,6 +1135,164 @@ Concern: our servo calibration's tip error is 0.7-2.1 cm (today's tip_board read
   tip from the same wrist board (`seen_tip`, so it inherits the per-orientation tip fix), and the board blurs in motion
   (reads only on near-still frames: 1 grasp in 5 before). What it would add: no stops, correction at every height, and
   the report's contribution story. Try it (3 attempts, ~15 min) after Push-T or on another lab day.
+
+## Offline · 2026-12-03 · compare.py with the gripper check (Yusuf's request)
+
+`compare.py` now has `tip_test_check` / `tip_real_check`: an exact-arm sim preview gives the two hover poses, the
+tip-error arm stops there, seen = true tip + N(0, 0.5 cm), believed = `Kin(arm.read())`, `real_place.corrected()`
+moves the vial / slot and sets the tip heights (`sim_check`). Same scenes with and without it, % placed
+(`runs/compare_20261203-150914.json`; `--sets` picks columns):
+
+| Policy | Random + tip error | **+ check** | Logged real scenes (79) + tip error | **+ check** |
+|---|---|---|---|---|
+| policy-slow | 15.5 | 17.5 | 21.5 | **49.4** |
+| A round 2 | 14.0 | 17.5 | 8.9 | 24.1 |
+| B round 2 | 26.0 | 28.5 | 22.8 | **54.4** |
+| C round 2 (`policy-C-r2`) | 23.0 | 29.0 | 20.3 | **55.7** |
+
+- On the scenes we actually set up on the arm, the check more than doubles placement (~20 -> ~50 %, +-11): it closes
+  much of the gap there. On random scenes (more of them far out or near the rack) it adds only 2-6 points: the
+  fitted model's error left below the 4.5 cm stop is what remains.
+- The real arm with the check: 9/18 (session 18), and today's first policy-C-r2 attempt placed (below). The sim's
+  ~50 % on logged scenes is now in the same range.
+
+## Lab · 2026-12-03 afternoon · Hammad, Windows laptop: round-3 collection with policy-C-r2
+
+Rig as Yusuf left it (blue jaw, `lift/gripper_tip.json`, wall camera unmoved, rack taped at 19.2 fwd / 7.0 left, 1-2
+deg). **New collect list `scenes/collect_s3.csv`** (ids `c3-01`..`c3-25`, seed 3): `collect_s1`'s rack positions are
+from before the rack was taped (collect-01's was 2.5 cm off, its vial too close to the real rack), so this one fixes the rack
+at its taped spot (`--rack-box 19.1 19.3 6.9 7.1 --rack-deg 1.5 1.5`); the overlay's rack outline then sat on the real
+rack within ~0.5 cm. **The wrist camera is not connected** (Windows sees only the C920 and the laptop webcam): runs use
+`--wrist -1`; wall videos only. No `--yolo` (ultralytics not installed on this laptop): colour detector.
+Command: `real_place.py --port COM10 --camera 0 --wrist -1 --gripper-check --intrinsics wall_720.json --vial-id plain
+--retry --policy policy-C-r2 --episodes 1 --scene-id c3-NN`.
+- `20261203-124339` c3-01 (vial 19.0 / -7.4, cap -9): **placed**, first try, cap 1.0 cm from the slot. Grasp check
+  +0.6 fwd / +0.3 left, tip -1.7 cm (8 markers, 0.9 px); release check slot +2.2 fwd / -0.7 left, tip -0.2. A servo
+  peaked at 75 deg C (limit 60, cut-out 70): ~3 min cool-down between attempts.
+- `20261203-151834` c3-02 (vial 20.5 / -7.9, cap -6): **placed**, first try, cap 0.6 cm from the slot. No grasp check
+  (the preview had no pose above its grasp to stop at: camera vial alone); release check slot +2.4 fwd / -0.4 left,
+  tip -0.4. Servo peak 33 deg C (so c3-01's 75 was likely a bad reading).
+- `20261203-152238` c3-03 (vial 21.3 / -4.5, cap 0): **not in slot**: grasped, let go a little off the slot, the vial
+  ended lying (camera: cap 15.9 cm from the slot). Checks as on the placed runs (grasp +0.4 / -0.2, tip -1.8; slot +2.3
+  / -0.4, tip -0.4); sim preview placed. Servo peak 59 deg C: cool 3-4 min before the next.
+- `20261203-152630` c3-04 (camera: vial 23.7 / -8.0, cap -44; the list asked 21.2 / -7.1, cap -30): **placed**, first
+  try, cap 0.4 cm from the slot. No grasp check (no preview pose above the grasp); slot +2.3 / -0.7, tip -0.2. 40 deg C.
+- `20261203-153017` c3-05: **skipped** (arm didn't move): camera read the vial at 25.1 fwd (list 22.4), the sim preview
+  failed. **Every attempt today the camera read the vial 1.5-2.7 cm further out than the overlay it was placed on**
+  (c3-01..05: +1.5, +0.6, +1.7, +2.5, +2.7): the colour detector's centre sits toward the cap (Yusuf, session 20), and
+  these caps point away. YOLO (`--yolo`) isn't installed on this laptop; workaround: place ~2 cm nearer the robot.
+- `20261203-153222` c3-05 again (placed ~2 cm nearer; camera 21.3 / -2.1, cap -7; preview placed): **dropped**: grasped,
+  slipped out of the jaws early in the lift (step 225). Checks: vial +0.7 / -0.3, tip -1.6; slot +2.3 / -0.9. Retry
+  accepted but the camera found no vial where it lay: skipped. 34 deg C.
+- `20261203-153737` c3-06 (placed ~2 cm nearer; camera 19.2 / -8.9, cap -9): **placed**, first try, cap 0.9 cm from
+  the slot. Grasp +0.4 / +0.2, tip -1.9; slot +2.4 / -0.6 (4 markers, 1.6 px). **Servo peak 66 deg C** (over the 60
+  limit; the guard needs repeated hot readings): 5 min cool-down.
+- So far today: policy-C-r2 **4 placed of 6 completed** (1 not in slot, 1 dropped), 1 skipped by the preview.
+
+**Held-out test, free placement (`eval-free-NN`).** Hammad wants the vial placed anywhere (the camera finds vial and rack;
+no scene-list overlay), so the paired test is: vial anywhere in the working area, its spot taped, policy-slow and
+policy-C-r2 on that spot (alternating which goes first), each run even if its sim preview fails (`run`). Ids start
+with `eval` so `fail2sim` keeps them out of training. (`scenes/eval_s2_taped.csv`: eval_s2 with the taped rack, for
+the overlay; unused now.)
+
+| Scene | policy-slow | policy-C-r2 | Notes |
+|---|---|---|---|
+| eval-free-01 | missed grasp (`155204`; preview failed, run anyway) | **placed** (`155703`, cap 0.5 cm) | camera: 24.3 / -3.4, cap -31 vs 25.0 / -4.5, cap -4: angle not matched on the re-place (tape both ends next time) |
+| eval-free-02 | not run: its sim preview refused the spot 3 times (`160939`, `161111`, `161327`; 25.7-25.9 / -3.1, cap -33) |  missed grasp, retry missed too (`160400`; `160237` skipped, preview failed) | vial 26.2 / -2.7, cap -28 (reach edge). **The check's corrections jumped**: grasp +1.9 / -2.5 (was ~+0.5 / 0), slot +2.9 / -1.9 and +3.3 / -2.9 (was +2.3 / -0.6); rack read unchanged; Hammad checked the gripper: tight, nothing moved. So likely the reach: at 26 cm the arm is nearly straight and its error is larger there (earlier runs today 19-21 cm). From here, vials 19-23 cm out |
+| eval-free-03 | not in slot (`162537`; `162029`, `162359` skipped, preview refused at 24+ cm): gripped near the cap end, so the vial hung lower and its bottom hit the rack top | missed grasp, retry missed too (`163537`): jaws closed above the vial; the miss pushed it ~12 cm right (15.9 / -15.6), and the retry's preview had no grasp to check above, so it ran on hand corrections and missed | C: camera 21.3 / -3.7, cap -20; grasp check +0.6 / -2.6, tip -2.0 (same as the placed runs today: -1.4 to -2.6); servo 34 °C. Both policies failed this spot | vial moved closer: 20.6 / -3.5, cap -27; preview placed. Corrections still large: grasp +0.9 / -2.2, tip -1.9; slot +3.2 / -2.5, tip -0.6. Servo peak 52 °C. The policy places the gripper, not the vial bottom, so a high grip leaves the vial too low |
+
+Stopped after eval-free-03 (held-out so far: C 1 placed of 3, policy-slow 0 of 3; too few to call).
+
+## Offline · 2026-12-03 evening · round 3 (condition C, all real failures)
+
+- New logs brought into the training format: 27 folders from 11-30, 12-01 and 12-03 (eval runs left out) got
+  `trials_v2.csv` (`relabel.py --write`) and sim replays (`replay.py`, each run's own policy; the two 12-01 runs of
+  `robustbc_loop_20261130-224939-1fail_s1` replayed with policy-slow, that policy isn't on this laptop).
+- **The replay is broken for gripper-check runs:** every replayed attempt fails 0/10, real placements included (e.g.
+  c3-01..c3-06, whose live previews placed). It gives the sim arm the check's corrected aim (`check_*` columns), but
+  the sim arm has no real-arm error for that correction to cancel, so it aims 2-6 cm off. So the triage of these runs
+  (and of 12-02's, which round 2 counted as 10 "policy weaknesses") means nothing. Fix later: replay with
+  `--clean`, or with `--tip-from-check` so the sim arm carries the error.
+- So round 3 uses every real failure, no triage: `loop.py <77 real folders> --all-failures --mix 0.5 --policy
+  policy-C-r2` (same 1500 extra scenes as round 2, base `demos/place_slow.npz`; the copies are judged against
+  policy-C-r2). Ran 16:52-19:30 (the laptop slept 17:12-18:28).
+- Result (`runs/loop_20261203-165202-62fail-mix50/report.json`; 62 failures, 1076/1500 extra demos kept; placed % on
+  400 random validation scenes / 200 fresh failure variations, real-arm view):
+
+  | Policy | random | failure variations |
+  |---|---|---|
+  | policy-C-r2 (in use) | 64.5 | 83.0 |
+  | r3 copy 0 | 47.0 | 68.0 |
+  | **r3 copy 1 (best)** | 66.8 | 85.0 |
+  | r3 copy 2 | 60.8 | 75.5 |
+
+  Best copy `runs/robustbc_loop_20261203-165202-62fail-mix50_s1_20261203-184301`: +2 points on both, inside the
+  ±5-point noise, so **no clear gain over policy-C-r2**; not installed. The copies spread 20 points by seed alone.
+- compare.py, same scenes for both (`runs/compare_20261203-194101.json`; tip_real_check now 85 logged scenes):
+
+  | Policy | test | tip_test_check | tip_real_check |
+  |---|---|---|---|
+  | policy-C-r2 | 68.8 ± 4.5 | 29.0 ± 6.3 | 56.5 ± 10.5 |
+  | r3 copy 1 | 67.8 ± 4.6 | **19.0 ± 5.4** | **35.3 ± 10.2** |
+
+  **r3 is worse where it matters** (with the tip error + gripper check, as the real arm runs): -10 and -21 points.
+  Training on every failure, sim gaps included, taught it scenes the sim can't fix. **Keep policy-C-r2 on the arm;
+  r3 not installed.** Before another round: fix the replay (above) so the triage can pick real policy weaknesses.
+
+## Offline · 2026-12-03 night · replay fixed for gripper-check runs
+
+- Tested on the 44 completed attempts that used the gripper check (11-25 .. 12-03, eval runs excluded). Score =
+  how many real placements the replay also places:
+  - "told as the run" (check shifts on the exact sim arm): 0 of 16. Every attempt 0/10.
+  - `--tip-error --tip-from-check` (the sim arm carries the error the check measured): 2 of 16. Useless.
+  - **clean aim on the exact arm: 15 of 16** (near-replays 5-10/10 on every real placement).
+- `failure_loop/replay.py`: a check run on the exact sim arm (no `--tip-error`) now gets the clean aim, still with
+  its own policy, steps and speed; source text "...: clean aim on the exact arm". All 44 re-replayed with it.
+- New triage over all 85 real attempts: **sim gap 40, borderline 18, policy weakness 4**, placed 23 (was 25 / 10 /
+  27 with the broken replay). So 22 failures are trainable (C's default: weakness + borderline). The other 40 fail
+  on the real arm only: the arm's accuracy (gripper check, kinematics), not the policy.
+- Round 2's 12-02 triage was wrong too (its 10 "policy weaknesses" were the bug). A clean round 4 =
+  `loop.py <real folders> --include-borderline --mix 0.5` on the 22, not `--all-failures`.
+
+## Offline · 2026-12-03 night · round 4 (condition C, 22 trainable failures)
+
+- `loop.py <77 real folders> --include-borderline --mix 0.5 --policy policy-C-r2` (`runs/loop_20261203-213605-22fail-mix50`):
+  1035/1500 extra demos kept. Copies (random / failure variations): s0 52.2 / 46.5, s1 64.5 / 42.5, s2 53.8 / 52.0;
+  policy-C-r2 on the same scenes 64.5 / 80.0.
+- compare.py (`runs/compare_20261203-223657.json`; real_C = fresh variations of the 22):
+
+  | Policy | test | real_C | tip_test_check | tip_real_check |
+  |---|---|---|---|---|
+  | policy-C-r2 | 68.8 ± 4.5 | 78.5 ± 5.7 | 29.0 ± 6.3 | 56.5 ± 10.5 |
+  | r4 s1 | 68.8 ± 4.5 | 44.5 ± 6.9 | 26.0 ± 6.1 | 27.1 ± 9.4 |
+  | r4 s2 | 59.0 ± 4.8 | 54.0 ± 6.9 | 24.0 ± 5.9 | 45.9 ± 10.6 |
+
+  **Worse again, even on the failures it trained on. Keep policy-C-r2; r4 not installed.**
+- Why: seed spread. With the same data, round 2's copies scored 48.5 / ? / 83.5 on their failure variations, and
+  round 3's and round 4's spread 20-35 points. policy-C-r2 is round 2's best seed, picked from three. A new round
+  of three copies rarely beats a lucky best-of-three. So best-of-3 can't tell the conditions apart. Fix for the
+  A/B/C claim: more seeds per condition (e.g. 5), and report the mean and spread, not the best copy.
+
+## Offline · 2026-12-04 night · A vs B vs C, 5 copies each
+
+- Copies 3 and 4 added from the saved demos (same data as copies 0-2: the scenes are seeded): A =
+  `demos/loop_20261202-164147-uniform`, B = `loop_20261202-173757-125fail-mix50`, C = round 4's
+  `loop_20261203-213605-22fail-mix50` (the fixed triage). All 15 copies + policy-slow on the same scenes
+  (`runs/compare_20261204-000852.json`; graph `runs/figures/abc_5seeds_20261204.png`). Mean ± sd over the 5 copies:
+
+  | | test | real_C | sim_B | tip_test_check | tip_real_check |
+  |---|---|---|---|---|---|
+  | A random | 68.1 ± 2.9 | 59.2 ± 8.6 | 39.4 ± 1.7 | 25.6 ± 7.4 | 40.9 ± 9.7 |
+  | B sim failures | 66.7 ± 2.3 | 50.0 ± 12.3 | 37.1 ± 3.3 | 25.8 ± 2.9 | 42.6 ± 14.8 |
+  | C real failures | 63.9 ± 5.6 | 57.5 ± 13.2 | 38.1 ± 5.8 | 24.7 ± 3.5 | 37.9 ± 10.5 |
+  | policy-slow | 69.8 | 50.5 | 38.0 | 17.5 | 50.6 |
+
+- **No difference between A, B and C** on any set: the gaps (1-9 points) are smaller than the copy-to-copy spread
+  (up to ±15). Even on C's own failures C is not ahead of A (57.5 vs 59.2). Best-of-3 results before (C r2 etc.)
+  were seed luck.
+- All three add ~8 points over policy-slow on random scenes with the tip error + check, but lose ~10 on the logged
+  real scenes. 1500 extra demos on 3600 base doesn't move this policy; the real-arm failures are mostly arm accuracy
+  (40 of 62 are sim gaps).
 
 ## To do (Yusuf), from 2026-11-25
 

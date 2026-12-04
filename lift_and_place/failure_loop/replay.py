@@ -21,6 +21,10 @@ What the policy is told (2026-12-02): by default the replay gives the policy wha
 log: the gripper check's aim shifts and tip heights (check_* columns), or with no check the hand corrections in the
 options (--vial-shift, --tip-dz), and the run's steps / speed / max_delta. --clean gives it the camera's clean scene
 instead (the replays before 2026-12-02; 11-26's test found the clean replay can't tell which attempts fail).
+Exception (2026-12-03): a gripper-check run on the exact sim arm (no --tip-error) gets the clean aim, still with its
+own policy, steps and speed. The check's shifts cancel the real arm's error, so on an arm without that error they
+aim 2-6 cm off: every check run replayed 0/10, real placements included. With the clean aim, 15 of 16 real
+placements place in the replay. --tip-from-check was no better: it failed 14 of 16 real placements.
 --tip-from-check (with --tip-error): the sim arm's tip error anchored to each run's own grasp check instead of one
 global fit; written to the *_tipchk columns. Runs without a grasp reading use the global fit there.
 
@@ -156,6 +160,12 @@ def replay_one(job):
     tip_dz = 0.0
     if settings.get("told"):                              # the aim the real run used, not the camera's clean scene
         vial_shift, slot_shift, tip_dz, _ = told(row)
+        if _cm(row, "check_vial_fwd_cm") is not None and tip_error is None:
+            # 2026-12-03: the check's shifts cancel the real arm's error; on an exact sim arm they only aim it 2-6 cm
+            # off (every check run replayed 0/10, its real placements too). The check leaves an arm that hits what it
+            # aims at, which is what an exact arm told the clean scene does (that replay placed 15 of 16 real
+            # placements): so the clean aim, with the run's own policy, steps and speed.
+            vial_shift, slot_shift, tip_dz = np.zeros(2), np.zeros(2), 0.0
         estimate = (vial_pos + np.r_[vial_shift, 0.0], axis)
         top = top + np.r_[slot_shift, 0.0]
     if shift is not None:                                 # a camera-sized error in what the policy is told
@@ -252,6 +262,8 @@ def main():
         other = not own or (not options_of(row) and os.path.basename(run)[:15] < args.policy_since)
         out = tables[path][1][i]
         how = told(row)[3] if settings["told"] else "clean scene"
+        if settings["told"] and _cm(row, "check_vial_fwd_cm") is not None and tip_error is None:
+            how += ": clean aim on the exact arm"
         result = dict(sim_preview="placed" if placed and not flags else "fails", preview_label=what,
                       preview_flags=";".join(flags),
                       preview_source=source + f" [{how}; policy {os.path.relpath(used, ROOT)}]"

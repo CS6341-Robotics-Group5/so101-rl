@@ -212,11 +212,28 @@ class PlaceSimArm:
         tip = self.kin(q)[0]
         a, b, z_range = self.tip_error
         goal = tip + a + b * np.clip(tip[2], *z_range)   # constant outside the measured heights
+        jac = lambda dq, here: np.column_stack([(self.kin(q + dq + 1e-4 * np.eye(6)[j])[0] - here) / 1e-4
+                                                for j in range(3)])
         dq = self.dq.copy()
         for _ in range(3):
             here = self.kin(q + dq)[0]
-            J = np.column_stack([(self.kin(q + dq + 1e-4 * np.eye(6)[j])[0] - here) / 1e-4 for j in range(3)])
-            dq[:3] += np.linalg.lstsq(J, goal - here, rcond=None)[0]
+            dq[:3] += np.linalg.lstsq(jac(dq, here), goal - here, rcond=None)[0]
+        miss = np.linalg.norm(goal - self.kin(q + dq)[0])
+        if miss > 0.002:
+            # 2026-12-02: with a larger sideways error (the 12-02 check reading) these plain steps diverged near
+            # nearly singular poses (dq ran off by radians, a 53 cm miss): damped, capped steps from the last dq and
+            # from zero instead, keeping the closest. Where the plain steps converge nothing changes.
+            for start in (self.dq, np.zeros(6)):
+                trial = start.copy()
+                for _ in range(40):
+                    here = self.kin(q + trial)[0]
+                    if np.linalg.norm(goal - here) < 2e-4:
+                        break
+                    J = jac(trial, here)
+                    trial[:3] += np.clip(J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(3), goal - here), -0.1, 0.1)
+                trial_miss = np.linalg.norm(goal - self.kin(q + trial)[0])
+                if trial_miss < miss:
+                    dq, miss = trial, trial_miss
         self.dq = dq
         return dq
 
