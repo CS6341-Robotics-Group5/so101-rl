@@ -1293,6 +1293,18 @@ Stopped after eval-free-03 (held-out so far: C 1 placed of 3, policy-slow 0 of 3
 - All three add ~8 points over policy-slow on random scenes with the tip error + check, but lose ~10 on the logged
   real scenes. 1500 extra demos on 3600 base doesn't move this policy; the real-arm failures are mostly arm accuracy
   (40 of 62 are sim gaps).
+- **Figure across rounds:** `lift_and_place/failure_loop/results/figs/accuracy_rounds_r4.png` (`failure_loop/plots.py`,
+  numbers in `figures_data.csv`; compare files copied to `failure_loop/results/`, round 1 scored on the check sets in
+  `compare_20261204-r1.json`). Success rate of the copy each round picked, start .. R4, plus the 5-copy means:
+
+  | Set | start | C R1 | C R2 | C R3 | C R4 | A R2 | B R2 | 5 copies A / B / C |
+  |---|---|---|---|---|---|---|---|---|
+  | random scenes | 69.8 | 61.5 | 68.8 | 67.8 | 68.8 | 71.2 | 70.5 | 68.1 / 66.7 / 63.9 |
+  | random + error + check | 17.5 | 25.5 | 29.0 | 19.0 | 26.0 | 17.5 | 28.5 | 25.6 / 25.8 / 24.7 |
+  | 85 real scenes + error + check | 50.6 | 37.6 | 56.5 | 35.3 | 27.1 | 24.7 | 57.6 | 40.9 / 42.6 / 37.9 |
+
+  Real-arm panel (first tries with the check, 11-25 .. 12-03): policy-slow 10/36 practice, 0/2 held-out;
+  policy-C-r2 4/6 practice, 1/3 held-out (small counts, different days and scenes).
 
 ## To do (Yusuf), from 2026-11-25
 

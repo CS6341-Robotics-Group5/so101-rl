@@ -67,3 +67,49 @@ accuracy_rounds,2,B,tip_test,24.0,5.9,200
 accuracy_rounds,0,C,tip_test,17.5,5.3,200
 accuracy_rounds,1,C,tip_test,22.5,5.8,200
 accuracy_rounds,2,C,tip_test,22.0,5.7,200
+accuracy_rounds_r4,0,A,test,69.8,4.5,400
+accuracy_rounds_r4,1,A,test,71.2,4.4,400
+accuracy_rounds_r4,2,A,test,71.2,4.4,400
+accuracy_rounds_r4,5 copies,A,test,68.1,sd 2.9,5
+accuracy_rounds_r4,0,B,test,69.8,4.5,400
+accuracy_rounds_r4,1,B,test,71.8,4.4,400
+accuracy_rounds_r4,2,B,test,70.5,4.5,400
+accuracy_rounds_r4,5 copies,B,test,66.7,sd 2.3,5
+accuracy_rounds_r4,0,C,test,69.8,4.5,400
+accuracy_rounds_r4,1,C,test,61.5,4.8,400
+accuracy_rounds_r4,2,C,test,68.8,4.5,400
+accuracy_rounds_r4,3,C,test,67.8,4.6,400
+accuracy_rounds_r4,4,C,test,68.8,4.5,400
+accuracy_rounds_r4,5 copies,C,test,63.9,sd 5.6,5
+accuracy_rounds_r4,0,A,tip_test_check,17.5,5.3,200
+accuracy_rounds_r4,1,A,tip_test_check,17.5,5.3,200
+accuracy_rounds_r4,2,A,tip_test_check,17.5,5.3,200
+accuracy_rounds_r4,5 copies,A,tip_test_check,25.6,sd 7.4,5
+accuracy_rounds_r4,0,B,tip_test_check,17.5,5.3,200
+accuracy_rounds_r4,1,B,tip_test_check,22.0,5.7,200
+accuracy_rounds_r4,2,B,tip_test_check,28.5,6.3,200
+accuracy_rounds_r4,5 copies,B,tip_test_check,25.8,sd 2.9,5
+accuracy_rounds_r4,0,C,tip_test_check,17.5,5.3,200
+accuracy_rounds_r4,1,C,tip_test_check,25.5,6.0,200
+accuracy_rounds_r4,2,C,tip_test_check,29.0,6.3,200
+accuracy_rounds_r4,3,C,tip_test_check,19.0,5.4,200
+accuracy_rounds_r4,4,C,tip_test_check,26.0,6.1,200
+accuracy_rounds_r4,5 copies,C,tip_test_check,24.7,sd 3.5,5
+accuracy_rounds_r4,0,A,tip_real_check,50.6,10.6,85
+accuracy_rounds_r4,1,A,tip_real_check,24.7,9.2,85
+accuracy_rounds_r4,2,A,tip_real_check,24.7,9.2,85
+accuracy_rounds_r4,5 copies,A,tip_real_check,40.9,sd 9.7,5
+accuracy_rounds_r4,0,B,tip_real_check,50.6,10.6,85
+accuracy_rounds_r4,1,B,tip_real_check,34.1,10.1,85
+accuracy_rounds_r4,2,B,tip_real_check,57.6,10.5,85
+accuracy_rounds_r4,5 copies,B,tip_real_check,42.6,sd 14.8,5
+accuracy_rounds_r4,0,C,tip_real_check,50.6,10.6,85
+accuracy_rounds_r4,1,C,tip_real_check,37.6,10.3,85
+accuracy_rounds_r4,2,C,tip_real_check,56.5,10.5,85
+accuracy_rounds_r4,3,C,tip_real_check,35.3,10.2,85
+accuracy_rounds_r4,4,C,tip_real_check,27.1,9.4,85
+accuracy_rounds_r4,5 copies,C,tip_real_check,37.9,sd 10.5,5
+accuracy_rounds_r4,real arm,policy-slow,practice scenes,27.8,,36
+accuracy_rounds_r4,real arm,policy-slow,held-out,0.0,,2
+accuracy_rounds_r4,real arm,policy-C-r2,practice scenes,66.7,,6
+accuracy_rounds_r4,real arm,policy-C-r2,held-out,33.3,,3

@@ -11,6 +11,9 @@ Figures (PNG, 200 dpi) plus a CSV of every plotted number:
   sim2real2sim_rounds.png  A, B, C over rounds on the variations of all real failures (needs --rounds: compare.py on
                        policy-slow + round-1 A B C + round-2 A B C, in that order)
   accuracy_rounds.png  A, B, C success rate over rounds on random held-out scenes, without and with the real arm error
+  accuracy_rounds_r4.png  start .. round 4 (the copy each round picked) and 5 copies per condition, on random scenes,
+                       random + arm error + gripper check, the logged real scenes + error + check; plus the real arm
+                       (needs ROUND_FILES in failure_loop/results/)
 """
 import argparse
 import csv
@@ -224,6 +227,92 @@ def accuracy_rounds(series, table):
     fig.savefig(os.path.join(OUT, "accuracy_rounds.png"), dpi=200)
 
 
+RES = os.path.join(ROOT, "failure_loop", "results")
+# compare.py results through round 4 (all on the same seeded scenes, so files combine). Kept in failure_loop/results/
+ROUND_FILES = ["compare_20261204-000852.json",   # policy-slow; A, B 5 copies each (round-2 data); C round 4, 5 copies
+               "compare_20261203-223657.json",   # policy-C-r2 (round 2's picked C)
+               "compare_20261203-194101.json",   # round 3's picked C
+               "compare_20261204-r1.json"]       # round 1's A, B, C
+# the copy each round picked (loop.py: best on its validation scenes); A and B were not retrained after round 2
+PICKED = {"A": [None, "loop_20261126-000850-uniform_s0", "loop_20261202-164147-uniform_s0"],
+          "B": [None, "loop_20261126-010649-125fail_s0", "loop_20261202-173757-125fail-mix50_s0"],
+          "C": [None, "loop_20261126-020831-15fail_s0", "policy-C-r2", "loop_20261203-165202-62fail-mix50_s1",
+                "loop_20261203-213605-22fail-mix50_s1"]}
+FIVE = {"A": "loop_20261202-164147-uniform_s", "B": "loop_20261202-173757-125fail-mix50_s",
+        "C": "loop_20261203-213605-22fail-mix50_s"}
+ROUND_SETS = [("test", "Random held-out scenes (sim)"),
+              ("tip_test_check", "Random scenes, real arm's error + gripper check"),
+              ("tip_real_check", "The 85 logged real scenes, real arm's error + check")]
+# real arm, first tries with --gripper-check (real_runs/*/trials.csv, retries left out), through 2026-12-03
+REAL = [("policy-slow", "practice scenes", 10, 36), ("policy-slow", "held-out", 0, 2),
+        ("policy-C-r2", "practice scenes", 4, 6), ("policy-C-r2", "held-out", 1, 3)]
+
+
+def rounds_through_r4(table):
+    placed = {}
+    for name in ROUND_FILES:
+        with open(os.path.join(RES, name)) as f:
+            for key, sets in json.load(f)["placed"].items():
+                placed.setdefault(key, {}).update(sets)
+    def pick(tag):
+        if tag is None or tag == "policy-slow":
+            return placed["policy-slow"]
+        if tag in placed:
+            return placed[tag]
+        return next(v for k, v in placed.items() if k.startswith("robustbc_" + tag + "_"))
+
+    fig = plt.figure(figsize=(15, 4.6))
+    grid = fig.add_gridspec(1, 4, width_ratios=[3, 3, 3, 2.2], wspace=0.28)
+    xs_round, x_five = [0, 1, 2, 3, 4], 5.4
+    for p, (key, title) in enumerate(ROUND_SETS):
+        ax = fig.add_subplot(grid[p])
+        base = 100 * placed["policy-slow"][key][0]
+        ax.axhline(base, color=COLORS[0], lw=1.2, ls="--", zorder=1)
+        for k, (cond, color, name) in enumerate(zip("ABC", ROUND_COLORS, NAMES[1:])):
+            ys = [100 * pick(t)[key][0] for t in PICKED[cond]]
+            ax.plot(xs_round[:len(ys)], ys, color=color, lw=2, marker="o", ms=6, mec="white", mew=1.5, zorder=3,
+                    label=name)
+            five = [100 * v[key][0] for kk, v in placed.items() if FIVE[cond] in kk]
+            x = x_five + (k - 1) * 0.28
+            ax.scatter([x - 0.1] * len(five), five, s=12, color=color, alpha=0.5, lw=0, zorder=2)
+            m, sd = sum(five) / len(five), (sum((v - sum(five) / len(five)) ** 2 for v in five) / (len(five) - 1)) ** 0.5
+            ax.vlines(x, m - sd, m + sd, color=color, lw=2, zorder=3)
+            ax.plot(x, m, "o", color=color, ms=6, mec="white", mew=1.5, zorder=4)
+            for r, (t, y) in enumerate(zip(PICKED[cond], ys)):
+                table.append(["accuracy_rounds_r4", r, cond, key, f"{y:.1f}", f"{100 * pick(t)[key][1]:.1f}",
+                              pick(t)[key][2]])
+            table.append(["accuracy_rounds_r4", "5 copies", cond, key, f"{m:.1f}", f"sd {sd:.1f}", len(five)])
+        ax.axvline(4.7, color=GRID, lw=1)
+        ax.set_xticks(xs_round + [x_five], ["Start", "R1", "R2", "R3", "R4", "5 copies\nmean ± sd"])
+        ax.set_xlim(-0.4, 6.0)
+        ax.set_title(title, fontsize=9.5, loc="left")
+        style(ax)
+        ax.text(4.6, base + 1.5, f"policy-slow {base:.0f}", fontsize=7, color=TEXT2, ha="right")
+        if p == 0:
+            ax.set_ylabel("Success rate: vial placed (%)")
+    ax = fig.add_subplot(grid[3])
+    labels = [f"{pol.replace('policy-', '')}\n{kind.replace(' scenes', '')}" for pol, kind, _, _ in REAL]
+    vals = [100 * s / n for _, _, s, n in REAL]
+    colors = [COLORS[0] if pol == "policy-slow" else COLORS[3] for pol, _, _, _ in REAL]
+    ax.bar(range(len(REAL)), vals, 0.6, color=colors)
+    for i, (_, _, s, n) in enumerate(REAL):
+        ax.text(i, vals[i] + 1.5, f"{s}/{n}", ha="center", fontsize=8, color=TEXT2)
+        table.append(["accuracy_rounds_r4", "real arm", REAL[i][0], REAL[i][1], f"{vals[i]:.1f}", "", n])
+    ax.set_xticks(range(len(REAL)), labels, fontsize=7.5)
+    ax.set_title("Real arm, first tries with the check", fontsize=9.5, loc="left")
+    ax.set_xlabel("policy, scenes", fontsize=8, color=TEXT2)
+    style(ax)
+    handles, names = fig.axes[0].get_legend_handles_labels()
+    fig.legend(handles, names, frameon=False, loc="upper left", bbox_to_anchor=(0.05, 1.0), ncol=3, fontsize=9)
+    fig.text(0.01, 0.01, "Rounds: the copy each round picked (best of its copies on validation scenes). A and B were not "
+             "retrained after round 2. R3 trained on all 62 real failures, R4 on the 22 the fixed triage keeps. Right of the "
+             "line:\n5 copies per condition (A, B: round-2 data; C: round-4 data), dots = copies. Intervals on single points: "
+             "about ±4.5 (left), ±6 (middle), ±10 (right sim panel).\nReal arm: 2026-11-25 .. 12-03, small counts, "
+             "different days and scenes.", fontsize=7.5, color=TEXT2)
+    fig.subplots_adjust(left=0.05, right=0.99, top=0.84, bottom=0.24)
+    fig.savefig(os.path.join(OUT, "accuracy_rounds_r4.png"), dpi=200)
+
+
 def main():
     found = sorted(glob.glob(os.path.join(ROOT, "runs", "compare_*.json")))
     seven = [f for f in found if len(json.load(open(f))["policies"]) == 7]
@@ -245,6 +334,8 @@ def main():
         series = load_rounds(args.rounds)
         sim2real2sim_rounds(series, series["C"][0]["real_C"][2], table)
         accuracy_rounds(series, table)
+    if all(os.path.exists(os.path.join(RES, name)) for name in ROUND_FILES):
+        rounds_through_r4(table)
     with open(os.path.join(OUT, "figures_data.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["figure", "round", "policy", "set", "value", "ci95", "n"])
