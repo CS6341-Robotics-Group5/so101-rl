@@ -1,0 +1,8 @@
+runs/
+*.log
+camera_pose.json
+camera_view.jpg
+yolo/data/
+yolo/runs/
+yolo/data.yaml
+yolo/frames/

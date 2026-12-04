@@ -1077,6 +1077,53 @@ Concern: our servo calibration's tip error is 0.7-2.1 cm (today's tip_board read
   (reads only on near-still frames: 1 grasp in 5 before). What it would add: no stops, correction at every height, and
   the report's contribution story. Try it (3 attempts, ~15 min) after Push-T or on another lab day.
 
+## Session 21 · 2026-12-04 · sling-puck: sim, policy, runner, first real shot
+
+**Handoff.** The vial task is Hammad's from here. Branch `push-t-puck` (off `robot-board`) holds the puck and Push-T
+work.
+
+**Push-T, jaw fine-tune (offline, 12-03).** `tee_jaw_v1` = `tee_flat_v1` fine-tuned with the jaw as the pusher
+(`pusher_tip_z=-0.094`, `pusher_xy=0.001,-0.008`, `radius=0.011`, from the measured blue-jaw tip): **97.5 %**, 1.1 mm /
+1.4 deg (200 episodes). The old policy on the jaw: 75.5 %. Jaw shape is an estimate; jaw yaw untrained. Not yet on
+the arm.
+
+**Sling-puck sim (`puck/sim.py`).** The robot's half of the board, the band as a light V pocket on two pre-tensioned
+spring tendons (k = 20 N/m each, fitted to the measured pulls: sim 4.5 / 9.9 / 17.7 cm vs real 6.7 / 8.7 / 16.5 cm
+for 1 / 1.5 / 2 cm), the puck (2.78 g: 10 weighed 27.8 g), the jaw tip as a flat frictionless box on x/y/z slides.
+`puck_v1` (PPO, 150 M steps, plateau by ~50 M): **97.5 %** through the gap in sim. It always centres the puck first
+(|y| shaping term), then pulls ~3 cm and lifts.
+
+**Real runner (`puck/run_real.py`).**
+- Board pose from a printed marker strip (ids 6/7) in the far end. Printed at 88 % (the PNG had no size;
+  now a PDF): `--strip-scale 0.88`, strip centred across. Board found at ~12.5 cm out, ~1 deg.
+- Camera pose saved to `puck/camera_pose.json` whenever the table sheet is seen.
+- Reach check fixed: one bad IK point dragged the rest; it now seeds from the last answer and HOME. Full reach for
+  the board 10-12.5 cm out (9 cm: the corner by the band is out).
+- Puck detection: Hough circles locked onto the board's printed circles. Now the white-and-unsaturated blob; YOLO
+  (`puck/yolo_puck.py`, one keypoint, like the vial's) training on 213 labelled frames from 279 captured today (69 dropped), used automatically once
+  `puck/yolo/puck.pt` exists.
+- Every shot recorded: `puck/real_runs/<time>/` (annotated mp4, per-step jsonl, setup, results).
+
+**Runs.**
+- `20261204-124528` shot000 (puck_v1, colour, `--board-floor 0.005`): **missed; the arm circled beside the puck and hit
+  the board.** Log: the puck was never seen after the arm moved in (all 120 steps stale), so the policy circled a fixed
+  position. Video: the gripper hides the puck from the wall camera. Hitting the board: the jaw is lower than the
+  runner thinks, raise `--board-floor` (~0.009).
+
+**Occlusion, measured (ray cast, real camera pose, 12 sim shots posed by IK).** With the jaw within 3 cm of the puck,
+the gripper hides it in **73 %** of steps (16 % otherwise). Moving the camera elsewhere around the board doesn't fix it
+(60-95 %): the jaw has to touch the puck, so the gripper is over it. puck_v1 with the puck hidden like that in sim:
+**41 %** (from 97.5 %).
+
+**Fix in progress: `puck_v2`** = puck_v1 fine-tuned (30 M steps, lr 1e-4) with the obs as the runner sees it: while
+the jaw is near, the last seen position is repeated with p ~ U(0.5, 0.95) per episode (3 % misses elsewhere), and
+velocity from successive sightings. The runner now defaults to puck_v2 and only gives up after 3 s unseen.
+Considered instead: one look then a scripted shot (look, centre, look again, push 3 cm, lift). Sim says a centred
+push of 2.5 cm+ always scores; kept as the fallback.
+
+**Next.** Eval puck_v2 (`train.py --eval runs/puck_v2/latest.zip`); YOLO `check`; shots with puck_v2,
+`--board-floor` ~0.009, 1-2 mm steps until the jaw just clears the floor. Push-T on the arm with `tee_jaw_v1`.
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.
