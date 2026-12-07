@@ -1,0 +1,13 @@
+{
+ "policy": "/Users/yusufshaikh/Desktop/Projects/so101/so101-rl/puck/runs/puck_v2/latest.zip",
+ "board": [
+  0.12307250585905827,
+  0.0035217802739108016,
+  0.013999999999999999,
+  0.8147612760979891
+ ],
+ "board_floor": 0.003,
+ "strip_scale": 0.88,
+ "clearance": 0.002,
+ "detector": "yolo"
+}

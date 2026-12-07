@@ -35,3 +35,4 @@ lift_and_place/yolo/data.yaml
 lift_and_place/yolo/warm.pt
 lift_and_place/yolo/*.log
 lift_and_place/yolo11n-pose.pt
+puck/real_runs/**/*.mp4

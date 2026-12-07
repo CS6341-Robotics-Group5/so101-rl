@@ -1108,7 +1108,7 @@ for 1 / 1.5 / 2 cm), the puck (2.78 g: 10 weighed 27.8 g), the jaw tip as a flat
 - `20261204-124528` shot000 (puck_v1, colour, `--board-floor 0.005`): **missed; the arm circled beside the puck and hit
   the board.** Log: the puck was never seen after the arm moved in (all 120 steps stale), so the policy circled a fixed
   position. Video: the gripper hides the puck from the wall camera. Hitting the board: the jaw is lower than the
-  runner thinks, raise `--board-floor` (~0.009).
+  runner thinks, raise `--board-floor` (~0.009). (Later: probably the same tip error as `172543`, below.)
 
 **Occlusion, measured (ray cast, real camera pose, 12 sim shots posed by IK).** With the jaw within 3 cm of the puck,
 the gripper hides it in **73 %** of steps (16 % otherwise). Moving the camera elsewhere around the board doesn't fix it
@@ -1121,8 +1121,41 @@ velocity from successive sightings. The runner now defaults to puck_v2 and only 
 Considered instead: one look then a scripted shot (look, centre, look again, push 3 cm, lift). Sim says a centred
 push of 2.5 cm+ always scores; kept as the fallback.
 
-**Next.** Eval puck_v2 (`train.py --eval runs/puck_v2/latest.zip`); YOLO `check`; shots with puck_v2,
-`--board-floor` ~0.009, 1-2 mm steps until the jaw just clears the floor. Push-T on the arm with `tee_jaw_v1`.
+**puck_v2 and YOLO, done.** puck_v2 (30 M steps): **85.5 %** (171/200) in sim with the occluded obs (5 M: 65 %,
+20 M: 85 %; puck_v1 under the same obs: 41 %). YOLO `puck.pt` (100 epochs): 67 held-out frames, **3.9 px median /
+7.2 p90 (~2 mm), 0 missed, 0 false, 47 ms a frame** (fits the 50 ms step, barely).
+
+**Push-T on the arm (Hammad's `s2r2s`, uncommitted there).**
+- `tee_jaw_v1` sim rehearsal through the runner: 0/5. The safety guard refused every jaw-down pose (Menagerie's stock
+  gripper/jaw boxes sit 8-20 mm below our measured tip). Added `--jaw` to `SafetyLimits`/runner: the gripper and
+  moving-jaw link boxes skip the surface check, the pusher capsule still may not go below the mat (self-test 10/10).
+- Then 6/10: stalls at (128, 22) mm, the gripper 2.5 mm from the shoulder (r <= 130 mm near 0 deg refused). Kept that
+  check; added `--tool-r-min 0.14` (narrows the twin's ring): **9/10, 1.5 mm / 2.4 deg** (`tee_flat_v1`: 9/10).
+- Colours: T and the red clutter box share a hue: box removed from `c920_colours.json` (backup `_tee_box.json`). T
+  coverage 0.78 < 0.85 with the right footprint (T 20 mm, mat 10 mm, measured): the C920 on auto blurs ~2 px of red;
+  `min_coverage` 0.70. Check passes: 0 % dropped, steady to 0.35 mm / 1.3 deg.
+- First real trial: **stopped before moving, shoulder_pan at 70 C (limit 65)**: the arm had sat torqued, pressing on
+  the marker sheet. Not rerun.
+
+**Run `20261204-172543`** (puck_v2, YOLO, `--board-floor 0.009`): **missed; circled beside the puck again**. YOLO held
+the puck at (96, 9) mm whenever it was seen. The log says the jaw passed right over it 5+ times at 5-8 mm (puck 8 mm
+tall) and it never moved; Yusuf saw the jaw circling to the left of the puck. In the video the red + (the tip from
+the joints, drawn through the camera pose) sits 2-4 cm up-right of the real jaw tip. Markers didn't move; the board
+was moved and put back, but it's re-found every run and puck and tool share its frame, so it can't cause this.
+
+**Tip check** (new `run_real.py --tip-check`: torque off, red + = computed tip, live; now also prints tilt, z and
+the five joint angles): jaw straight down on the puck: + **~1-2 cm** off; jaw tilted by hand: **several cm** off. The
+error grows with the jaw's angle, so most likely a **joint reading is off** (wrist flex or elbow), not the camera
+(that would be a roughly constant shift). The vial worked 12-03, so suspect today's pan overheat / the arm resting
+loaded on the sheet. **Affects the vial and Push-T too** (same joints, same `gripper_tip.json`, same camera sheet):
+no vial trials until fixed.
+
+**Next.** `--tip-check` with the jaw held straight down (by eye, from the side) touching the board: tilt ~0 and z ~0
+= joints fine (then camera pose / tip fit); tilt well over 5 deg = recalibrate that joint. Optionally
+`lift/fidex_so101.py check --port … --camera 0 --intrinsics wall_720.json` (vision vs servos per joint). Then puck
+shots (`--board-floor 0.009`, 1-2 mm steps), and Push-T: wiggle test (temps) then `tee_jaw_v1 --jaw --tool-r-min 0.14`.
+Uncommitted: `run_real.py` tip check, run `172543`, `yolo/puck.pt`; Hammad's repo: `--jaw`, `--tool-r-min`,
+`min_coverage`, colours.
 
 ## To do (Yusuf), from 2026-11-25
 

@@ -9,6 +9,7 @@ does). The shot: tool in front of the puck, push it back into the band, lift; th
     uv run --no-sync python puck/sim.py        # band fit vs the measured shots + a speed check
 """
 import time
+from collections import deque
 
 import gymnasium as gym
 import mujoco
@@ -137,13 +138,16 @@ class PuckEnv(gym.Env):
         mujoco.mj_forward(m, self.d)
         self.t, self.prev_a, self.phi = 0, np.zeros(3), self._phi()
         self.p_hide = u(0.5, 0.95)
+        lag = int(self.np_random.integers(1, 5)) if self.rand else 0  # real servos reach the target ~3 steps late (run 1207-095315)
+        self.sent = deque([self.target.copy()] * (lag + 1), maxlen=lag + 1)
         self.last_seen = self._puck()[0][:2].copy()     # the runner's look with the arm parked
         return self._obs(), {}
 
     def step(self, a):
         a = np.clip(a, -1, 1)
         self.target = np.clip(self.target + a * STEP, LO, HI)
-        self.d.ctrl[:] = self.target
+        self.sent.append(self.target.copy())
+        self.d.ctrl[:] = self.sent[0]  # the target from `lag` steps ago
         mujoco.mj_step(self.m, self.d, nstep=SUB)
         self.t += 1
         p, _ = self._puck()
