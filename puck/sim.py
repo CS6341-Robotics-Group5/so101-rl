@@ -9,6 +9,7 @@ does). The shot: tool in front of the puck, push it back into the band, lift; th
     uv run --no-sync python puck/sim.py        # band fit vs the measured shots + a speed check
 """
 import time
+import os
 from collections import deque
 
 import gymnasium as gym
@@ -17,13 +18,14 @@ import numpy as np
 
 HALF_W, LENGTH = 0.103, 0.33
 BAND_X, DIV_X, DIV_T, GAP = 0.05, 0.165, 0.007, 0.034
-R, HALF_H, MASS = 0.012, 0.004, 0.00278
+R, HALF_H, MASS = 0.012, 0.00475, float(os.environ.get("PUCK_G", 2.6)) / 1000  # printed 9-10 mm puck: 8 mm slid under the 7-8 mm band, a 16 mm stack is
+                                           # taller than the 15 mm divider opening (12-07); prints weigh 2.6 g and 6.13 g: PUCK_G picks one
 REST_X = BAND_X + 0.004 + R          # puck centre when it just touches the band at rest
 WIN_X = DIV_X + DIV_T / 2 + R        # puck fully past the divider
 BAND_K, BAND_L0 = 20.0, 0.08          # per-tendon stiffness (N/m) and spring length (m); BAND_K refit in __main__
 SUB, DT = 50, 0.001                   # 20 Hz control, 1 ms physics
 STEP = np.array([0.008, 0.008, 0.015])  # max tool move per control step (m): 0.16 m/s across, 0.3 m/s lift
-LO, HI = np.array([0.0, -0.095, 0.002]), np.array([0.158, 0.095, 0.03])
+LO, HI = np.array([0.041, -0.095, 0.002]), np.array([0.158, 0.095, 0.03])
 
 XML = f"""
 <mujoco>
@@ -76,7 +78,7 @@ XML = f"""
 class PuckEnv(gym.Env):
     """One puck on the robot's half. Success: it passes the divider through the gap. Obs (7): tool xyz, puck xy
     (all /0.1 m), puck velocity xy (m/s), the puck as a camera sees it (see _obs). Action (3): tool tip move in x, y, z, scaled to STEP."""
-    observation_space = gym.spaces.Box(-np.inf, np.inf, (7,), np.float32)
+    observation_space = gym.spaces.Box(-np.inf, np.inf, (10,), np.float32)
     action_space = gym.spaces.Box(-1, 1, (3,), np.float32)
     T = 120  # 6 s
 
@@ -103,12 +105,12 @@ class PuckEnv(gym.Env):
         seen = p[:2].copy()
         if self.rand:
             seen += self.np_random.normal(0, 0.001, 2)
-            near = np.linalg.norm(tool[:2] - p[:2]) < 0.03 and tool[2] < 0.012
+            near = np.linalg.norm(tool[:2] - p[:2]) < 0.03 and tool[2] < 2 * HALF_H + 0.004
             if self.np_random.random() < (self.p_hide if near else 0.03):   # 3 %: a plain detector miss
                 seen = self.last_seen
         v = np.clip((seen - self.last_seen) / (SUB * DT), -3, 3)
         self.last_seen = seen
-        o = np.concatenate([tool / 0.1, seen / 0.1, v])
+        o = np.concatenate([tool / 0.1, seen / 0.1, v, self.target / 0.1])  # target: where the lagging servos are headed
         if self.rand:
             o[:3] += self.np_random.normal(0, 0.01, 3)  # 1 mm
         return o.astype(np.float32)
@@ -151,7 +153,8 @@ class PuckEnv(gym.Env):
         mujoco.mj_step(self.m, self.d, nstep=SUB)
         self.t += 1
         p, _ = self._puck()
-        win, lost = p[0] > WIN_X, p[2] > 0.02  # lost: flipped or thrown up
+        win = p[0] > WIN_X
+        lost = p[2] > HALF_H + 0.02  # flipped or thrown off (a ~12 mm hop on release lands fine)
         phi = self._phi()
         r = phi - self.phi + 10 * win - 5 * lost - 0.01 - 0.01 * np.sum((a - self.prev_a) ** 2)
         self.phi, self.prev_a = phi, a

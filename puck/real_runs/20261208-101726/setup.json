@@ -1,0 +1,13 @@
+{
+ "policy": "runs/puck_light/ckpt_10000000_steps.zip",
+ "board": [
+  0.12659996868932605,
+  -0.009954060983981262,
+  0.013999999999999999,
+  1.2040938813476805
+ ],
+ "board_floor": 0.003,
+ "strip_scale": 0.88,
+ "clearance": 0.0,
+ "detector": "yolo"
+}

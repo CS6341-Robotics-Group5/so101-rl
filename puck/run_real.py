@@ -18,6 +18,7 @@ The table ArUco board in the camera's view.
 Each shot: Enter -> arm over the board -> up to 6 s of policy -> up and parked. Ctrl-C holds and parks.
 """
 import argparse
+import collections
 import json
 import os
 import sys
@@ -45,8 +46,16 @@ M = real.MODEL
 G = M.body("gripper").id
 with open(os.path.join(HERE, "..", "lift", "gripper_tip.json")) as f:
     TIP = np.array(json.load(f)["tip_in_gripper"])   # measured jaw tip, gripper body frame (m)
-GRIP_CLOSED = 0.0                                     # jaws together: one flat blade
-LO_REAL = np.array([0.015, -0.09, 0.002])             # sim.LO, but x kept off the end wall (sim's tool passes walls)
+GRIP_CLOSED = real.JAW_MIN                            # jaws shut: one blade (0.0 left a ~1.5 cm gap the puck slid into, 12-07)
+# The blade's real end minus the tip the wrist boards give, board frame (m), jaws down and shut as in a shot. Read off
+# shot 1208-103334's video (4 frames, +-3 mm): the boards' tip sits 2.4 cm beside the blade, so the blade passed the puck.
+JAW_OFF = np.array([-0.008, 0.024, 0.0])    # y = 34 mm was tried (1208-105541): the blade then passed behind the puck
+LO_REAL = sim.LO  # x floor = 30 mm max band pull (a 42 mm pull slipped the band, run 134827)
+HINGE = 1                               # board axis the jaw hinge lies along: 1 = fixed jaw's flat back pushes; --turned: 0
+MARK = False                            # --marker: jaw tip tracked from ArUco 49 on the blue jaw
+# The jaw tip in marker 49's own plane (m, from its first corner; black square 19 mm): the marker is on the jaw's flat
+# pushing face, so the tip lies in its plane. Picked in a wall frame, 12-08.
+JAW_TIP_UV = np.float32([[[-0.0524, 0.0085]]])
 CLEAR = 0.05                                          # tool height for the moves on / off the board (m)
 # marker strip: 206 x 50 mm (the board's inside width), pushed into the far end; DICT_4X4_50 ids 6 and 7, 40 mm, centred 25 mm from the far wall and 70 mm either side of the centre line (ids 0, 2-5, 10-47 are
 # taken by the table board and the vial markers)
@@ -138,6 +147,16 @@ def on_plane(cam, pixels, z):
     centre = -cam["R"].T @ np.ravel(cam["t"])
     d = (cam["R"].T @ np.c_[rays, np.ones(len(rays))].T).T
     return centre + (z - centre[2]) / d[:, 2:] * d
+
+
+def marker_tip(img, cam, z):
+    """The jaw tip (robot frame) at height z, read off ArUco 49 on the blue jaw, or None if the marker is hidden."""
+    corners, ids, _ = vision.DETECTOR.detectMarkers(img)
+    if ids is None or 49 not in ids:
+        return None
+    s = 0.019
+    H = cv2.getPerspectiveTransform(np.float32([[0, 0], [s, 0], [s, s], [0, s]]), corners[list(ids.ravel()).index(49)][0])
+    return on_plane(cam, cv2.perspectiveTransform(JAW_TIP_UV, H)[0], z)[0]
 
 
 def find_puck(img, cam, board, prev):
@@ -261,6 +280,51 @@ def tip_fix(frames, arm, cam, tries=10):
     return np.zeros(3)
 
 
+FIXMAP = os.path.join(HERE, "tip_fix_map.json")
+
+
+def fixmap(arm, frames, cam, board):
+    """The tip fix as a map: the arm visits a grid just above the (empty) board with the jaws shut, the wrist boards
+    give the true tip at each stop, and a straight-line fit stores how the servo-tip error changes with position
+    (12-08: the one-per-shot fix was right at the start pose and ~2 cm off by the puck, so the jaw circled beside it)."""
+    ps, fixes = [], []
+    grid = [(x, y, z) for z in (0.02, 0.04) for x in (0.05, 0.085, 0.12, 0.15) for y in (-0.08, -0.04, 0.0, 0.04, 0.08)]
+    q = min((ik(s, board.to_robot([0.12, 0, CLEAR]), board.R[:, 1], 300) for s in (arm.read(), real.HOME)), key=lambda r: r[1])[0]
+    real.move(arm, [*q[:5], GRIP_CLOSED], 2.5)
+    rough = tip_fix(frames, arm, cam)   # the servo tip sits ~2 cm low: without this the 2 cm stops scrape the board
+    if not rough.any():
+        raise SystemExit("jaw boards not read at the first stop: no map made")
+    for i, g in enumerate(grid):
+        q, err, *_ = min((ik(s, board.to_robot(g) - rough, board.R[:, 1], 300) for s in (arm.read(), real.HOME)),
+                         key=lambda r: r[1] + (1 if real.TOUCH(r[0]) else 0))   # the current pose can seed a bad branch
+        if err > 0.002 or real.TOUCH(q):
+            continue
+        real.move(arm, [*q[:5], GRIP_CLOSED], 1.0)
+        time.sleep(0.5)                                       # settle: the boards blur while the arm moves
+        reads = []
+        for _ in range(6):
+            p = tip(arm.read())[0]
+            s = real_place.seen_tip(frames.img, arm.read(), cam)[0]
+            if s is not None and np.linalg.norm(s - p) < 0.08:
+                reads.append((p, s - p))
+            time.sleep(0.08)
+        if len(reads) >= 3:
+            ps.append(np.mean([r[0] for r in reads], 0))
+            fixes.append(np.median([r[1] for r in reads], 0))
+            print(f"  {i + 1:2d}/{len(grid)} board ({g[0] * 100:.0f}, {g[1] * 100:.0f}, {g[2] * 100:.0f}) cm: fix {np.round(fixes[-1] * 100, 1)} cm")
+    real.move(arm, real.HOME, 2.0)
+    if len(ps) < 20:
+        raise SystemExit(f"only {len(ps)} of {len(grid)} stops read: not saved (boards hidden from the camera?)")
+    A = np.c_[ps, np.ones(len(ps))]
+    W = np.linalg.lstsq(A, np.array(fixes), rcond=None)[0].T                     # fix = W @ [servo tip, 1], robot frame
+    left = np.linalg.norm(A @ W.T - fixes, axis=1) * 1000
+    with open(FIXMAP, "w") as f:
+        json.dump({"W": W.tolist(), "stops": len(ps), "left_mm_rms": float(np.sqrt((left ** 2).mean())),
+                   "when": time.strftime("%Y-%m-%d %H:%M")}, f, indent=1)
+    print(f"{len(ps)} stops: fix ranges {np.round(np.ptp(fixes, 0) * 100, 1)} cm over the board; "
+          f"the map leaves {np.sqrt((left ** 2).mean()):.1f} mm rms (worst {left.max():.1f}). Saved {FIXMAP}")
+
+
 def shot(arm, policy, frames, cam, board, clearance, rec):
     """One shot; rec = path stem: rec.mp4 (the live view, 20 fps) and rec.jsonl (one line per step)."""
     lift = np.array([0, 0, clearance])
@@ -270,12 +334,43 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
         print("  no puck seen with the arm parked: frame saved to puck/camera_view.jpg")
         return False, None
     target = np.array([0.12, 0.0, CLEAR])
-    q_cmd, *_ = min((ik(s, board.to_robot(target), board.R[:, 1], 300) for s in (arm.read(), real.HOME)),
+    seeds = [np.r_[s[:4], 1.6, s[5]] if HINGE == 0 else s for s in (arm.read(), real.HOME)]   # --turned: roll +1.6, the
+    q_cmd, *_ = min((ik(s, board.to_robot(target), board.R[:, HINGE], 300) for s in seeds),   # camera holder away from the arm
                     key=lambda r: r[1])  # parked pose can seed a bad branch; HOME is the fallback
     real.move(arm, [*q_cmd[:5], GRIP_CLOSED], 2.5)
     q_cmd = arm.read()
-    fix = tip_fix(frames, arm, cam)
+    fix0 = tip_fix(frames, arm, cam)
+    # --turned: JAW_OFF does not ride with the gripper. Shot 1208-113021 (off x = -24 mm) stopped the puck at 49 mm, a
+    # 17 mm pull; 16 mm more gives sim's ~33 mm. y is unmeasured.
+    off = np.array([-0.008, -0.008, 0.0]) if HINGE == 0 else JAW_OFF
+    if os.path.exists(FIXMAP):                                 # --fixmap: the fix at each spot, not just this one
+        with open(FIXMAP) as f:
+            W = np.array(json.load(f)["W"])
+        fix_at = lambda p: W @ np.r_[p, 1]
+        print(f"  tip fix map: {np.round(fix_at(tip(q_cmd)[0]) * 100, 1)} cm here")
+    else:
+        fix_at = lambda p: fix0
+    def aim(blade):                                            # board-frame blade goal -> servo tip that puts it there
+        g = board.to_robot(blade - off)
+        return g - fix_at(g - fix_at(g))
     target[2] = 0.025                                          # sim's start height
+    q_cmd = ik(q_cmd, aim(target + lift), board.R[:, HINGE], 300)[0]  # start where sim starts, fix applied
+    real.move(arm, [*q_cmd[:5], GRIP_CLOSED], 1.0)
+    raws = collections.deque(maxlen=3)                         # servo tips, board frame: [0] is 2 steps old, as the image is
+    if MARK:                                                   # off = marker tip - servo tip, kept fresh through the shot;
+        time.sleep(0.3)                                        # + 4 mm: sim's tool is 8 mm thick, the marker is on its face
+        raw = tip(arm.read())[0] + fix_at(tip(arm.read())[0])
+        m = marker_tip(frames.img, cam, raw[2])
+        if m is None:
+            print("  --marker: marker 49 on the jaw not seen at the start")
+            real.swing(arm, [*real.PARK[:5], GRIP_CLOSED])
+            return False, None
+        off = np.r_[(board.to_board(m) - board.to_board(raw))[:2] + [0.004, 0], 0]
+        print(f"  jaw marker: tip is {np.round(off[:2] * 1000)} mm from the servo tip")
+        q_cmd = ik(q_cmd, aim(target + lift), board.R[:, HINGE], 300)[0]
+        real.move(arm, [*q_cmd[:5], GRIP_CLOSED], 1.0)
+    lifted = 0
+    lo = LO_REAL + [0.010 * (HINGE == 0), 0, 0]  # --turned: an 18 mm pull is enough (reached x = 142 mm, shot 1208-114859/0)
     puck, prev, win, blind = None, seen, False, 0                           # hidden by the arm later: last seen is used
     video = cv2.VideoWriter(rec + ".mp4", cv2.VideoWriter_fourcc(*"mp4v"), 20, frames.img.shape[1::-1])
     log = open(rec + ".jsonl", "w")
@@ -296,10 +391,23 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
                 win = True
                 break
             q = arm.read()
-            tool = board.to_board(tip(q)[0] + fix)
-            a = policy.predict(np.r_[tool / 0.1, puck / 0.1, v].astype(np.float32), deterministic=True)[0]
-            target = np.clip(target + np.clip(a, -1, 1) * sim.STEP, LO_REAL, sim.HI)
-            q_new, err, *_ = ik(q_cmd, board.to_robot(target + lift) - fix, board.R[:, 1])
+            fix = fix_at(tip(q)[0])
+            raws.append(board.to_board(tip(q)[0] + fix))
+            m = marker_tip(img, cam, board.o[2] + raws[0][2]) if MARK else None
+            if m is not None and len(raws) == 3:
+                off[:2] += 0.3 * ((board.to_board(m) - raws[0])[:2] + [0.004, 0] - off[:2])
+            tool = raws[-1] + off
+            now = real_place.seen_tip(img, q, cam)[0]            # logged only: does the fix hold through the shot?
+            a = policy.predict(np.r_[tool / 0.1, puck / 0.1, v, target / 0.1].astype(np.float32), deterministic=True)[0]
+            held = target.copy()
+            target = np.clip(target + np.clip(a, -1, 1) * sim.STEP, lo, sim.HI)
+            # --turned: the two jaw tips cradle the puck, so the policy's sideways slide drags it along (shots
+            # 1208-114325) and a straight lift carries it over the band (7 of 8, runs 1208-114859, -124624).
+            # Scripted release instead: once it is pulled back, stay put and open the jaws for 0.6 s, once per shot.
+            if HINGE == 0 and (0 < lifted < 12 or (lifted == 0 and tool[0] < lo[0] + 0.003 and puck[0] < lo[0] + 0.002)):
+                lifted += 1
+                target = held
+            q_new, err, *_ = ik(q_cmd, aim(target + lift), board.R[:, HINGE])
             hold = bool(real.TOUCH(q_new))
             if hold:
                 q_new = q_cmd                                   # would touch itself: hold
@@ -308,11 +416,12 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
             video.write(view)
             log.write(json.dumps({"t": t, "puck": puck.tolist(), "seen": fresh, "v": v.tolist(), "tool": tool.tolist(),
                                   "action": np.asarray(a).tolist(), "target": target.tolist(), "ik_mm": err * 1000,
-                                  "hold": hold, "q": np.asarray(q).tolist(), "fix": fix.tolist()}) + "\n")
+                                  "hold": hold, "off": off.tolist(), "mark": m is not None, "q": np.asarray(q).tolist(), "fix": fix.tolist(),
+                                  "fix_now": None if now is None else (now - tip(q)[0]).tolist()}) + "\n")
             if not ok:
                 raise KeyboardInterrupt
             for f in (1 / 3, 2 / 3, 1):                         # 60 Hz writes between the 20 Hz targets
-                arm.write(np.r_[q_cmd[:5] + f * (q_new[:5] - q_cmd[:5]), GRIP_CLOSED])
+                arm.write(np.r_[q_cmd[:5] + f * (q_new[:5] - q_cmd[:5]), real.GRIP_OPEN if 0 < lifted < 12 else GRIP_CLOSED])
                 time.sleep(max(0, t0 + f * 0.05 - time.perf_counter()))
             q_cmd = q_new
     except KeyboardInterrupt:
@@ -321,7 +430,7 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
         video.release()
         log.close()
     up = board.to_robot([*board.to_board(tip(arm.read())[0])[:2], CLEAR])
-    real.move(arm, [*ik(arm.read(), up, board.R[:, 1], 200)[0][:5], GRIP_CLOSED], 1.0)
+    real.move(arm, [*ik(arm.read(), up, board.R[:, HINGE], 200)[0][:5], GRIP_CLOSED], 1.0)
     real.swing(arm, [*real.PARK[:5], GRIP_CLOSED])
     return win, puck
 
@@ -340,10 +449,15 @@ if __name__ == "__main__":
     p.add_argument("--check", action="store_true")
     p.add_argument("--camera-only", action="store_true")
     p.add_argument("--tip-check", action="store_true", help="torque off: move the jaw by hand, red + = computed tip")
+    p.add_argument("--fixmap", action="store_true", help="arm visits 40 stops over the EMPTY board: maps the tip fix (~2 min)")
+    p.add_argument("--turned", action="store_true", help="gripper turned 90 deg: both jaw tips push the puck")
+    p.add_argument("--marker", action="store_true", help="jaw tip tracked from ArUco 49 on the blue jaw")
     p.add_argument("--camera", type=int, default=0)
     p.add_argument("--port", default="/dev/tty.usbmodem5B901033001")
     p.add_argument("--id", default="lab_follower")
     args = p.parse_args()
+    HINGE = 0 if args.turned else 1
+    MARK = args.marker
     board = Board(args.board_x, args.board_y, args.board_yaw, real.scene.MAT_TOP + args.board_floor)
     if args.print_markers:
         print_markers()
@@ -390,11 +504,18 @@ if __name__ == "__main__":
                 tool = board.to_board(p if seen is None else seen)
                 text = ("servo tip (boards not read)  " if seen is None else
                         f"fix {' '.join(f'{c:+.1f}' for c in (seen - p) * 100)} cm  ") + (f"tilt {np.degrees(np.arccos(np.clip(R[2, 2], -1, 1))):.0f} deg  z {tool[2] * 1000:.0f} mm  "
-                        f"q {' '.join(f'{np.degrees(a):.0f}' for a in q[:5])}")
+                        f"tool ({tool[0] * 1000:.0f}, {tool[1] * 1000:.0f}) mm  puck " + ("-" if puck is None else f"({puck[0] * 1000:.0f}, {puck[1] * 1000:.0f}) mm"))
                 print("\r" + text + "   ", end="", flush=True)
             if not show(img, cam, board, puck, circles, tool if arm else None, text=text)[0]:
                 raise SystemExit
             time.sleep(0.05)
+    if args.fixmap:
+        arm = real.RealArm(args.port, args.id)
+        try:
+            fixmap(arm, frames, cam, board)
+        finally:
+            arm.close()
+        raise SystemExit
     policy, arm = PPO.load(args.policy, device="cpu"), real.RealArm(args.port, args.id)
     wins = shots = 0
     run = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S"))

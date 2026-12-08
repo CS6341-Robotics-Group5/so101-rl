@@ -1157,6 +1157,65 @@ shots (`--board-floor 0.009`, 1-2 mm steps), and Push-T: wiggle test (temps) the
 Uncommitted: `run_real.py` tip check, run `172543`, `yolo/puck.pt`; Hammad's repo: `--jaw`, `--tool-r-min`,
 `min_coverage`, colours.
 
+## Session 22 · 2026-12-07/08 · sling-puck on the arm: jaw found, pulls work, no shot through the gap yet
+
+**Result: 0 through the gap** (12-07: 13 shots, 12-08: 28). First real pulls and first real releases; the best
+shots reach x = 142-148 mm but ~27 deg off to the camera side. Logs: `puck/real_runs/20261207-*`, `20261208-*`.
+
+**Setup changes (12-07, not written up then).** Printed pucks: 9.5 mm tall (8 mm slid under the 7-8 mm band; a 16 mm
+stack is taller than the divider opening), 2.6 g and 6.13 g; `PUCK_G` picks the weight in sim, one policy each
+(`puck_light`, `puck_heavy`). Obs is now 10 numbers (adds the tool target, for the servo lag). Tool x floor 41 mm = a
+30 mm pull (a 42 mm pull slipped the band, run `134827`). Jaws fully shut (`GRIP_CLOSED`; 0.0 left a 1.5 cm gap the
+puck slid into). Policy used all of 12-08: `runs/puck_light/ckpt_10000000_steps.zip`. New servo board on follower 1:
+port `/dev/tty.usbmodem5B790151091`.
+
+**12-08, in order.**
+- *Tip fix map* (`--fixmap`, `tip_fix_map.json`): the servo-tip-to-camera-tip correction as a linear map over the
+  board, not one value. Still circled beside the puck.
+- *`JAW_OFF`* = (-8, 24) mm: the wrist board's "tip" is not the blue jaw's blade. The jaw then touched the puck. 34 mm
+  tried and reverted (blade passed behind the puck, `105541`).
+- *`--turned`* (gripper turned 90 deg, both jaw tips push; roll seeded +1.6 so the camera holder clears the arm):
+  first real pulls, puck back to 36-47 mm. But the two tips cradle the puck:
+  - the policy's sideways-slide release drags the puck along (`114325`);
+  - a scripted straight lift carries it over the band, **7 of 8** (`114859`, `124624`), at a 28 mm and an 18 mm pull;
+  - a scripted jaw-open release is in the code and was **never run** (run `124936` crashed on a variable the edit
+    overwrote; fixed).
+  The 3 shots that did fire (`114859` shots 0, 1, 6) all landed near (145, 60) mm.
+- *Jaw marker* (`--marker`): ArUco 49 (DICT_4X4_50, 19 mm black square, `puck/jaw_marker.pdf` printed at 96 %) on the
+  blue jaw's flat face. The tip lies in the marker's plane, so one homography from the 4 corners gives the tip pixel
+  (`JAW_TIP_UV`, picked once in a wall frame), then the board plane gives the point. Arm still: 30/30 frames, < 1 mm
+  jitter. In a shot: read on ~39 of 44 steps, the drawn tip sits on the jaw tip, and the correction it applies varies
+  ~14 mm over the board. The offset is low-passed (0.3) against the servo tip from 2 steps back (image lag). Normal
+  wrist pose; no flip needed.
+- *With the marker* (`135210`, `135457`): the jaw goes where the policy sends it, and misses. Puck at y = +7: the
+  jaw tip passed 14 mm off the puck's centre (radius 12) and never touched it.
+
+**Cause now: the sim pusher is wider than the real jaw.** Sim: a flat face 12-24 mm wide. Real: the blue jaw tapers
+to a point. `puck_light` in sim, puck at x = 75 mm, wins of 6 / direct pulls (under 20 steps):
+
+| pusher width | y -10 | -5 | 0 | +4 | +7 | +10 |
+|---|---|---|---|---|---|---|
+| 18 mm | 6/6 | 5/5 | 6/6 | 6/6 | 6/6 | 6/1 |
+| 12 mm | 6/6 | 6/6 | 6/6 | 6/6 | 6/0 | 6/0 |
+| 6 mm | 5/5 | 6/6 | 6/6 | 6/0 | 5/0 | 6/0 |
+| 3 mm | 5/4 | 5/5 | 4/3 | 5/0 | 2/0 | 3/0 |
+
+**Other things learned.** Tape the board down (the arm shoved it 2-3 cm, `113021`). The wrist cannot turn a half
+turn (limit ~2.8 rad). For a puck on the camera side the policy's first pass runs along y ~ -4 to -8 mm, then it
+loops; for a puck on the far side it steers toward it.
+
+**Offline next.**
+1. Sim: pusher width = the real jaw tip (measure it; guess 3-6 mm), randomised around that. Fine-tune `puck_light`
+   from the 10 M checkpoint (~1000 steps/s: 10 M = ~3 h). Pass = the table above at 3-6 mm shows direct pulls for
+   y = -10..+10. Then the same for `puck_heavy`.
+2. Sim release vs real: tool-puck contact is frictionless in sim; the real jaw dragged the puck (sideways and up).
+   Check the retrained policy's release with friction on before the next lab day.
+3. Runner: remove `--turned` and its two scripted releases if the marker route holds; new port as the default.
+
+**Next lab day.** Reattach marker 49 (pencil outline left on the jaw) and re-pick `JAW_TIP_UV` from a wall frame.
+First shot: puck at readout y ~ -5 mm, `--marker`, current policy: tests a centred pull and the slide release with
+the real jaw. Then the retrained policy.
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.
