@@ -35,3 +35,9 @@ lift_and_place/yolo/data.yaml
 lift_and_place/yolo/warm.pt
 lift_and_place/yolo/*.log
 lift_and_place/yolo11n-pose.pt
+# puck (sling-puck branch leftovers): shot videos, camera snapshot, YOLO dataset rebuilt by training
+puck/real_runs/**/*.mp4
+puck/camera_view.jpg
+puck/yolo/data/
+puck/yolo/data.yaml
+puck/yolo/frames/
