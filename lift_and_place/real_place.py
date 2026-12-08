@@ -291,8 +291,58 @@ class Guard(real.SelfGuard):
 TIP_DZ_HEIGHTS = (0.04, 0.14)   # --tip-dz MAT RACK: tip heights (m, believed) where each applies: grasp ~4, carry ~14+
 
 
+# 2026-12-07: the expert held the vial against the rack and pushed (two joints at LEAD) until the power was cut. The
+# real elbow stops at ~81.7 deg (every real log, policies too; the model and the calibration allow 96.8): a plan past
+# it can't be followed, so the preview flags it. And on the real arm, a joint stuck PUSH_LAG behind its target
+# (moving < PUSH_STILL in 10 steps) for PUSH_STEPS steps in a row stops the run, holding where it is: in 127 real runs
+# no placed one did that for more than 50 steps (mostly the elbow at its stop)
+REAL_ELBOW_STOP = np.radians(81.7)
+VIAL_FWD_MAX = 24.0    # cm from the base axis: the preview flags a vial farther out (2026-12-07, see the preview)
+PUSH_LAG, PUSH_STILL, PUSH_STEPS = np.radians(6.0), np.radians(0.5), 60
+
 LATE_JAW = 0.1         # --late-open: the jaw target until the tip is near the vial (rad; real: -0.16 shut, 1.71 open)
 LATE_NEAR = 0.04       # ... near = within this of the vial sideways (m) ...
+
+
+class TargetTap:
+    """An arm that remembers the last joint targets written to it (the control loop's own targets, for the expert)."""
+
+    def __init__(self, arm):
+        self.arm, self.last = arm, arm.read().copy()      # run_place starts from target = the reading
+
+    def write(self, target):
+        self.last = np.array(target, dtype=float)
+        self.arm.write(target)
+
+    def __getattr__(self, name):
+        return getattr(self.arm, name)
+
+
+def policy_for_run(policy, arm, env, retry=False):
+    """(arm, policy, expert or None) for one run_place call. A loaded policy runs as it is. policy None
+    (--policy expert, 2026-12-07): a fresh deploy-mode PlaceExpert (so101/expert.py) on env's scene (its model, and
+    the rack's pose for clearance; it never touches env's state), fed the targets this run writes to arm. It reads
+    only what the loop gives a policy (lift_and_place/expert_loop_eval.py scores it this way). retry False: its
+    feel-for-the-vial retry is log-only: expert.trace / expert.stalls record the stall signal, the jaws close anyway
+    (the sim threshold, 16 mm, is unproven on the real arm: real-ledger 2026-12-07)."""
+    if policy is not None:
+        return arm, policy, None
+    from so101.expert import PlaceExpert
+    tapped = TargetTap(arm)
+    expert = PlaceExpert(env, deploy=True, guard=Guard())
+    if not retry:
+        expert.max_unsticks = 0
+    return tapped, lambda obs: expert.act(obs, tapped.last), expert
+
+
+def expert_summary(expert):
+    """What an expert run did, for trials.csv and epNNN_expert.json (None for a policy)."""
+    if expert is None:
+        return None
+    return {"stalls_mm": [None if s is None else round(1000 * s, 1) for s in expert.stalls],
+            "retries": expert.unsticks, "max_retries": expert.max_unsticks, "phases": expert.log,
+            "ik_jumps_refused": expert.jumps,
+            "trace": [(n, phase, round(1000 * s, 1), round(1000 * z, 1)) for n, phase, s, z in expert.trace]}
 
 
 def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, pause_release=False, on_pause=None,
@@ -312,8 +362,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
     target = arm.read().copy()
     prev_joint_angles, prev_time, prev_action, closed = target.copy(), time.perf_counter(), np.zeros(6), False
     recent, last_frame, wrist_frames, start_vial = [], None, 0, np.array(vial[0], float)
-    held, released_at = False, None
-    jaw_free = late_open is None                 # --late-open: the jaw is held nearly shut until over the vial
+    held, released_at, pushing = False, None, 0
+    jaw_free = late_open is None                # --late-open: the jaw is held nearly shut until over the vial
     log = {k: [] for k in ("q", "target", "action", "vial", "dt", "t", "tip_fix")}
     LIVE_LOG.clear()
     LIVE_LOG.update(log)                     # same lists: main() saves them if this episode dies (e.g. unplugged)
@@ -334,6 +384,14 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
                     tracker.pos[:] = [seen[0], seen[1], vision.LYING_Z]
                     wrist_frames += 1
             problem = watch(arm, step)              # servo temperature / current (real arm only; see real.HealthWatch)
+            if real_arm and len(recent) > 10:      # a joint stuck behind its target: pushing on something
+                lag = np.abs(target[:5] - joint_angles[:5])
+                stuck = (lag > PUSH_LAG) & (np.abs(joint_angles[:5] - recent[0][1][:5]) < PUSH_STILL)
+                pushing = pushing + 1 if stuck.any() else 0
+                if pushing >= PUSH_STEPS and not problem:
+                    joint = int(np.argmax(np.where(stuck, lag, 0)))
+                    problem = (f"pushing: {real.ARM[joint]} stuck {np.degrees(lag[joint]):.0f} deg behind its target "
+                               f"for {PUSH_STEPS / 60:.0f} s")
             if problem:
                 arm.write(np.r_[joint_angles[:5], target[5]])   # hold where it is: the servos stop pushing
                 STOP["reason"] = f"servo guard: {problem}"
@@ -1403,7 +1461,11 @@ def main():
     parser.add_argument("--slot", type=int, default=0, help="target slot: 0 near-right, 1 far-right, 2 near-left, 3 far-left")
     parser.add_argument("--episodes", type=int, default=1)
     parser.add_argument("--stop-after", type=int, help="run only this many policy steps, then hold (watched tests)")
-    parser.add_argument("--policy", default="policy-slow", help="folder with model.zip + vecnormalize.pkl")
+    parser.add_argument("--policy", default="policy-slow", help="folder with model.zip + vecnormalize.pkl, or 'expert': "
+                        "so101/expert.py's deploy-mode expert (2026-12-07; its retry log-only unless --expert-retry)")
+    parser.add_argument("--expert-retry", action="store_true", help="with --policy expert: let the expert act on its "
+                        "feel for the vial (a jaw on it: up, 1.5 cm sideways, down again). Off: it only logs the signal "
+                        "(trials.csv expert_stall_mm, epNNN_expert.json), the sim's 16 mm being unproven on the real arm")
     parser.add_argument("--p-gain", type=int, default=16, help="servo position P gain (LeRobot 16, factory 32): higher = less stopping short")
     parser.add_argument("--max-delta", type=float, default=real.MAX_DELTA)
     parser.add_argument("--steps", type=int, default=STEPS, help="policy steps per episode; policy-slow 840, older policies 600")
@@ -1500,7 +1562,7 @@ def main():
     if args.sim_servo == "fitted" and servo is None:
         print("no servo_fit.json (failure_loop/fit_servo.py): the sim arm uses MuJoCo's servos")
         args.sim_servo = "ideal"
-    policy = load_policy(os.path.join(HERE, args.policy))
+    policy = None if args.policy == "expert" else load_policy(os.path.join(HERE, args.policy))
     # -sim / -dry-sim folders are sim results (gitignored), never mixed up with real trials for fail2sim
     out = os.path.join(HERE, "real_runs", time.strftime("%Y%m%d-%H%M%S")
                        + ("-sim" if args.sim else "-dry-sim" if args.dry_run else ""))
@@ -1534,8 +1596,13 @@ def main():
               # vision.PLACED_TOL), and who set the label: "camera" (Enter kept its guess), "operator" (typed y / n)
               "scene_id", "camera_guess", "label_source",
               # --retry (2026-12-02): the episode this attempt retries (the vial left where the first try put it)
-              "retry_of"]
+              "retry_of",
+              # --policy expert (2026-12-07): the stall at each grasp (mm, the tip's reading above its target vs at the
+              # top of the descent; sim: free ~+10, a jaw on the vial +19-25) and the retries it made; the step-by-step
+              # trace and phases are in epNNN_expert.json (the preview's too)
+              "expert_stall_mm", "expert_retries"]
     extra_cols = {}                            # this attempt's --gripper-check and vial-detection columns
+    expert_info = {}                           # --policy expert: this attempt's preview and run (epNNN_expert.json)
     writer = csv.DictWriter(trials, fieldnames=header)
     writer.writeheader()
     # attempt: a real try that counts; test: a short watched run (--stop-after); sim / dry run: no real arm moved
@@ -1547,7 +1614,7 @@ def main():
         ("pause_release", args.pause_release), ("stop_after", args.stop_after), ("sim_servo", args.sim_servo),
         ("gripper_check", args.gripper_check), ("intrinsics", args.intrinsics), ("vial_shift", args.vial_shift),
         ("wrist_only", args.wrist_only), ("rack_look", args.rack_look), ("slot", args.slot),
-        ("camera_from_arm", args.camera_from_arm)))
+        ("camera_from_arm", args.camera_from_arm), ("expert_retry", args.expert_retry)))
     vial_id = args.vial_id or ("sim" if args.sim else "unrecorded")
     if vial_id == "unrecorded":
         print("no --vial-id: trials.csv will say 'unrecorded' (give e.g. --vial-id plain or --vial-id marked)")
@@ -1600,6 +1667,7 @@ def main():
             aim = None                                    # --gripper-check: (vial, slot top) the policy is given
             wall_cam = None                               # --continuous: the 720p camera model (continuous_aim)
             extra_cols.clear()
+            expert_info.clear()
             extra_cols["retry_of"] = "" if this_retry is None else this_retry
             if args.sim:
                 arm = real.Audit(PlaceSimArm(seed=20_000 + ep, servo=servo), args.id, args.max_delta)   # validation scenes
@@ -1739,13 +1807,24 @@ def main():
                     preview_arm = real.Audit(sim, args.id, args.max_delta)
                     real.swing(preview_arm, [*real.HOME[:5], 0.0])
                     live("phase.txt", "sim preview of this scene")
-                    plan = run_place(preview_arm, policy, vial, top, args.max_delta, False)   # also --gripper-check's hovers
+                    preview_run, preview_policy, preview_expert = policy_for_run(policy, preview_arm, sim.env,
+                                                                                 args.expert_retry)
+                    plan = run_place(preview_run, preview_policy, vial, top, args.max_delta, False)   # also --gripper-check's hovers
+                    expert_info["preview"] = expert_summary(preview_expert)
                     LIVE_LOG.clear()                # the preview's log is not a real episode's
                     # kept beside the real episode: the two can be compared step by step (where the real arm left
                     # the sim's path), and the preview's outcome sorts a real failure into policy weakness / sim gap
                     np.savez(os.path.join(out, f"ep{ep:03d}_preview.npz"), **plan)
                     # servo range: the folded rest pose sits ~1 deg past the elbow's end and is clipped on the arm
                     flagged = [k for k, v in preview_arm.bad.items() if v and k != "servo range"]
+                    past_stop = np.degrees(plan["target"][:, 2] - REAL_ELBOW_STOP) if len(plan["target"]) else [0]
+                    if (np.asarray(past_stop) > 0).sum() >= 10:   # the real elbow can't follow (2026-12-07)
+                        flagged.append(f"elbow {np.max(past_stop):.0f} deg past the real arm's stop")
+                    # 2026-12-07: policy-C-r2 twice went down beside the rack for vials 24.8-25.2 cm out (its approach
+                    # swings ~9 cm past the vial); its real places were all 19-23.7 cm out
+                    vial_fwd = 100 * (vial[0][0] - real.PAN_XY[0])
+                    if vial_fwd > VIAL_FWD_MAX:
+                        flagged.append(f"vial {vial_fwd:.1f} cm out, past {VIAL_FWD_MAX:.0f}: move it nearer the robot")
                     sim_placed = is_placed(sim.m, sim.d, slot, sim.env.slot0)
                     ok = sim_placed and not flagged
                     preview = {"result": "placed" if ok else "fails", "label": label(plan, sim_placed),
@@ -1808,13 +1887,36 @@ def main():
             if not args.gripper_check:
                 tip_dz = args.tip_dz[0] / 100 if len(args.tip_dz) == 1 else np.array(args.tip_dz[:2]) / 100
             aim_vial, aim_top = aim if aim else (vial, top)
+            # --policy expert: on the scene as found (sim / dry run: the sim arm's own; real: rebuilt fresh, as the
+            # preview's sim may have moved the rack)
+            run_arm, run_policy, run_expert = policy_for_run(policy, arm, arm.env if sim_arm else scene_sim().env,
+                                                             args.expert_retry)
+
+            def note_expert():
+                """--policy expert: its stalls in this attempt's row, everything in epNNN_expert.json."""
+                expert_info["run"] = expert_summary(run_expert)
+                if run_expert is None:
+                    return
+                stalls = expert_info["run"]["stalls_mm"]
+                extra_cols.update(expert_stall_mm=";".join("" if s is None else f"{s:.1f}" for s in stalls),
+                                  expert_retries=run_expert.unsticks)
+                with open(os.path.join(out, f"ep{ep:03d}_expert.json"), "w") as f:
+                    json.dump(expert_info, f)
+                print(f"  expert: stall at the grasp {stalls} mm (sim: free ~+10, jaw on the vial +19-25; "
+                      f"retries {run_expert.unsticks} of {run_expert.max_unsticks} allowed)")
             try:
-                log = run_place(arm, policy, aim_vial, aim_top, args.max_delta, not sim_arm, tip_dz, args.pause_release,
-                                snap, args.stop_after, wrist_rec if args.wrist_vial else None, wall_tip)
+                log = run_place(run_arm, run_policy, aim_vial, aim_top, args.max_delta, not sim_arm, tip_dz,
+                                args.pause_release, snap, args.stop_after, wrist_rec if args.wrist_vial else None,
+                                wall_tip)
+                note_expert()
             except (real.ServoStop, Exception) as err:   # ServoStop is a SystemExit, not an Exception
                 # the attempt still gets its row (the step log is saved as epNNN_partial.npz below), then the
                 # error goes on as before: after a guard stop the arm is not moved again
                 ended = "guard stop" if isinstance(err, real.ServoStop) else "crashed"
+                try:
+                    note_expert()
+                except Exception as note_err:                # never hide the run's own error
+                    print(f"  expert log not saved: {note_err}")
                 partial = {key: np.array(value) for key, value in LIVE_LOG.items()}
                 write_row(ep, ended, STOP["reason"] or str(err).strip() or type(err).__name__, vial, corner, yaw,
                           slot, partial, preview=preview)

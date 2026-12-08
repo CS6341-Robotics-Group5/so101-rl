@@ -1,6 +1,8 @@
 """Make a place policy: record the hand-written script at its own speed, copy it into a network. Plain script.
 
     caffeinate -i uv run python robust_bc.py collect --demos 5000      # -> demos/place_slow.npz (~1 h)
+    uv run python robust_bc.py collect --expert replan --out demos/place_replan.npz   # the re-planning expert instead
+    uv run python robust_bc.py collect --expert replan --view loop --out demos/place_loop.npz   # ... in deploy mode, in the arm's control loop
     uv run python robust_bc.py train --seed 0                          # -> runs/robustbc_place_slow_s0_<time>
     uv run python robust_bc.py eval runs/robustbc_place_slow_s0_<time> --episodes 200
     uv run python robust_bc.py video policy-slow --scene 3             # videos/: the script, then its copy
@@ -29,6 +31,7 @@ Key ideas for a newcomer:
 - multiprocessing.Pool: runs many independent episodes at once, one per CPU worker.
 """
 import argparse
+import functools
 import os
 import time
 from multiprocessing import Pool
@@ -49,11 +52,98 @@ def record(seed):
     return imitate.demo(seed, env=PlaceEnv(episode_steps=STEPS), speed=SPEED)
 
 
+def record_replan(seed, view="state"):
+    """One demo of scene `seed` by the re-planning expert (so101/expert.py), recorded as imitate.demo records the
+    script: the clean action is saved, the executed one gets imitate.NOISE, same noise stream; None if it failed.
+    Why: the script is the copy's ceiling (72 % of the test scenes with this noise); this expert places 90-94 %
+    (lift_and_place/expert_eval.py, 2026-12-06). view: "state" records PlaceEnv's true state (as policy-slow);
+    "tracked" records what the real arm would see (TrackedPlaceEnv, compare.py's view) while the expert still acts
+    on the true state."""
+    from so101.expert import PlaceExpert
+    if view == "tracked":
+        from tracked_place import TrackedPlaceEnv
+        env = TrackedPlaceEnv(episode_steps=STEPS)
+    else:
+        env = PlaceEnv(episode_steps=STEPS)
+    obs, _ = env.reset(seed=seed)
+    expert, rng = PlaceExpert(env), np.random.default_rng(seed)
+    observations, actions, rewards = [], [], []
+    for _ in range(env.episode_steps):
+        action = expert.act()
+        observations.append(obs)
+        actions.append(action)
+        obs, reward, done, truncated, info = env.step(np.clip(action + imitate.NOISE * rng.standard_normal(6), -1, 1))
+        rewards.append(reward)
+        if done or truncated:
+            break
+    if not info["is_success"]:
+        return None
+    returns = np.zeros(len(rewards))
+    for i in reversed(range(len(rewards))):
+        returns[i] = rewards[i] + imitate.GAMMA * (returns[i + 1] if i + 1 < len(rewards) else 0.0)
+    return np.array(observations), np.array(actions), returns
+
+
+def record_loop(seed):
+    """One demo of scene `seed` by the deploy-mode expert inside the arm's own control loop (real_place.run_place on
+    PlaceSimArm, exact arm, as lift_and_place/expert_loop_eval.py scores it): the inputs the loop gives the policy
+    (12-bit readings, the tracker's vial, the guard, LEAD, one grasp, the run ends 60 steps after the release) and
+    the clean action; the executed one gets imitate.NOISE. None if it failed. Rewards: PlaceEnv's, from the sim state
+    after each step. Why (2026-12-06): copies of demos recorded in PlaceEnv placed 12 % in this loop (policy-slow
+    65 %); the deploy expert places 75 % here."""
+    import contextlib
+    import io
+    from expert_loop_eval import expert_policy, fresh_arm
+    import real_place as rp
+    from so101.lift import vial_pose
+    from so101.place import (PLACED, RACK_TOP, SMOOTH, is_airborne, is_grasped, is_placed, place_reward, slot_xy,
+                             vial_low_end)
+    rng, record, rewards, executed, placed = np.random.default_rng(seed), [], [], [], []
+    with contextlib.redirect_stdout(io.StringIO()):
+        arm = fresh_arm(seed, None, None)
+        env, m, d = arm.env, arm.m, arm.d
+        slot, vial = env.slot, vial_pose(m, d)
+        top = np.array([*slot_xy(d, slot), RACK_TOP])
+        inner = expert_policy(arm, noise=imitate.NOISE, rng=rng, record=record)
+
+        def reward():
+            pos, axis = vial_pose(m, d)
+            low, grasped = vial_low_end(m, d), is_grasped(m, d)
+            if is_placed(m, d, slot, env.slot0):
+                r = 0.0 if placed else PLACED          # paid once, as PlaceEnv (whose episode ends there)
+                placed.append(True)
+            else:
+                r = place_reward(d.site_xpos[env.tip], pos, axis, low - env.z0, grasped, grasped and is_airborne(m, d),
+                                 slot_xy(d, slot), RACK_TOP - low, float(np.linalg.norm(d.joint("vial0_free").qvel[:3])))
+            jerk = float(np.sum((executed[-1] - executed[-2]) ** 2)) if len(executed) > 1 else 0.0
+            return r - SMOOTH * jerk
+
+        def policy(obs):
+            if executed:
+                rewards.append(reward())
+            action = inner(obs)
+            executed.append(np.asarray(action, float))
+            return action
+        rp.run_place(arm, policy, vial, top, rp.real.MAX_DELTA, False, 0.0)
+        if executed:
+            rewards.append(reward())
+    if not record or not is_placed(m, d, slot, env.slot0):
+        return None
+    returns = np.zeros(len(rewards))
+    for i in reversed(range(len(rewards))):
+        returns[i] = rewards[i] + imitate.GAMMA * (returns[i + 1] if i + 1 < len(rewards) else 0.0)
+    observations, actions = (np.array(x) for x in zip(*record))
+    return observations, actions, returns
+
+
 def collect(args):
-    """Try the script on --demos scenes, keep the ones it placed, and save every step of them to one .npz file."""
+    """Try the expert (--expert: the script, or the re-planning expert) on --demos scenes, keep the ones it placed,
+    and save every step of them to one .npz file."""
     with Pool(args.workers) as pool:
         # DEMO_SEEDS + i: demo scenes never overlap training, test or validation scenes; `if d` drops failures
-        demos = [d for d in pool.map(record, [imitate.DEMO_SEEDS + i for i in range(args.demos)]) if d]
+        recorder = (record if args.expert == "script" else record_loop if args.view == "loop"
+                    else functools.partial(record_replan, view=args.view))
+        demos = [d for d in pool.map(recorder, [imitate.DEMO_SEEDS + i for i in range(args.demos)]) if d]
     # each demo is (obs, actions, returns) per step; zip(*demos) groups them by kind, concatenate joins the episodes
     obs, actions, returns = (np.concatenate(x).astype(np.float32) for x in zip(*demos))
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
@@ -151,6 +241,11 @@ if __name__ == "__main__":
     parser.add_argument("cmd", choices=["collect", "train", "eval", "video"])
     parser.add_argument("folder", nargs="?", help="eval / video: a policy folder (model.zip + vecnormalize.pkl)")
     parser.add_argument("--demos", type=int, default=5000, help="collect: scenes to try")
+    parser.add_argument("--expert", choices=["script", "replan"], default="script",
+                        help="collect: the hand-written script, or the re-planning expert (so101/expert.py)")
+    parser.add_argument("--view", choices=["state", "tracked", "loop"], default="state",
+                        help="collect --expert replan: record the true state, the real-arm view, or (loop) the expert "
+                             "in deploy mode inside the arm's control loop (real_place.run_place)")
     parser.add_argument("--out", default="demos/place_slow.npz")
     parser.add_argument("--demos-file", default="demos/place_slow.npz")
     parser.add_argument("--episodes", type=int, default=200)
