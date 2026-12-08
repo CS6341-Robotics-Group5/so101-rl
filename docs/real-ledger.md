@@ -1744,6 +1744,18 @@ step at the top of the first rise: 0.06-0.36 s, the arm holds still meanwhile.
   borderline / 4 weakness, so step 3 (`round 20261207-193555-22fail-mix50`) learns from **the same 22 failures as
   round 4** and should reproduce the 12-04 five-copy result (no gain over policy-C-r2). A new round needs new
   trainable failures, or a sim that reproduces the arm's error so the sim gaps become trainable.
+  **Result (done 21:15, `runs/compare_20261207-211538.json`): no copy beats policy-C-r2; keep C-r2 for Tuesday and
+  the demo, no round-3 point on the chart.** Placed % (n per column 400 / 200 / 200 / 97 / 97):
+
+  | policy | test | real_C | tip_test_check | tip_real | tip_real_check |
+  |---|---|---|---|---|---|
+  | policy-slow | 69.8 | 50.5 | 17.5 | 24.7 | 52.6 |
+  | policy-C-r2 | 68.8 | 78.5 | 29.0 | 23.7 | 56.7 |
+  | new copies s0-s3 | 57.5-68.8 | 44.5-59.5 | 19.0-27.5 | 7.2-9.3 | 26.8-47.4 |
+  | new copy s4 (best) | 70.0 | 79.0 | 27.0 | 9.3 | 54.6 |
+
+  s4 only ties C-r2 (best of 5, as on 12-04). All five new copies drop on tip_real (the real failure scenes with the
+  tip error, no check): 7-9 % vs 24 %; with the check (how the arm runs) s4 is level. Not installed.
 
 ## To do (Yusuf), from 2026-11-25
 
