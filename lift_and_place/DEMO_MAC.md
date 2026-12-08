@@ -36,6 +36,15 @@ Setup on the table, before you start: the arm (follower 1) on its 12 V supply, U
 (Logitech C920) in its clamp stand on the robot's left; **don't move it**. The rack and the table board on their tape.
 The plain blue-cap vial.
 
+Measurements, if anything was moved:
+- **Camera mount:** the smallest end of the camera's base mount sits **98 mm from the edge of the white board**.
+- **Rack and vial:** don't measure, use the live guide (step 2). For reference, from the center of the arm's
+  turntable: the rack's corner nearest the robot is 17–22 cm forward, 4–10 cm left (camera side), square to the
+  robot; the vial lies 19–23 cm forward, 0–10 cm right.
+
+If the camera mount was moved, put it back at 98 mm and run step 3: if the correction reads 2.5 cm or more
+sideways, the camera's saved pose (`lift/camera.json`) no longer matches; tell Hammad.
+
 All commands run from `so101-rl/lift_and_place`.
 
 ```bash
