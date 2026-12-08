@@ -1306,6 +1306,439 @@ Stopped after eval-free-03 (held-out so far: C 1 placed of 3, policy-slow 0 of 3
   Real-arm panel (first tries with the check, 11-25 .. 12-03): policy-slow 10/36 practice, 0/2 held-out;
   policy-C-r2 4/6 practice, 1/3 held-out (small counts, different days and scenes).
 
+## Offline · 2026-12-06 · the expert is the ceiling: re-planning expert
+
+- **Related work** (Real2Worlds2Real, arXiv 2611.31098; screen recording in `related work video/`). Its big jumps
+  are sim numbers: 76→87 % on seen scenes and 49→73 % on unseen ones (Stack Cups, Diffusion Policy, demos + DAgger),
+  17→71 % from more worlds, LIBERO-Pro 52.9→82.2 %. On the real robot (Dexmate, Sharpa hands, ACT on real demos +
+  residual RL in sim) it gets 70-100 % over 30 tries per task. The lesson for us: a copy is capped by the expert
+  that teaches it, and DAgger needs an expert that can act from any state.
+- **Our expert's ceiling:** new `lift_and_place/expert_eval.py` plays an expert exactly as demos are recorded
+  (PlaceEnv, 840 steps, executed-action noise 0.1) and labels each failure. The script behind policy-slow
+  (`imitate.demo` replaying `script_timeline` open-loop) places **72.2 %** of the 400 test scenes (74.0 % without
+  noise). policy-slow's 69.8 % is already at that ceiling, which explains why no A/B/C round moved it. Of the
+  script's 111 failures: 73 rack shoves (41 in the first 2.5 s: the first joint glide sweeps the gripper through
+  the rack), 21 missed grasps, 10 drops, 7 missed slots.
+- **New `so101/expert.py` (PlaceExpert):** decides every step from the live sim state, with the same action
+  interface as the demo tracker:
+  - The arm's moves are planned against the rack (all wall and cell geoms, `mj_geomDistance`) and detour over the
+    tightest point when they would pass closer than 12 mm.
+  - When the normal grasp would hit the rack or the arm, the expert first picks the vial another way, sets it down
+    3-13 cm away, and re-plans.
+  - The aim over the slot is corrected from where the vial's lower end really is (integral).
+  - Missed grasps, drops and vials stuck on the rim get retried.
+  - After opening, a vial still hanging on the fixed jaw is set on the slot floor and the jaw slid off it.
+- Results (400 scenes each, `lift_and_place/runs/expert_*_20261206-*.json`):
+
+  | Scenes | script | re-planning expert |
+  |---|---|---|
+  | test 10000+ (the expert was tuned on these) | 72.2 ± 4.4 | **94.0 ± 2.3** |
+  | fresh 40000+ (not used for tuning) | 72.2 ± 4.4 | **90.0 ± 2.9** |
+  | test 10000+, no noise | 74.0 | 93.2 |
+  | median steps to place | 631 | 432-441 (p90 680) |
+
+  Fresh-scene failures: rack shoves 66 → 20, missed grasps 18 → 8, drops 15 → 2, missed slots 9 → 0, still
+  holding at the end 2 → 9. The remaining shoves are mostly vials lying against the rack, where every grasp touches
+  it, plus 2-4 scenes whose start pose is already in the rack. No model trained yet; files not committed.
+- What it means: a copy of this expert can aim for ~90 % in sim instead of ~70 %. It does not touch the real-arm gap
+  (40 of 62 real failures are arm accuracy). The expert's choices come from what it sees each step, but it keeps an
+  internal phase. DAgger labels would need that phase worked out from the state.
+
+## Offline · 2026-12-06 evening · copies of the re-planning expert: worse than policy-slow
+
+- Demos: `robust_bc.py collect --expert replan` (new flag) on the same 5000 demo scenes as policy-slow kept 4552
+  (script: 3624), 2.14 M steps -> `demos/place_replan.npz`. A second set records the real-arm view (TrackedPlaceEnv)
+  while the expert still acts on the true state (`--view tracked` -> `demos/place_replan_tracked.npz`, same
+  episodes). 3 copies each on the laptop GPU (~15 min each, 3 in parallel): `runs/robustbc_place_replan_s{0,1,2}_
+  20261206-164612`, `runs/robustbc_place_replan_tracked_s{0,1,2}_20261206-173421`.
+- compare.py (400 test scenes; tip sets 200 random + 85 logged real scenes, as in the 12-04 table):
+
+  | | test | tip_test_check | tip_real_check |
+  |---|---|---|---|
+  | policy-slow | **69.8** | **17.5** | **50.6** |
+  | replan, state demos s0 / s1 / s2 | 59.0 / 59.2 / 55.5 | 0.5 / 1.5 / 0.0 | 0.0 / 0.0 / 2.4 |
+  | replan, real-arm-view demos s0 / s1 / s2 | 29.0 / 34.2 / 41.0 | 1.0 / 2.5 / 1.0 | 4.7 / 2.4 / 4.7 |
+
+  **Worse everywhere that matters; nothing installed, not for the arm. Keep policy-slow.** Recording the real-arm
+  view made it worse still.
+- Plain sim (true state, as recorded) the copies match policy-slow: 76.8 % (s0) and 75.0 % (s2) vs 74.5 %. Their
+  expert places 94 % there, so the copy loses ~18 points (policy-slow's copy loses none against its script). The
+  real-arm view's error sources, one at a time (s0 vs policy-slow): quant 74.0 / 75.2, track 71.2 / 72.0,
+  detect+track 63.7 / 69.8, all 59.0 / 69.8. Their main failure there is dropping the vial (60 vs 25).
+- Through the arm's own control code (`real_place.run_place` on PlaceSimArm, exact arm, 200 test scenes):
+  policy-slow 65.5 %, replan s0 **12.0 %** (with the tip error: 15.5 vs 1.0). Of s0's failures, 113 run out the
+  840-step clock, 37 stop at "released", 21 at "one try". The self-collision guard held the arm in 43 of 200 runs
+  (policy-slow: 59); targets sat on the 0.35 rad LEAD clamp in 6.1 % of steps (policy-slow: 1.3 %).
+- Why, as far as checked: the expert was built and scored in PlaceEnv. Its retries and vial moves read the vial's
+  true position every step, which the real-arm view doesn't give after the first look (the tracker assumes the vial
+  rides in the jaws). The run_place loop also allows one grasp, ends the run at the first release (a vial move
+  releases), and clamps fast target moves. The clock running out in 113 runs is not explained yet.
+- Next, if this goes on: score the expert itself inside run_place on PlaceSimArm (its ceiling where the policy will
+  actually run), make it obey that loop (one grasp, no set-down moves, slower moves) and act on the tracker's vial
+  estimate rather than the truth, then record demos from that.
+
+## Offline · 2026-12-06 night · the expert inside the arm's control loop, and copies of it
+
+- **Deploy mode** in `so101/expert.py` (`PlaceExpert(env, deploy=True, guard=real_place.Guard())`). The expert acts
+  only on what `run_place` gives a policy: the 37 inputs (12-bit readings, the tracker's vial estimate, the slot
+  top), the targets the loop last sent, and the rack's pose at the start. It follows the loop's rules:
+  - one grasp: no retries and no vial moves;
+  - no plan through poses the self-collision guard would hold;
+  - it lets go 12 mm above the slot floor.
+- New `lift_and_place/expert_loop_eval.py` scores the expert, or any policy folder, in `run_place` on PlaceSimArm
+  (5 physics substeps a step). Arms: exact, tip (`tip_error.json`), and tip_check (tip error + compare.py's
+  gripper check). `--real` plays the 85 logged real scenes.
+- Two fixes made the difference (200 test scenes, exact arm):
+  - **Release.** After opening, the fixed jaw stayed under the cap's lip, and the lift pulled the vial back out
+    (73 of 200 runs, 57.0 %). Now the hand slides 10 mm across the jaws, away from the vial, then rises: 66.0 %.
+    Backing out along the fingers instead knocked vials over (34.5 %).
+  - **Carry.** The vial creeps in the closed jaws while held: 36 → 43 mm along the jaws, then a ~10° tilt within
+    ~100 steps. The tracker can't see this, so the vial misses the hole. Placed rate by carry speed:
+
+    | Carry speed (m/s) | 0.07 | 0.10 | 0.15 | **0.20** | 0.25 |
+    |---|---|---|---|---|---|
+    | Placed (%) | 49.0 | 59.5 | 66.0 | **75.5** | 73.5 |
+
+    Kept 0.20.
+- Expert vs policy-slow, same harness (`expert_loop_eval.py`):
+
+  | | exact | tip | tip_check |
+  |---|---|---|---|
+  | 200 test scenes: policy-slow | 65.5 | 15.5 | 17.5 |
+  | 200 test scenes: deploy expert | **75.5** | **26.0** | **44.0** |
+  | 85 logged real scenes: policy-slow | 81.2 | **16.5** | **41.2** |
+  | 85 logged real scenes: deploy expert | **85.9** | 8.2 | 32.9 |
+
+  On the logged real scenes with the tip error, the expert loses to policy-slow. Most of its failures there are
+  drops and missed grasps (35 + 17 with the check). It aims its grasp tightly at where it believes the vial is, so a
+  1-2 cm tip error puts the jaws on the vial's edge.
+- **Demos.** New `robust_bc.py collect --expert replan --view loop` runs the expert in deploy mode inside
+  `run_place` (exact arm, executed-action noise 0.1, clean action recorded). Of 6000 demo scenes, 4885 were
+  placed: 2.37 M steps → `demos/place_loop.npz`. Three copies on the laptop GPU (~16 min, 3 in parallel):
+  `runs/robustbc_place_loop_s{0,1,2}_20261206-193224`.
+- **Copies:**
+
+  | | loop exact | loop tip | loop tip_check | test | tip_test_check | tip_real_check |
+  |---|---|---|---|---|---|---|
+  | policy-slow | **65.5** | 15.5 | 17.5 | **69.8** | 17.5 | **50.6** |
+  | loop demos s0 | 42.5 | 16.5 | 16.0 | 35.8 | 18.0 | 7.1 |
+  | loop demos s1 | 61.0 | 25.0 | **26.0** | 62.0 | **22.5** | 36.5 |
+  | loop demos s2 | 44.0 | **33.5** | 22.5 | 40.0 | 19.0 | 3.5 |
+
+  The "loop" columns come from `expert_loop_eval.py` (200 test scenes). The last three columns are compare.py
+  (`runs/compare_20261206-195801/195948/200139.json`).
+
+  **Not for the arm; keep policy-slow.** The copies are far better than the 12-06 evening ones (12 % in the loop →
+  42-61 %) and beat policy-slow on random scenes with the tip error. They lose in the real-arm view (test) and on
+  the logged real scenes, and the seeds disagree widely. Their main failure in the loop is a missed grasp, which
+  ends the run ("one try": 23-43 of 200 on the exact arm; the expert has 3).
+- **Harness noise.** On the same 85 logged real scenes, policy-slow places 50.6 % in compare.py and 41.2 % in
+  `expert_loop_eval.py`. Cause: `PlaceSimArm.read()` warm-starts its tip-error solve from the previous call, so one
+  extra reading at the start changes the whole run. Scenes flip both ways, and each harness repeats its own result
+  exactly. Only compare numbers from the same harness; on 85 scenes, ±10 points is noise.
+- Nothing committed. Changed files:
+  - `so101/expert.py` (deploy mode, release slide, carry speed);
+  - `lift_and_place/robust_bc.py` (`record_loop`, `--view loop`);
+  - new `lift_and_place/expert_loop_eval.py`.
+- Next, if this goes on:
+  - **The expert's grasp with a tip error.** Open wider or aim to tolerate ±2 cm, since that is where it loses to
+    policy-slow on the real scenes.
+  - **Better copies.** Copies miss grasps the expert makes. More demos near the grasp, or DAgger in the loop. DAgger
+    needs the expert's internal phase worked out from the state first.
+
+## Offline · 2026-12-06 late · the deploy expert's grasp vs the tip error
+
+- **Why it lost on the logged real scenes.** With the tip error and the gripper check, the expert's real jaws
+  landed with a spread of 38 mm across the vial (policy-slow: 12 mm). In most drops the fixed jaw came down on top
+  of the vial and pinched only its upper edge (true tip 6-17 mm above the vial's centre line; without the tip error,
+  5 mm below it). Two causes:
+  - **The check had nothing to stop at.** It stops on the way down at least 4.5 cm above the grasp and 8.5 cm up.
+    The expert's pre-grasp was 3-6 cm up, so in 24 of 85 real scenes there was no correction (2 of them placed).
+  - **What the check leaves is still too much.** The check reads the error 8.5+ cm up, but in `tip_error.json` it
+    changes with height (b ≈ -0.32 / +0.27 / -0.35 per m). From there down to the grasp it moves ~2 cm sideways, and
+    the vertical error flips sign. The fixed jaw starts only 9 mm from the vial's edge (the open moving jaw: 33 mm).
+- **Changes to the deploy grasp** (`so101/expert.py`):
+  - A stop 9 cm straight above the grip point. The jaws tilt if the arm can't point them down that high; the IK
+    starts from several poses, because from the grasp's own angles the elbow pinned on its limit for far vials. The
+    descent turns the jaws down on the way.
+  - Feel for the vial: if the arm stops 16+ mm shorter of its target than at the top of the descent, a jaw is on
+    the vial. Free grasps stop ~10 mm short (the jaws on the mat); a jaw on the vial, 19-25 mm. The expert then rises
+    3 cm, moves 15 mm toward the moving jaw's side (the second time 15 mm the other way) and comes down again.
+  - Tried and dropped:
+    - Aiming the vial further toward the moving jaw. -20 mm got 77.6 % on the real scenes, but the exact arm fell to
+      20.5 %: the closing jaw shoves the vial across the mat. It only cancelled the real scenes' common error
+      direction.
+    - Gripping closer to the vial's middle (2.0 or 1.0 cm instead of 3.5): within noise.
+- **Results** (`expert_loop_eval.py`, placed %):
+
+  | | exact | tip | tip_check |
+  |---|---|---|---|
+  | 200 test scenes: policy-slow | 65.5 | 15.5 | 17.5 |
+  | 200 test scenes: expert before | **75.5** | 26.0 | 44.0 |
+  | 200 test scenes: expert now | 74.0 | **35.5** | **49.0** |
+  | 85 logged real scenes: policy-slow | **81.2** | 16.5 | 41.2 |
+  | 85 logged real scenes: expert before | **85.9** | 8.2 | 32.9 |
+  | 85 logged real scenes: expert now | 78.8 | **60.0** | **69.4** |
+
+  The plain-sim expert (deploy off) is unchanged: 94.0 % of the 400 test scenes (`expert_eval.py`).
+- **Still failing.**
+  - Random scenes with the check: the jaws land 2-4 cm toward the moving jaw, which then shoves the vial; or
+    1.5-3.5 cm too far along it, onto the cap. Neither shows up in the joint readings. The along-vial error also
+    makes the tracker's in-hand estimate wrong, so some of these miss the slot.
+  - Real scenes with the check: 11 missed grasps, 10 drops.
+- Nothing committed; no demos or copies from this version yet. Its demos would teach a copy to feel for a jaw on the
+  vial: in the policy's inputs it shows as the tip stopping above the vial (the copy sees no targets).
+
+## Offline · 2026-12-07 · before the lab: the feel-for-the-vial retry vs the real arm
+
+- **Most of the expert's gain is the retry.** With the retry off (`DEPLOY_UNSTICKS = 0`), the 85 logged real
+  scenes with the tip error and the check: **37.6 %** (43 drops), vs 69.4 % with it and policy-slow's 41.2 (same
+  scorer). Exact arm unchanged, 78.8 % (the retry never fires there).
+- **The signal it needs is unproven on the real arm.** From the logged real runs (~100 grasps, policy-slow and the
+  loop's copies, `q` vs `target` in each `ep*.npz`): the tip's reading minus its target, at the close, relative to the
+  same at 8 cm up. In sim a jaw on the vial reads +19-25 mm and a free grasp ~+10. On the real arm the reading sags
+  **8-15 mm below** the target on the way down (median), with a spread of about ±20 mm. 0 of 33 missed grasps went
+  over +16 mm, and 3 of 23 placed runs did (a needless retry). Caveat: these policies may stop pushing down once at
+  grasp height, so a jaw resting on the vial need not show; the expert keeps aiming at its grip point, 5 mm below the vial's centre line.
+- So on the real arm the retry would run in log-only mode first: record the signal on every grasp, compare it with
+  the outcome, then set a real threshold (or drop the retry). Without it, expect the expert near policy-slow.
+
+## Lab · 2026-12-07 · Hammad, Windows laptop: the deploy expert on the arm
+
+Arm on `COM10`; cameras 0 = wall C920, 1 = laptop webcam, no wrist camera (`--wrist -1`). New
+**`real_place.py --policy expert`**: the deploy-mode `PlaceExpert` as the policy, a fresh one per run on the camera's
+scene rebuilt in sim (preview and real run), fed the loop's own targets. Its retry is log-only unless `--expert-retry`;
+each grasp's stall goes in `trials.csv` (`expert_stall_mm`, `expert_retries`), the descent trace and phases in
+`epNNN_expert.json`. Through the script in sim (`--sim`): 3 of 4 placed, audits clean. The expert plans its grasp in one
+step at the top of the first rise: 0.06-0.36 s, the arm holds still meanwhile.
+- `20261207-121328` watched test (`--stop-after 80`, not an attempt): vial 24.8 / -6.7, cap -10; **rack corner 16.4 /
+  6.3** (12-03's tape: 19.2 / 7.0), -1 deg; preview placed. The grasp check read the wrist board at the expert's
+  stop (8 markers, 0.9 px): vial +1.0 fwd / +0.3 left, tip -1.4 cm; release check: slot +1.5 / -0.2, tip -0.7.
+  Planning pause 0.31 s at step 15; the crossing took 62 steps (preview 48), so step 80 was the top of the descent
+  (tip 9.6 cm up), where it held as asked. Servo peak 66 deg C.
+- `20261207-121736` attempt `eval-free-05` (vial 24.2 / -6.5, cap -10; rack corner 15.9 / 6.8): **stopped by pulling
+  the power**. Checks: vial +0.7 / +0.3, tip -1.6; slot +1.4 / -0.4, tip -1.1. Grasped (stall 9.9 mm, log-only) and
+  carried, but over the slot the arm couldn't come down: **the elbow stopped at 81.6 deg while its target asked
+  91** (sim preview: 92, placed). The expert's aim kept correcting, the shoulder lift ran to its -100 deg limit,
+  then the IK changed branch (shoulder lift -99 -> +6 deg, wrist flex +25 -> -82): the arm swept the held vial 7 cm
+  sideways along the rack, re-aligned and pushed again, shoulder lift and wrist flex at the LEAD clamp (20 deg),
+  until Hammad pulled the power at step 794 ("behaving aggressively: it hit the rack and kept trying").
+- **Sim gap found: the real elbow stops at ~81.7 deg.** Every real log tops out at 81.5-82.9 (the model and the
+  calibration allow 96.8). Policies hit it too: 6 of 127 real runs had a joint stuck behind its target for 1+ s,
+  nearly always the elbow. Today's rack sat 3 cm nearer than 12-03's tape, so slot 0 needed the deeper fold.
+- **Fixes (same day):**
+  - `real_place.py`, any policy: a **push check**: a joint 6+ deg behind its target and moving < 0.5 deg in 10 steps,
+    60 steps in a row, holds the arm where it is and stops the run (as the servo guard). On today's log it stops at
+    step 389, before the sweep; no placed real run would have tripped it (longest 50 steps). The **preview flags**
+    a plan that needs the elbow past 81.7 deg (so it reads FAILS and asks before the real run).
+  - `so101/expert.py`, deploy: IK keeps the elbow <= 80 deg; an IK answer jumping > 0.15 rad on a joint in one
+    step (another branch) is refused, the arm holds; the aim over the slot drifts <= 2.5 cm.
+  - Today's scene in sim with the cap (exact and tip + check): rack at 15.9 or 17.5 fwd: no place, it holds instead
+    of pushing; **at 19.2 / 7.0 (12-03's tape): placed**. So the rack goes back on its tape.
+  - Follow-up (real-to-sim): give the sim's elbow the real stop (preview, replays, training), not only these checks.
+  - But the capped expert in sim (`expert_loop_eval`, same sets as 12-06): real scenes tip + check **12.9 %**
+    (was 69.4), exact 34.1 (78.8); test tip + check 24.5 (49.0), exact 56.0 (74.0). Mostly "never let go" (it freezes
+    holding the vial). Which of the three changes does it was not run down.
+- `20261207-123045` `eval-free-06` with the expert: skipped (preview FAILS; vial 26.7 / -3.2, cap -35; rack still at
+  16.4 / 6.5).
+- `20261207-124405` 5 expert tries (`--expert-retry`, free placement, `eval-expert-free`): **all 5 skipped, the arm
+  never moved**: every sim preview "never let go" (the capped expert freezes over slot 0). The rack was still at
+  16.2-16.6 fwd / 6.5-6.8 left (12-03's tape: 19.2 / 7.0); vials 26.5, 26.4, 22.9, 23.0, 20.7 fwd.
+- `20261207-124651` the same 5 with the **rack back on its tape** (camera 19.3 / 7.0): **2 placed of 2 completed**,
+  2 skipped by the preview, 1 not counted:
+  - ep0 (vial 20.5 / -1.8, cap -2): preview fails, skipped. ep2 (25.3 / -0.5, cap 104): preview fails, skipped.
+  - ep1 (20.4 / -2.1, cap -2): **placed**, but the vial's bottom hit the rack's rim and slid into the slot. Checks:
+    vial +1.0 / +0.1, tip -1.3; slot +2.4 / +0.1, tip +0.1. Labelled "not in slot" (Enter kept the camera's guess);
+    the operator's note says placed and the video's end shows it standing in slot 0: fixed in `trials.csv`
+    (original kept as `trials.before-label-fix.csv`).
+  - ep3 (22.3 / -2.2, cap 0): **placed**, the same way (bottom on the rim, then slid in). Checks: vial +1.1 / -0.2,
+    tip -1.1; slot +2.4 / +0.2, tip 0.0.
+  - ep4 (24.6 / +3.2, cap -79; rack read 18.6 / 9.1, -6 deg): the operator moved the vial mid-run, power pulled at
+    step 158. Not counted. Its release check read only 1 wrist marker.
+  - **The camera's placed-check was wrong both times** (cap 6.9 and 6.3 cm from the slot, vial standing in it):
+    answer y / n yourself today, don't press Enter.
+  - **The stall at a good grasp reads -16.0, -12.3, -12.3 mm on the real arm** (sim +10): the sag, as the logs
+    said. The retry (on, `--expert-retry`) never fired. A real threshold would sit near 0, but no jaw-on-vial case
+    has been seen yet.
+  - No IK jumps refused; the elbow peaked at 70-71 deg; the align and lower took longer than in the preview (align
+    37-55 steps vs 22).
+- `20261207-153942` policy-C-r2, `free-c` ep0 (vial 25.2 / 0.1, cap -8, **lying against the rack's far side**; rack
+  19.3 / 7.5): preview placed; checks vial +1.9 / -0.1 (aim column +2.5 / -2.7), tip -1.9; slot +2.3 / -0.2. The
+  jaws came down on the rack's far-left hole next to the vial (tip ~31 fwd, 3.4 cm up; the policy's vial 27.7 /
+  -2.6); power pulled at step 164. Out of the working area (12-03's and the expert's vials: 19-23 fwd, clear of the
+  rack): don't feed it to tonight's retrain as a normal failure.
+- `20261207-154901` policy-C-r2 again: ep0 (vial 24.7 / -2.3) preview fails, skipped; ep1 (24.8 / -2.3, cap -16;
+  rack 19.0 / 6.9) preview placed; power pulled at step 63 as it "went for the rack" (tip 25.4 fwd, 11 cm up, still
+  above the rack's height). Its preview at that step was at 33.9 fwd: **C-r2's approach swings ~9 cm past the vial at
+  12-17 cm up, then comes back down onto it** (153942's preview too: out to 34.1, back to 28.5). With the vial beside
+  the rack's far half that swing passes over the rack, and seen from the wall camera the gripper looks to be over
+  it. 12-03's places: vials 19.0-23.7 out. **New preview flag: a vial more than 24 cm out reads FAILS** ("move it
+  nearer the robot").
+- **Decision for Wednesday's demo: policy-C-r2, the expert parked** (made before the expert's 2 places above; to
+  revisit with C-r2's 5). The expert never completed a real place and
+  its sim lead rested on the unproven retry and on elbow range the arm doesn't have. policy-C-r2 is the only policy with
+  real places on the taped rack (12-03: 4 of 6 practice, 1 of 3 held-out). Its 12-03 previews stayed at or below
+  81.4 deg on the elbow, so the new elbow flag and push check don't touch those scenes. Plan: rack back on its tape
+  (camera ~19.2 / 7.0), C-r2 attempts on `collect_s3` from `c3-07` (failures logged for the loop), one retrain
+  round overnight, swap only if a copy beats C-r2 on the arm in a paired test on Tuesday.
+- `20261207-155627` / `155810` policy-C-r2, grasp-height baseline (`--session grasp-height`, `grasp-dz0`, no offset):
+  all 4 tries skipped by the preview, arm never moved: vial 24.7-24.9 out (past 24), then the rack at 16.0 (off its
+  tape: elbow 9 deg past the real stop).
+- `20261207-155918` the same, rack on its tape (18.9 / 7.1), vial 19.5 / -3.7, preview placed: **both checks read
+  -5.4 cm sideways** (grasp +0.8 / -5.4, tip -1.8; slot +5.1 / -5.4), over the 4 cm limit, so the check was ignored and
+  the hand corrections used; the arm stopped answering at step 66 (power / USB; motor 1 timed out). Not counted.
+- **Why C-r2 "got worse": the check's sideways reading, not the policy or the code.** policy-C-r2's files and every
+  calibration file match the 12-03 commit (no diff); `real_place.py`'s 12-07 changes only add stops (push check,
+  elbow / 24 cm preview flags) and `--policy expert`, so a policy run acts the same. But in every run with the check:
+  - 12-03 12:05-15:37 (c3-01..c3-06, 5 placed of 7): grasp check -2.6 to -4.2 cm left, release -2.5 to -3.4.
+  - 12-03 16:04 on (eval-free-02, -03: all failed): grasp **-5.9 / -6.2**, release **-4.4 to -5.2**.
+  - 12-07 12:13-15:39 (expert's 2 places included): grasp -2.7 to -3.4, release -2.1 to -3.0.
+  - 12-07 15:59 (above): **-5.4 / -5.4**.
+
+  The rack read the same on its tape throughout (18.9-19.6 / 6.5-7.1), so the camera and mat agree with each other;
+  the arm reads ~2.5 cm off from them sideways at both stops (a base that turned ~6 deg or slid ~2.5 cm fits). Past
+  4 cm the check is dropped (`CHECK_MAX`), so the arm aims ~5 cm to the side: the same jump happened on 12-03 at 16:04
+  (then put down to the 26 cm reach, but eval-free-03 at 20.6 cm read -5.9 too). Next: check the arm's base clamp /
+  position against the mat, then a check-only run (`--stop-after 1`): grasp should read about +1 / -3, release
+  +2.9 / -2.8, before C-r2 attempts resume.
+- `20261207-160646` check-only run (`--stop-after 1`, `base-check`) after Hammad checked the base: **still +0.8 / -5.1
+  (grasp), +5.0 / -4.9 (release)**. Offline, on every saved check frame since 12-03:
+  - table board (the check's camera pose): steady, -1.5..-1.9 cm vs camera.json in every frame, good or bad;
+  - rack marker plane (the check's target height): steady, tilt 1-6 deg, slides the vial -2.4..-3.6 left in every
+    run, good or bad (the sticker got turned on the rack this afternoon; harmless);
+  - one-joint fit to the jump (good 12-07 midday -> bad, grasp and release together): **shoulder pan -6.4 deg**
+    explains it (1.2 cm left over of 4.2); no other joint does.
+  - the wall camera's frame of the **parked arm**: same at 12:46 and 15:39, visibly turned at 15:49 and 16:06 (mat and
+    table board unmoved). So the arm turned at the base / shoulder-pan horn during `153942` (jaws on the rack, power
+    pulled at step 164), as on 11-30 after a bus drop. The 12-03 16:04 jump is likely the same.
+- **Fix: `lift/real_cal.json` shoulder-pan offset -6.4 deg** (-0.1384 -> -0.2501 rad; the old value is in the file's
+  `pan_note`). Expected check readings after it: about -2.4 / -2.3 cm sideways (under the 4 cm limit). Not verified
+  yet: the next two check-only tries (`161620`, `161719`) were refused by the preview: rack at 16.0 again (3 cm short
+  of 12-03's 19.2; elbow 9 deg past the real stop) and once the vial at 24.5.
+- New **`lift_and_place/place_guide.py`** (launch.json "place-guide", port 8770; read-only, wall camera only): the live
+  wall frame with the 12-03 rack target (19.2 / 7.0) in green, the rack found now in orange, the vial band (19-23 fwd,
+  -9 to -2 left) in cyan, and which way to move each, read as real_place.py reads them (matches its 16.0 / 18.7 on
+  saved frames). Stop it before real_place.py (one process per camera). It also takes a `collect_s3` scene
+  (`--scene c3-07`, or the page's picker): that scene's rack corner, and its vial within 1 cm and cap within 20 deg.
+- **`20261207-1624` check-only with the pan fix** (guide: rack 19.0 / 7.0, vial 20.5 / -3.3; preview placed): **grasp
+  +0.9 / -2.5, tip -1.8; release +3.5 / -2.5, tip -0.5**: both trusted again (predicted -2.4 / -2.3), back in 12-03
+  midday's range (grasp +0.8..1.1 / -2.6..-4.2, release +2.6..3.0 / -2.5..-3.4; release forward 0.5 higher). Fix
+  verified. Next: C-r2 attempts on `collect_s3` from `c3-07`, the 12-03 command (`--vial-id plain --retry`).
+- `20261207-164019` **c3-07, policy-C-r2: placed** on the first try (683 steps). Vial 20.5 / -3.2, cap -6 (1.7 cm
+  farther out than c3-07's 18.8 / -2.6; set with the guide); rack 19.0 / 7.0, 2 deg. Checks: grasp +1.0 / -2.5, tip
+  -1.8; release +3.5 / -2.6, tip -0.5. Operator: "picked aggressively, did a good job putting the vial into the
+  slot". The grasp matches 12-03's places (close at step 137 vs 136-139; peak joint speed 132 deg/s vs 127-264; lag
+  at the 20 deg LEAD clamp, as then): C-r2's usual fast swoop, not a change. **First real place since the pan fix.**
+- `20261207-164827` **c3-08, policy-C-r2: placed** on the first try (683 steps). Vial 21.0 / -1.8, cap -18 (on
+  c3-08's spot); rack 19.2 / 6.7, 1 deg. Checks: grasp +1.2 / -3.1, tip -1.6; release +3.7 / -3.4, tip -0.1.
+  Operator: "worked but not accurate enough". At the open (step 615, tip 13.9 cm up) the believed tip was 1.8 cm
+  from the aimed slot (+1.6 fwd / +0.9 left); c3-07 and 12-03's four places: 1.1-1.3 (+0.5..0.8 fwd / +0.9..1.1
+  left). Also today's release checks read +3.5 / +3.7 forward vs 12-03's +2.6..3.0. Two runs: watch it; if a vial
+  lands forward of the slot, try `--slot-shift -0.7 0`.
+- `20261207-165814` **c3-09, policy-C-r2: missed grasp** (221 steps; "it picked nothing"). Vial 21.9 / -6.5, cap
+  +1 (c3-09: 22.1 / -6.1, cap -16); rack 19.1 / 6.9. **No grasp check**: the preview's approach never passed 4.5 cm
+  straight above its grip point (0 such steps; checked runs: 14-44), so the grasp aimed at the camera's raw vial
+  (`vial_shift` None), not the checked aim (today's checked runs: +1.5 / -6.6 from the camera's vial, the marker-plane
+  slide included). Release check read +3.9 / -3.5. The believed tip closed +3.6 / -0.4 from the camera's vial (as
+  12-03's unchecked c3-02 / c3-04, which placed: +3.5 / -0.8, +2.3 / -2.9); the jaws reopened empty and **the vial
+  ended up off the mat** (beyond its far right edge, `ep001_scene.jpg`), so the retry was skipped ("no vial found").
+  Unchecked grasps so far: 12-03 2 placed of 3 (c3-02, c3-04; eval-free-01 missed), today 0 of 1.
+- `20261207-170556` **c3-10, policy-C-r2: missed grasp** (221 steps; "it went to the left of the vial to pick, it
+  is not accurate"). Vial 21.4 / -6.0, cap -21; rack 19.2 / 6.9. No grasp check again (preview: no stop above);
+  release check +4.0 / -3.4: over 4 cm, dropped. Retry declined.
+- **Correction: the -6.4 deg pan fix was half the jump.** The "good" check readings above (-2.6..-4.2 etc.) were the
+  logged columns, which include the rack-marker-plane slide (vial: -1.8..-3.5 left; recomputed per run from each saved
+  check frame); the on-screen shift (the 4 cm limit's input) is column - slide. On-screen shifts:
+
+  | | grasp fwd / left | release fwd / left |
+  |---|---|---|
+  | 12-03 midday (C-r2 placed) | +0.5..0.7 / +0.1..-1.1 | +2.2..2.5 / -0.5..-1.5 |
+  | 12-07 midday | +0.8..1.2 / 0..-0.9 | +1.5..2.4 / -0.1..-0.9 |
+  | 12-07 16:00, before the fix | +0.8 / -5.1..-5.4 | +5.0 / -4.9..-5.4 |
+  | after the -6.4 deg fix (5 runs) | +0.9..1.2 / -2.5..-3.1 | +3.5..4.0 / -2.5..-3.5 |
+  | 12-03 16:04+ (eval-free-02/-03, all failed) | +0.7..2.1 / -2.9..-3.3 | +3.0..3.4 / -2.2..-3.3 |
+
+  So after -6.4 the arm sat where 12-03's failing afternoon did. Refit (shoulder pan only, both stops): the rest
+  -5.8 deg (0.9 cm left over of 3.8); the whole jump -11.6 deg (1.0 of 7.3). **`real_cal.json` offset[0] now -12.2
+  deg from the 12-03 value (-0.3513 rad)**; near one spline tooth (14.4 deg): likely the pan horn slipped a tooth.
+  12-03 16:04's own jump (~-3 cm) was likely a smaller slip of the same kind. Expected on screen now: grasp ~+1.0 /
+  -0.4, release ~+2.3 / -0.5. Not run yet.
+- `20261207-171633` **check-only with the -12.2 deg fix** (vial 22.6 / -0.3, cap -26; rack 19.6 / 7.3): **grasp +1.5 /
+  -0.5, tip -1.6; release +2.7 / -0.9, tip -0.4** (on screen). Back in 12-03 midday's range (grasp +0.5..0.7 /
+  +0.1..-1.1, release +2.2..2.5 / -0.5..-1.5; grasp forward ~0.8 higher). **Fix verified.** c3-07..c3-10 ran with the
+  half fix (-6.4): their arm was ~2.5-3 cm off sideways; c3-09 / c3-10 (no grasp check) missed to the vial's left.
+  Treat them as calibration failures (sim gap), not C-r2 weaknesses.
+- `20261207-172418` **c3-11, policy-C-r2: placed** on the first try (682 steps; "it worked correctly placing the vial
+  in the slot"). Vial 18.4 / -2.7, cap -5 (c3-11: 18.1 / -2.5, -7); rack 19.6 / 6.9. Checks (on screen): grasp +1.3
+  / -0.5, tip -1.7; release +2.8 / -1.1, tip -0.1. First attempt with the full -12.2 deg fix. Servo peak printed
+  **150 deg C** (other runs 32-38): a one-off bad register read (the guard needs 2 readings over 60 in a row and
+  didn't trip); watch for a repeat.
+- `20261207-173026` **c3-12, policy-C-r2: missed grasp** (220 steps; "it went above the vial a bit"; retry declined).
+  Vial 20.8 / -6.7, cap -38 (c3-12: 22.1 / -8.3, cap -1: the cap was 37 deg off); rack 19.4 / 7.1, 2 deg (re-seated
+  after it was found knocked to 18.3 / 9.4, -11 deg). Checks: grasp +1.6 / -0.1, tip -1.4; release +2.7 / -1.2, tip
+  +0.1. Believed tip at the close 2.8 cm up (today's places 3.1-4.0), so not a high close by the servos' reckoning.
+  With the full fix: 1 placed of 2.
+- **Free placement from here** (labels `free-07-NN`): vial anywhere in the guide's band (19-23 fwd, -9 to -2 left, any
+  cap angle), rack on its tape; `place_guide.py` with no `--scene`. `read_trials` keeps them (not `eval*`).
+- `20261207-173713` **free-07-01, policy-C-r2: placed** on the first try (683 steps). Vial 19.8 / -5.8, cap -31; rack
+  19.4 / 7.1, 2 deg. Checks (on screen): grasp +1.7 / -0.2, tip -1.7; release +2.6 / -1.1, tip -0.2. Servo peak 57 deg C.
+  Note: "it would be better to grab the vial from its center, not near the cap nor near the base." The grip near the
+  cap is by design: `place.GRIP_ALONG` = 3.5 cm from the body's centre toward the cap (1.5 cm below the cap). At
+  release the vial's bottom is 3 cm above the slot floor, so the grip line sits 11.5 cm above the floor, 4 cm over
+  the rack top (hole 7.5 cm). A centre grip would put it 0.5 cm over the rack top: the jaws would hit the rim. Moving
+  it means new demos, a new copy and a new release height; not for this loop (it would change C-r2 vs A/B).
+  With the full fix: 2 placed of 3.
+- `20261207-174228` **free-07-02, policy-C-r2: placed** on the first try (682 steps; "it did a very good job").
+  Vial 22.6 / -5.7, cap 6; rack 19.4 / 7.1, 2 deg. **No grasp check** (the preview's approach never passed 4.5 cm
+  straight above its grip, as c3-09 / c3-10), so the raw camera vial was used, and it still grasped: with the full
+  fix the uncorrected aim is close enough (c3-09 / c3-10 missed with the half fix). Release check +2.6 / -1.0, tip
+  -0.2. Servo peak 42 deg C. With the full fix: 3 placed of 4.
+- `20261207-174525` **free-07-03, policy-C-r2: placed** on the first try (682 steps). Note: "it hit the vial with the
+  gripper but picked it and placed it correctly. it is better to be gently picking the vial." Vial 22.6 / -3.0, cap
+  -5; rack 19.3 / 7.3, 3 deg. **No grasp check** again (raw camera vial); release check +2.5 / -0.9, tip -0.3. Servo
+  peak 43 deg C. A near miss on the way down: a borderline case for the loop. Both check-less runs today had the vial
+  ~22.6 cm out; at 19.8 (free-07-01) the preview passed straight above its grip. With the full fix: 4 placed of 5.
+- `20261207-174910` **free-07-04, policy-C-r2: placed** on the first try (682 steps; "it worked correctly and
+  accurate"). Vial 21.5 / -3.9, cap -6; rack 19.2 / 6.9, 2 deg. Both checks ran: grasp +1.0 / -0.3, tip -1.7;
+  release +2.5 / -1.0, tip -0.3. Servo peak 44 deg C. (So 21.5 out still gets a grasp check; 21.4 at cap -21 did
+  not: the cap angle counts too.) With the full fix: 5 placed of 6.
+- `20261207-175217` **free-07-05, policy-C-r2: placed** on the first try (682 steps; "it worked correctly and
+  accurately"). Vial 22.3 / -4.6, cap 0; rack 19.6 / 6.9, 2 deg. No grasp check (22.3 out); release +2.6 / -1.0,
+  tip -0.1. Servo peak 39 deg C. With the full fix: 6 placed of 7 (3 of them without a grasp check).
+- `20261207-175526` **free-07-06, policy-C-r2: failed, not in slot** (684 steps; held 472 steps, then the vial ended
+  15 cm from the slot). Note: "it picked the vial from the very top so it could not hold it well till placing. When
+  it went to place it in the slot, the vial was too long so arm needed extra height then to avoid hitting the rack."
+  Vial 22.5 / -1.9, cap -2 (pointing straight out); rack 19.6 / 6.9, 2 deg. Checks: **grasp +2.4 / -0.7, tip -2.2**
+  (today's largest on both: other full-fix grasps +1.0..+1.7 fwd, tip -1.4..-1.7); release +2.4 / -1.0, tip -0.5.
+  Servo peak 45 deg C. Likely: with the cap pointing out, a forward over-correction slides the grip along the vial
+  onto the cap end (the 3.5 cm cap-side grip has ~1.5 cm to spare), so more vial hangs below the jaws and it can't
+  clear the rack; a high close (12-03: -2.6 closed ~1 cm high) may add to it. free-07-01 (+1.7, cap -31) also gripped
+  near the cap. Grasp forward corrections run ~0.8-1.7 cm above 12-03 midday's (+0.5..0.7): if it repeats, try a
+  grasp-side trim like `--slot-shift` (not in the code yet). For the loop: a real failure, triage via replay.
+- **12-07 tally, policy-C-r2:** half fix (-6.4) 2 placed of 4 (c3-07, c3-08; c3-09 / c3-10 missed, calibration);
+  full fix (-12.2) **6 placed of 8** (c3-11, free-07-01..05 placed; c3-12 missed grasp, free-07-06 not in slot).
+  Before the next arm session: `relabel.py --write` and `replay.py` for these runs, then the retrain round.
+- **Real-arm progress plot:** `failure_loop/real_progress.py` -> `failure_loop/results/figs/real_arm_progress.png`
+  (+ `.csv`), read from the logs (first tries with the gripper check; skipped, crashed, guard stops and tests left
+  out). policy-slow **10/38 = 26 %** (95 % 15-42) vs policy-C-r2 **13/21 = 62 %** (41-79), Fisher p = 0.012;
+  calibration slips left out 10/37 vs 11/15 (p = 0.004). Not paired: on 12-03, the one day both ran, 5/10 vs 5/9,
+  so part of the gap may be the setup maturing. Tuesday's paired test is the controlled comparison; re-run the
+  script after it.
+  The same script also writes `real_arm_simple.png`: one slide-style chart (success rate so far every 5 attempts,
+  two lines, end labels) for the demo; `real_arm_progress.png` stays as the detailed backup.
+  And `sim2real2sim_loop.png`: the loop per round (base, R1 15 failures, R2 20): real arm 26 % -> 62 % (round 1
+  never on the arm), C in sim on the 200 failure variations 53 -> 70.5 -> 86 %, control A 53 -> 52 -> 52 (sim values
+  from `figures_data.csv`, the picked best-of-3 copy). Caveats in its footnote: best of 3, rounds 3-4 lower in sim.
+  Not shown there: the 12-04 five-copy test (C ~ A).
+  Control line later removed at Hammad's request; today's 12 runs are in round 2's real-arm point (13/21), not a
+  "round 3" (same policy). A new real-arm point goes on the chart only after a retrained copy runs on the arm.
+- **Overnight in one command:** `failure_loop/overnight.ps1` (from `lift_and_place`; `-DryRun` prints the steps):
+  relabel 12-07 (`--write`), replay the day's 22 policy-C-r2 folders, `loop.py` on the 105 real folders with
+  trials_v2.csv (`--include-borderline --mix 0.5 --policy policy-C-r2`, 5 seeds), then `compare.py` (policy-slow,
+  policy-C-r2, the new copies). Keeps the laptop awake while it runs; log `runs/overnight_<time>.log`. Relabel dry
+  run on 12-07: 28 folders, 39 rows (10 placed, 3 missed grasp, 1 not in slot, 5 crashed, 14 skipped, 6 tests).
+  Install a copy only if it beats policy-C-r2 on tip_test_check / tip_real_check (rounds 3 and 4 didn't).
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.

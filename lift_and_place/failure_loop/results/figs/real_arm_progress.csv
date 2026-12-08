@@ -1,0 +1,68 @@
+n,folder,episode,policy,scene_id,label,placed,calibration_slip
+1,20261125-183316,4,policy-slow,,not in slot,0,0
+2,20261125-185140,0,policy-slow,,missed grasp,0,0
+3,20261125-185140,2,policy-slow,,missed grasp,0,0
+4,20261125-191534,0,policy-slow,,missed grasp,0,0
+5,20261125-192714,0,policy-slow,,not in slot,0,0
+6,20261125-192714,3,policy-slow,,missed grasp,0,0
+7,20261125-193541,0,policy-slow,,missed grasp,0,0
+8,20261125-193541,1,policy-slow,,missed grasp,0,0
+9,20261130-113830,0,policy-slow,,placed,1,0
+10,20261130-114308,0,policy-slow,,missed grasp,0,0
+11,20261130-120253,0,policy-slow,,placed,1,0
+12,20261130-120513,0,policy-slow,,not in slot,0,0
+13,20261130-120809,0,policy-slow,,placed,1,0
+14,20261130-124447,0,policy-slow,,placed,1,0
+15,20261130-125546,0,policy-slow,,missed grasp,0,0
+16,20261130-125851,0,policy-slow,,missed grasp,0,0
+17,20261130-130128,0,policy-slow,,missed grasp,0,0
+18,20261201-144532,0,policy-slow,,missed grasp,0,0
+19,20261201-144715,0,policy-slow,,not in slot,0,0
+20,20261201-150743,0,policy-slow,,not in slot,0,0
+21,20261201-151450,0,policy-slow,,not in slot,0,0
+22,20261201-153337,0,policy-slow,,not in slot,0,0
+23,20261202-134730,1,policy-slow,,missed grasp,0,0
+24,20261202-135451,0,policy-slow,,not in slot,0,0
+25,20261202-135451,2,policy-slow,,not in slot,0,0
+26,20261202-135451,4,policy-slow,,dropped,0,0
+27,20261202-142403,0,policy-slow,,dropped,0,0
+28,20261202-142403,2,policy-slow,,placed,1,0
+29,20261203-105218,1,policy-slow,,dropped,0,0
+30,20261203-110401,0,policy-slow,,missed grasp,0,0
+31,20261203-111825,0,policy-slow,,not in slot,0,0
+32,20261203-114124,0,policy-slow,,placed,1,0
+33,20261203-114124,1,policy-slow,,placed,1,0
+34,20261203-114124,2,policy-slow,,placed,1,0
+35,20261203-114124,3,policy-slow,,placed,1,0
+36,20261203-120528,0,policy-slow,,placed,1,0
+37,20261203-124339,0,policy-C-r2,c3-01,placed,1,0
+38,20261203-151834,0,policy-C-r2,c3-02,placed,1,0
+39,20261203-152238,0,policy-C-r2,c3-03,not in slot,0,0
+40,20261203-152630,0,policy-C-r2,c3-04,placed,1,0
+41,20261203-153222,0,policy-C-r2,c3-05,dropped,0,0
+42,20261203-153737,0,policy-C-r2,c3-06,placed,1,0
+43,20261203-155204,0,policy-slow,eval-free-01,missed grasp,0,0
+44,20261203-155703,0,policy-C-r2,eval-free-01,placed,1,0
+45,20261203-160400,0,policy-C-r2,eval-free-02,missed grasp,0,1
+46,20261203-162537,0,policy-slow,eval-free-03,not in slot,0,1
+47,20261203-163537,0,policy-C-r2,eval-free-03,missed grasp,0,1
+48,20261207-164019,0,policy-C-r2,c3-07,placed,1,1
+49,20261207-164827,0,policy-C-r2,c3-08,placed,1,1
+50,20261207-165814,0,policy-C-r2,c3-09,missed grasp,0,1
+51,20261207-170556,0,policy-C-r2,c3-10,missed grasp,0,1
+52,20261207-172418,0,policy-C-r2,c3-11,placed,1,0
+53,20261207-173026,0,policy-C-r2,c3-12,missed grasp,0,0
+54,20261207-173713,0,policy-C-r2,free-07-01,placed,1,0
+55,20261207-174228,0,policy-C-r2,free-07-02,placed,1,0
+56,20261207-174525,0,policy-C-r2,free-07-03,placed,1,0
+57,20261207-174910,0,policy-C-r2,free-07-04,placed,1,0
+58,20261207-175217,0,policy-C-r2,free-07-05,placed,1,0
+59,20261207-175526,0,policy-C-r2,free-07-06,not in slot,0,0
+
+totals,policy,placed,attempts,rate_pct,wilson_lo,wilson_hi
+All attempts,policy-slow,10,38,26.3,15.0,42.0
+All attempts,policy-C-r2,13,21,61.9,40.9,79.2
+All attempts,fisher_p,,,0.0117,,
+Calibration slips left out,policy-slow,10,37,27.0,15.4,43.0
+Calibration slips left out,policy-C-r2,11,15,73.3,48.0,89.1
+Calibration slips left out,fisher_p,,,0.0041,,
