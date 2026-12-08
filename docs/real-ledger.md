@@ -1738,6 +1738,12 @@ step at the top of the first rise: 0.06-0.36 s, the arm holds still meanwhile.
   policy-C-r2, the new copies). Keeps the laptop awake while it runs; log `runs/overnight_<time>.log`. Relabel dry
   run on 12-07: 28 folders, 39 rows (10 placed, 3 missed grasp, 1 not in slot, 5 crashed, 14 skipped, 6 tests).
   Install a copy only if it beats policy-C-r2 on tip_test_check / tip_real_check (rounds 3 and 4 didn't).
+- **First overnight run (started 19:3x by Hammad):** steps 1-2 done. Replays of the 12 C-r2 attempts: every one
+  places in sim (near-replays 8-10/10), so all four 12-07 failures (c3-09, c3-10, c3-12, free-07-06) are **sim
+  gaps**: the policy handles those scenes; the real arm's accuracy failed them. Triage now 44 sim gap / 18
+  borderline / 4 weakness, so step 3 (`round 20261207-193555-22fail-mix50`) learns from **the same 22 failures as
+  round 4** and should reproduce the 12-04 five-copy result (no gain over policy-C-r2). A new round needs new
+  trainable failures, or a sim that reproduces the arm's error so the sim gaps become trainable.
 
 ## To do (Yusuf), from 2026-11-25
 
