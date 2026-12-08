@@ -1205,7 +1205,7 @@ turn (limit ~2.8 rad). For a puck on the camera side the policy's first pass run
 loops; for a puck on the far side it steers toward it.
 
 **Offline next.**
-1. Sim: pusher width = the real jaw tip (measure it; guess 3-6 mm), randomised around that. Fine-tune `puck_light`
+1. Sim: pusher width = the real jaw tip (tapers; 8-9 mm at the puck's top, measured), randomised 5-10 mm. Fine-tune `puck_light`
    from the 10 M checkpoint (~1000 steps/s: 10 M = ~3 h). Pass = the table above at 3-6 mm shows direct pulls for
    y = -10..+10. Then the same for `puck_heavy`.
 2. Sim release vs real: tool-puck contact is frictionless in sim; the real jaw dragged the puck (sideways and up).

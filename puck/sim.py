@@ -132,7 +132,7 @@ class PuckEnv(gym.Env):
             m.tendon_stiffness[:] = BAND_K * u(0.7, 1.3)
             s = u(0.9, 1.1)
             m.body_mass[self.puck_b], m.body_inertia[self.puck_b] = MASS * s, self.inertia0 * s
-            m.geom_size[self.tool_g, 1] = u(0.006, 0.012)  # jaw half-width; face kept square to the board
+            m.geom_size[self.tool_g, 1] = u(0.0025, 0.005)  # jaw half-width: the blue jaw tapers, 8-9 mm wide at the puck's top (measured 12-08; was 6-12 mm)
         mujoco.mj_resetData(m, self.d)
         self.d.qpos[self.pq:self.pq + 3] = [u(0.075, 0.145), u(-0.085, 0.085), HALF_H]
         self.target = np.array([u(0.08, 0.155), u(-0.09, 0.09), 0.025])
