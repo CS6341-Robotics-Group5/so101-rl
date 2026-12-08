@@ -164,11 +164,52 @@ def loop_rounds(rows):
     fig.savefig(os.path.join(OUT, "sim2real2sim_loop.png"), dpi=200)
 
 
+EARLY = (5, 38)                   # place attempts Oct 15-28, 5 placed (real-ledger "Place totals"; older log format)
+FULL_FIX = "20261207-171633"      # shoulder-pan fix verified (real-ledger 12-07): C-r2 attempts after it
+
+
+def loop_iterations(rows):
+    """sim2real2sim_iterations.png: real-arm success rate per iteration of the failure loop (attempts on the arm,
+    failures logged and replayed in sim, then a fix), with how many attempts failed. The groups don't overlap."""
+    stages = [("First policies", "Oct 15-28", *EARLY),
+              ("+ gripper check", "Nov 25-Dec 3", *tally(rows, "policy-slow")),
+              ("+ retrained (C-r2)", "Dec 3-7", *tally(rows, "policy-C-r2", lambda r: r["folder"] <= FULL_FIX)),
+              ("+ calibration fix", "Dec 7", *tally(rows, "policy-C-r2", lambda r: r["folder"] > FULL_FIX))]
+    teal = POLICIES[1][2]
+    xs = list(range(len(stages)))
+    ys = [100 * s / n for _, _, s, n in stages]
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    ax.plot(xs, ys, color=teal, lw=3, marker="o", ms=9, mec="white", mew=1.5, zorder=3)
+    for x, y in zip(xs, ys):                              # above-left: the line comes in from the lower left
+        ax.text(x - 0.07, y + 3, f"{y:.0f}%", fontsize=13, fontweight="bold", color=TEXT, ha="right", va="bottom")
+    ax.set_xticks(xs, [f"Iteration {i + 1}\n{name}\n{when}\n{n - s} of {n} failed"
+                       for i, (name, when, s, n) in enumerate(stages)], fontsize=9.5)
+    ax.set_xlim(-0.45, len(stages) - 0.6)
+    ax.set_ylim(0, 100)
+    ax.set_yticks([0, 25, 50, 75, 100])
+    ax.set_ylabel("Real-arm success rate (%)", fontsize=12)
+    ax.yaxis.grid(True, color=GRID, lw=1)
+    ax.set_axisbelow(True)
+    ax.spines["left"].set_visible(False)
+    ax.tick_params(length=0, labelsize=11)
+    ax.tick_params(axis="x", labelsize=9.5)
+    fig.text(0.04, 0.96, "Sim2Real2Sim loop on the real arm", fontsize=18, fontweight="bold", va="top")
+    fig.text(0.04, 0.885, "Each iteration: run on the arm, log the failures, replay them in sim to find the cause, "
+             "fix it", fontsize=10, color=TEXT2, va="top")
+    fig.text(0.04, 0.015, "Fixes: gripper check (measures the arm's tip error), retraining on the logged failures "
+             "(policy-C-r2), shoulder-pan calibration. Different days and\nscenes, not a paired test; iteration 4 is 8 "
+             "attempts. Retraining rounds after round 2 scored no better in sim and were not put on the arm.",
+             fontsize=7.5, color=TEXT2)
+    fig.subplots_adjust(left=0.1, right=0.97, top=0.8, bottom=0.27)
+    fig.savefig(os.path.join(OUT, "sim2real2sim_iterations.png"), dpi=200)
+
+
 def main():
     rows = attempts()
     os.makedirs(OUT, exist_ok=True)
     simple(rows)
     loop_rounds(rows)
+    loop_iterations(rows)
     fig = plt.figure(figsize=(13, 5.8))
     grid = fig.add_gridspec(2, 2, width_ratios=[3.2, 1.25], height_ratios=[4, 1.05], hspace=0.08, wspace=0.16)
     ax, strip, bars = fig.add_subplot(grid[0, 0]), None, fig.add_subplot(grid[:, 1])
