@@ -7,12 +7,12 @@
   1
  ],
  "offset": [
-  -0.3513252745103082,
+  -0.138395105767,
   -0.019333640592510977,
   -0.21430210607434919,
   0.14742579166373634,
   0.0851567239434596
  ],
  "grip_flip": false,
- "pan_note": "2026-12-07: shoulder pan offset -12.2 deg in all (was -0.138395105767 before 12-07): the arm turned at the base / pan horn (one spline tooth is 14.4 deg) during real run 20261207-153942 (jaws on the rack, power pulled); fitted from the gripper check's on-screen shifts, 12-07 midday vs after (real-ledger 2026-12-07). First set to -6.4 (half: compared logged totals with on-screen shifts). Undo: set offset[0] back to -0.138395105767."
+ "pan_note": "2026-12-07: shoulder pan offset -12.2 deg in all (was -0.138395105767 before 12-07): the arm turned at the base / pan horn (one spline tooth is 14.4 deg) during real run 20261207-153942 (jaws on the rack, power pulled); fitted from the gripper check's on-screen shifts, 12-07 midday vs after (real-ledger 2026-12-07). First set to -6.4 (half: compared logged totals with on-screen shifts). Undo: set offset[0] back to -0.138395105767. 2026-12-10: undone (offset[0] back to -0.138395105767): check-only read +4.4 / +3.8 cm left at grasp / release (12-07 after the fix: -0.5 / -0.9), a ~14 deg turn the other way: the horn back on its original tooth. Redo: -0.3513252745103082."
 }

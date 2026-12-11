@@ -64,6 +64,7 @@ LIVE_LOG = {}                          # the running episode's log lists (run_pl
 STOP = {"reason": ""}                  # why run_place's last episode stopped early ("" = ran to the end), for the log
 LIVE_DIR = None                       # --live DIR (wizard.py): state.json, wall.jpg, wrist.jpg, phase.txt land here
 _WALL = {}                             # --live: what to draw on wall frames (camera model, vial, slot tops)
+_PREVIEW = {}                          # --live: the sim preview's arm ("sim") and renderer, while the preview runs
 
 
 def live(name, data):
@@ -136,6 +137,22 @@ def live_wall(img):
         cv2.circle(img, (u, v), 5, (0, 255, 0) if k == _WALL["slot"] else (0, 160, 255), 2)
         cv2.putText(img, str(k), (u + 6, v - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
     live("wall.jpg", img)
+
+
+def live_preview(text, colour=(255, 255, 255)):
+    """--live: the sim preview as the wall camera (C920) would see it -> preview.jpg, with a caption."""
+    if LIVE_DIR is None or "sim" not in _PREVIEW:
+        return
+    import mujoco
+    cv2, sim = vision.cv2, _PREVIEW["sim"]
+    if "renderer" not in _PREVIEW:
+        _PREVIEW["renderer"] = mujoco.Renderer(sim.m, 480, 640)
+    _PREVIEW["renderer"].update_scene(sim.d, camera="c920")
+    img = cv2.cvtColor(_PREVIEW["renderer"].render(), cv2.COLOR_RGB2BGR)
+    for k, line in enumerate(text.split(": ", 1) if len(text) > 40 else [text]):   # long: the reason on line 2
+        for c, thick in (((0, 0, 0), 5), (colour, 2)):
+            cv2.putText(img, line, (14, 36 + 34 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.8, c, thick)
+    live("preview.jpg", img)
 
 
 def live_frames(rec):
@@ -463,6 +480,8 @@ def run_place(arm, policy, vial, slot_top, max_delta, real_arm, tip_dz=0.0, paus
             for key, value in zip(log, (joint_angles, target, action, np.concatenate([pos, axis]), dt, step_start,
                                          wall_tip.fix.offset.copy() if wall_tip else np.zeros(3))):
                 log[key].append(value)
+            if not real_arm and step % 20 == 0:
+                live_preview(f"sim preview: step {step}")
             if step % 5 == 0:
                 live("state.json", {"step": step, "steps": STEPS, "q": joint_angles.tolist(), "target": target.tolist(),
                                     "vial": pos.tolist(), "axis": axis.tolist(), "slot_top": np.asarray(slot_top).tolist(),
@@ -989,6 +1008,7 @@ CHECK_JAW = 0.1                        # jaw angle during the check (rad): nearl
 CHECK_BOARDS = ("wrist", "fixed_jaw")
 CHECK_RES = (1280, 720)                # FidEx markers are ~30 px here, ~15 px (too small) at 640x480
 CHECK_MAX = 0.04                       # a correction bigger than this (m) is a misreading: ignored
+PLANE_MAX = 0.15                       # the rack-marker height step moves a target more than this (m): misread, ignored. Normal: 4-11 cm (12-07 checks)
 # the jaw tip in the gripper's frame, measured by lift/tip_board.py after the 2026-12-01 gripper change; without the
 # file the model's tip (site gripperframe, which matched the old black jaw) is used
 GRIPPER_TIP_JSON = os.path.join(HERE, "..", "lift", "gripper_tip.json")
@@ -1190,10 +1210,37 @@ def gripper_check(arm, q, name, cam_state, intrinsics=None, save=None):
     print(f"  gripper check above the {name}: {seen[-1][0][1]}")
     tips = [(tip, joints) for (tip, _), joints in seen if tip is not None]
     planes = [p for p in (rack_plane(img, cam) for img, _ in frames) if p is not None]
-    return {"cam": cam, "plane": (np.median([p[0] for p in planes], axis=0), np.median([p[1] for p in planes], axis=0))
-            if planes else None,
-            "tip": (np.median([t for t, _ in tips], axis=0), real.Kin()(np.median([j for _, j in tips], axis=0))[0])
-            if tips else None}
+    check = {"cam": cam, "plane": (np.median([p[0] for p in planes], axis=0), np.median([p[1] for p in planes], axis=0))
+             if planes else None,
+             "tip": (np.median([t for t, _ in tips], axis=0), real.Kin()(np.median([j for _, j in tips], axis=0))[0])
+             if tips else None}
+    live_check(frames[-1][0], cam, check["tip"], name)
+    return check
+
+
+def live_check(img, cam, tip, name):
+    """--live: the gripper check's wall frame with what it read: the wrist-board markers (yellow), the table board,
+    cap and rack markers, the tip the camera sees (green dot), the tip the servos believe (red ring) and the gap."""
+    if LIVE_DIR is None:
+        return
+    cv2 = vision.cv2
+    board = fidex.detect(img, _RIG)
+    img = outline_markers(img.copy())
+    for corners in board.values():
+        cv2.polylines(img, [np.asarray(corners, np.int32).reshape(-1, 1, 2)], True, (0, 255, 255), 2)
+    if tip is None:
+        text = "wrist board not read: no correction from this check"
+    else:
+        seen, believed = (tuple(p) for p in vision.project(cam, [tip[0], tip[1]]).astype(int))
+        cv2.line(img, believed, seen, (255, 255, 255), 2)
+        cv2.circle(img, seen, 12, (0, 255, 0), -1)
+        cv2.circle(img, believed, 16, (0, 0, 255), 4)
+        gap = 100 * (tip[0] - tip[1])
+        text = f"tip off by {gap[0]:+.1f} fwd, {gap[1]:+.1f} left, {gap[2]:+.1f} up (cm)"
+    for colour, thick in (((0, 0, 0), 6), ((255, 255, 255), 2)):
+        cv2.putText(img, f"{name} check: {text}", (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.1, colour, thick)
+    live("wall.jpg", img)
+    live("phase.txt", f"gripper check above the {name}: {text}")
 
 
 CAM_ARM_JSON = os.path.join(HERE, "..", "lift", "camera_arm.json")   # the pose camera_from_arm last solved
@@ -1301,7 +1348,11 @@ def check_episode(arm, plan, vial, top, args, cam_state, out, ep):
             plane = plane or check and check["plane"]
             if check and check["tip"] is not None:
                 seen = on_plane(target, check["cam"], plane) if plane else target
-                print(f"  gripper check: target height from the {'rack marker' if plane else 'camera.json (rack marker not seen)'}")
+                if np.linalg.norm(seen - target) > PLANE_MAX:   # a misread marker sent the vial to 7 m (2026-12-10)
+                    print(f"  gripper check: the rack marker moved the {name} target "
+                          f"{100 * np.linalg.norm(seen - target):.0f} cm: not trusted, camera.json height used")
+                    seen, plane = target, None
+                print(f"  gripper check: target height from the {'rack marker' if plane else 'camera.json (rack marker not seen or not trusted)'}")
                 found = corrected(seen, check["tip"], "vial" if name == "grasp" else "slot")
                 if found:
                     found = (np.r_[found[0][:2], target[2]], found[1])
@@ -1809,6 +1860,8 @@ def main():
                     live("phase.txt", "sim preview of this scene")
                     preview_run, preview_policy, preview_expert = policy_for_run(policy, preview_arm, sim.env,
                                                                                  args.expert_retry)
+                    _PREVIEW.clear()
+                    _PREVIEW["sim"] = sim
                     plan = run_place(preview_run, preview_policy, vial, top, args.max_delta, False)   # also --gripper-check's hovers
                     expert_info["preview"] = expert_summary(preview_expert)
                     LIVE_LOG.clear()                # the preview's log is not a real episode's
@@ -1829,6 +1882,9 @@ def main():
                     ok = sim_placed and not flagged
                     preview = {"result": "placed" if ok else "fails", "label": label(plan, sim_placed),
                                "flags": flagged}
+                    live_preview("SIM PREVIEW: PLACED" if ok else "SIM PREVIEW FAILS: " + (", ".join(flagged) or "not placed"),
+                                 (0, 220, 0) if ok else (0, 0, 255))
+                    _PREVIEW.clear()
                     print(f"  sim preview of this scene: {'placed' if ok else 'FAILS'}"
                           f"{' (audit: ' + ', '.join(flagged) + ')' if flagged else ''}")
                     if not ok and input("  The sim preview failed for this scene. Press Enter to skip it (then move the vial), or type run + Enter to drive the real arm anyway: ") != "run":

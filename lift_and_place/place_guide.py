@@ -109,8 +109,8 @@ def advice_vial(now, cap=None):
     return ("vial in place" if ok else ("move the vial " + " and ".join(say) if say else "vial in place") + turn), ok
 
 
-def step(cap, cam0):
-    img = vision.grab(cap)
+def step(img, cam0):
+    """Draw the guide on a wall frame: returns the drawn frame (also kept in STATE, with the advice in STATE["info"])."""
     cam = vision.table_pose(img, cam0) or cam0
     out = img.copy()
     vision.draw_mat(out, cam)
@@ -147,6 +147,7 @@ def step(cap, cam0):
                         if TARGET["scene"] else f"{VIAL_FWD[0]:.0f}-{VIAL_FWD[1]:.0f} fwd, {VIAL_LEFT[0]:.0f} to {VIAL_LEFT[1]:.0f} left"),
         "vial_say": vial_say, "vial_ok": vial_ok,
         "board": cam.get("table", "table board not seen: camera.json's pose"), "t": time.strftime("%H:%M:%S")}
+    return out
 
 
 PAGE = """<!doctype html><meta charset=utf-8><title>Placement guide</title>
@@ -209,7 +210,7 @@ def main():
     def loop():
         while True:
             try:
-                step(cap, cam0)
+                step(vision.grab(cap), cam0)
             except Exception as err:          # keep serving; show the problem on the page
                 STATE["info"] = {**STATE["info"], "board": f"error: {err}"}
             time.sleep(0.2)

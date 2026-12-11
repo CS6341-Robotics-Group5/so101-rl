@@ -25,6 +25,8 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import glob
+
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,6 +35,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 import real      # noqa: E402
 import vision    # noqa: E402
 from so101 import scene   # noqa: E402
+import place_guide         # noqa: E402  (the live placement guide, drawn on the idle wall preview)
 
 LIVE = os.path.join(HERE, "live")
 WRIST_SIZE = (1280, 720)                   # as real_place.WRIST_SIZE (importing real_place loads the policy stack)
@@ -80,10 +83,10 @@ def write_jpg(name, img):
 def annotate(name, img):
     img = img.copy()
     if name == "wall":
-        try:
-            vision.draw_mat(img, vision.load_camera())     # yellow: where camera.json thinks the mat is
-        except (OSError, ValueError, KeyError):
-            pass
+        try:     # place_guide's drawing: the mat, the rack target (green) and now (orange), the vial band (cyan)
+            img = place_guide.step(img, vision.load_camera())
+        except Exception as err:                          # keep the preview going; show why on the page
+            place_guide.STATE["info"] = {"board": f"guide error: {err}"}
     else:
         from real_place import outline_markers      # cap markers + the rack marker (its looser detector)
         img = outline_markers(img)
@@ -134,7 +137,8 @@ def preview_loop():
                 release_cams()
             else:
                 for name in ("wall", "wrist"):
-                    preview_step(name)
+                    if CAMS["index"][name] >= 0:           # -1: not used (the demo has no wrist camera)
+                        preview_step(name)
         time.sleep(0.33)
 
 
@@ -157,7 +161,10 @@ def reader(fd):
 # what the page may pass to real_place.py: its own options only (no --policy / --live paths, no saves), plain values
 RUN_FLAGS = {"--sim", "--port", "--dry-run", "--id", "--camera", "--slot", "--episodes", "--cap", "--rack-look",
              "--vial-look", "--wrist-vial", "--marker-check", "--look", "--wrist", "--teach", "--taught", "--tip-dz",
-             "--vial-shift"}
+             "--vial-shift", "--gripper-check", "--intrinsics", "--vial-id", "--retry", "--policy", "--session",
+             "--stop-after", "--check-dz-offset"}
+# flags whose value names a file: only these shapes (a policy folder here, a lens file in lift/)
+FILE_ARG = {"--policy": re.compile(r"^policy-[\w-]+$"), "--intrinsics": re.compile(r"^[\w-]+\.json$")}
 SAFE_ARG = re.compile(r"^[\w./:+-]+$")
 
 
@@ -171,7 +178,7 @@ def start(args):
         release_cams()
     time.sleep(0.5)                              # macOS takes a moment to hand a camera over
     os.makedirs(LIVE, exist_ok=True)
-    for name in ("state.json", "phase.txt", "wall.jpg", "wrist.jpg"):   # nothing stale from the preview / last run
+    for name in ("state.json", "phase.txt", "wall.jpg", "wrist.jpg", "preview.jpg"):   # nothing stale from the preview / last run
         if os.path.exists(os.path.join(LIVE, name)):
             os.remove(os.path.join(LIVE, name))
     cmd = [sys.executable, "-u", "real_place.py", *args, "--live", LIVE]
@@ -232,7 +239,10 @@ class Handler(BaseHTTPRequestHandler):
             since = int(dict(p.split("=") for p in query.split("&") if "=" in p).get("since", 0))
             busy = "the run is using it" if running() else None
             cams = {n: busy or CAMS["status"].get(n, "starting...") for n in ("wall", "wrist")}
-            return self.send({"text": RUN["out"][since:], "next": len(RUN["out"]), "running": running(), "cams": cams})
+            return self.send({"text": RUN["out"][since:], "next": len(RUN["out"]), "running": running(), "cams": cams,
+                              "guide": None if running() else place_guide.STATE["info"]})
+        if path == "/api/ports":
+            return self.send(sorted(glob.glob("/dev/tty.usbmodem*")))
         self.send({"error": "not found"}, code=404)
 
     def do_POST(self):
@@ -243,6 +253,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/run":
             args = [str(a) for a in body["args"]]
             bad = [a for a in args if (a.startswith("--") and a not in RUN_FLAGS) or not SAFE_ARG.match(a)]
+            bad += [f"{a} {b}" for a, b in zip(args, args[1:]) if a in FILE_ARG and not FILE_ARG[a].match(b)]
             if bad:
                 return self.send({"msg": f"not allowed: {' '.join(bad)}"})
             return self.send({"msg": start(args)})
@@ -357,8 +368,7 @@ td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}th{co
 <li><label><input type="checkbox"><span>Arm powered and its USB cable plugged in<small>12 V supply on. The port is set in step 2 (default <code>/dev/tty.usbmodem5A7A0563651</code>; list them with <code>ls /dev/tty.usbmodem*</code>).</small></span></label></li>
 <li><label><input type="checkbox"><span>Both cameras show a picture below<small>Wall camera = index 0, wrist camera = index 1. A message instead of a picture means it isn't plugged in, or another app is using it.</small></span></label></li>
 <li><label><input type="checkbox"><span>The yellow outline sits on the black mat in the wall picture<small>If it doesn't, the wall camera was moved: use "Calibrate the wall camera" in step 2. Within about 5 cm is fine.</small></span></label></li>
-<li><label><input type="checkbox"><span>Rack on the mat, within the arm's reach, turned less than 45&deg;<small>Its 4 cm ArUco marker (id 1) on top, centred over the far-left slot.</small></span></label></li>
-<li><label><input type="checkbox"><span>Vial lying on the mat, within reach, ArUco markers on its cap<small>Note which way the cap points: you will pick it in step 2.</small></span></label></li>
+<li><label><input type="checkbox"><span>Rack and vial placed: the guide under the wall picture says <b>Ready</b><small>Green outline = where the rack goes, orange = where it is now; lay the vial in the cyan band, cap pointing away from the robot. Keep the table board and the rack's marker uncovered.</small></span></label></li>
 <li><label><input type="checkbox"><span>Nothing else on the mat, hands clear of the arm</span></label></li>
 </ul>
 <div class="row" style="margin-top:14px"><button class="b primary" onclick="go(2)">Next: choose what to do</button></div>
@@ -367,7 +377,8 @@ td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}th{co
 <section class="card" id="s2" hidden>
 <h2>Step 2 · What do you want to do?</h2><p class="lead">Pick one. The command it runs is shown at the bottom; you can copy it to run it in a terminal instead.</p>
 <div class="choices">
-<button class="choice" data-a="run" onclick="pick('run')"><span class="tag">Recommended</span><strong>Run the policy</strong><span>The arm finds the vial and rack with both cameras, picks the vial up and stands it in the rack.</span></button>
+<button class="choice" data-a="demo" onclick="pick('demo')"><span class="tag">Recommended</span><strong>Demo (policy-C-r2)</strong><span>The arm picks up the vial and stands it in slot 0. The wall camera checks the gripper twice. One attempt per Start.</span></button>
+<button class="choice" data-a="run" onclick="pick('run')"><strong>Run the policy (older setup)</strong><span>Before the gripper check: finds the vial and rack with both cameras, hand corrections.</span></button>
 <button class="choice" data-a="marker" onclick="pick('marker')"><strong>Check the rack marker</strong><span>The arm looks at the rack's marker and compares it with the taught slot. Needs a teach first.</span></button>
 <button class="choice" data-a="cal" onclick="pick('cal')"><strong>Calibrate the wall camera</strong><span>Drag 4 dots onto the mat's corners. Only needed if the yellow outline is off the mat.</span></button>
 <button class="choice" data-a="teach" onclick="pick('teach')"><strong>Teach the slot</strong><span>Only for runs with "taught slot". The arm goes limp; you hold it on a vial in the slot.</span></button>
@@ -381,6 +392,10 @@ td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}th{co
 <div class="field"><label for="slot">Target slot</label><small>Which hole of the rack, seen from behind the robot.</small>
 <select id="slot"><option value="0">Near-right (slot 0)</option><option value="1">Far-right (slot 1)</option><option value="2">Near-left (slot 2)</option><option value="3">Far-left (slot 3, under the marker)</option></select></div>
 <div class="field"><label for="episodes">Attempts</label><small>Each attempt asks you to reset the vial first.</small><input type="number" id="episodes" value="1" min="1"></div>
+</div>
+<div id="demoopts" style="margin-top:18px" hidden>
+<h3>For this run</h3>
+<div class="field"><label for="checkonly">Calibration check only</label><small>The arm stops above the vial and the rack, then holds: no grasp. Do this once per session first. Good: under 2.5 cm sideways at both.</small><input type="checkbox" id="checkonly"></div>
 </div>
 <details style="margin-top:12px"><summary>Advanced options</summary>
 <div class="field"><label for="port">Arm USB port</label><small>The follower arm's serial port.</small><input type="text" id="port" value="/dev/tty.usbmodem5A7A0563651"></div>
@@ -417,9 +432,15 @@ td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}th{co
 
 <section class="card cams" id="cams">
 <figure class="cam"><div class="frame"><img id="wallimg" alt="wall camera" hidden><div class="ph" id="wallph">Starting the wall camera...</div></div>
-<figcaption><b>Wall camera</b> · yellow: the mat as calibrated · magenta: the vial found · numbers: rack slots</figcaption></figure>
-<figure class="cam"><div class="frame wide"><img id="wristimg" alt="wrist camera" hidden><div class="ph" id="wristph">Starting the wrist camera...</div></div>
+<figcaption><b>Wall camera</b> · before a run: green = rack target, orange = rack now, cyan = vial band, magenta = vial · during the gripper check: green dot = tip seen, red ring = tip the servos believe</figcaption>
+<div class="note" id="guide" style="margin-top:6px"></div></figure>
+<figure class="cam" id="wristfig"><div class="frame wide"><img id="wristimg" alt="wrist camera" hidden><div class="ph" id="wristph">Starting the wrist camera...</div></div>
 <figcaption><b>Wrist camera</b> · ArUco markers are outlined when seen (cap markers, rack marker id 1)</figcaption></figure>
+</section>
+
+<section class="card cams" id="prevcard" hidden>
+<figure class="cam"><div class="frame"><img id="previmg" alt="sim preview" hidden><div class="ph" id="prevph">The sim preview shows here when a run starts.</div></div>
+<figcaption><b>Sim preview</b> · this scene in simulation, from the wall camera's view, before the real arm moves. Green PLACED: press Enter in the box above to run it for real. Red FAILS: skip and move the vial / rack.</figcaption></figure>
 </section>
 
 <section class="two" id="s3b" hidden>
@@ -430,20 +451,24 @@ td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}th{co
 </main>
 <script>
 const $=id=>document.getElementById(id);const NAMES=['shoulder pan','shoulder lift','elbow','wrist flex','wrist roll','gripper'];const PAN=[%PAN%];
-const TITLES={run:'Run the policy',marker:'Check the rack marker',teach:'Teach the slot',sim:'Sim test (no arm)'};
+const TITLES={demo:'Demo (policy-C-r2)',run:'Run the policy',marker:'Check the rack marker',teach:'Teach the slot',sim:'Sim test (no arm)'};
 let since=0,step=1,action='run',all='',busy=false;
 function go(s){if(s==3&&action=='cal')s='cal';step=s;
- for(const id of ['s1','s2','s3','cal','s3b'])$(id).hidden=true;
- if(s=='cal'){$('cal').hidden=false}else{$('s'+s).hidden=false;if(s==3)$('s3b').hidden=false}
+ for(const id of ['s1','s2','s3','cal','s3b','prevcard'])$(id).hidden=true;
+ if(s=='cal'){$('cal').hidden=false}else{$('s'+s).hidden=false;if(s==3){$('s3b').hidden=false;$('prevcard').hidden=false}}
  $('cams').hidden=(s==2||s=='cal');
  document.querySelectorAll('.steps button').forEach(b=>b.classList.toggle('on',b.dataset.s==String(s=='cal'?2:s)))}
 function pick(a){action=a;document.querySelectorAll('.choice').forEach(c=>c.classList.toggle('on',c.dataset.a==a));
- $('runopts').hidden=!(a=='run'||a=='sim');$('nextbtn').textContent=a=='cal'?'Next: calibrate':'Next: run it';show()}
+ $('runopts').hidden=!(a=='run'||a=='sim');$('demoopts').hidden=a!='demo';$('wristfig').hidden=a=='demo';
+ post('/api/cams',{wall:v('camera'),wrist:a=='demo'?-1:v('wrist')});$('nextbtn').textContent=a=='cal'?'Next: calibrate':'Next: run it';show()}
 function next3(){go(3)}
 const v=id=>$(id).value.trim();
 function args(){const a=[];const arm=['--port',v('port'),'--id',v('id')];
  if(action=='marker')return [...arm,'--wrist',v('wrist'),'--marker-check','--look'];
  if(action=='teach')return [...arm,'--teach'];
+ if(action=='demo')return ['--port',v('port'),'--camera',v('camera'),'--wrist','-1','--gripper-check','--intrinsics','wall_720.json',
+  '--vial-id','plain','--policy','policy-C-r2','--episodes','1','--check-dz-offset','0.8',  // ponytail: camera-angle height bias (12-10), drop after re-aiming the camera
+  ...($('checkonly').checked?['--stop-after','1','--session','check']:['--retry','--session','demo'])];
  if(action=='cal')return [];
  if(action=='sim')a.push('--sim');else{a.push(...arm,'--camera',v('camera'),'--wrist',v('wrist'));if($('dry').checked)a.push('--dry-run')}
  a.push('--episodes',v('episodes')||'1','--slot',v('slot'));
@@ -456,7 +481,7 @@ function show(){$('capcustom').hidden=$('capsel').value!='custom';
 document.querySelectorAll('input,select').forEach(e=>e.addEventListener('input',show));
 ['camera','wrist'].forEach(id=>$(id).addEventListener('change',()=>post('/api/cams',{wall:v('camera'),wrist:v('wrist')})));
 async function post(u,b={}){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Wizard':'1'},body:JSON.stringify(b)});return r.json()}
-async function run(){$('phase').textContent='Starting...';const r=await post('/api/run',{args:args()});if(r.msg!='started')$('phase').textContent=r.msg}
+async function run(){$('phase').textContent='Starting...';$('previmg').hidden=true;$('prevph').hidden=false;const r=await post('/api/run',{args:args()});if(r.msg!='started')$('phase').textContent=r.msg}
 function stop(){post('/api/stop');$('phase').textContent='Stopping (Ctrl-C sent): the arm holds. Answer the next question to park it.'}
 function send(t){post('/api/input',{text:t})}
 function copyCmd(){navigator.clipboard.writeText($('cmd').textContent).then(()=>{$('copybtn').textContent='Copied';setTimeout(()=>$('copybtn').textContent='Copy',1500)}).catch(()=>{})}
@@ -470,12 +495,14 @@ async function tick(){
  try{const o=await (await fetch('/api/output?since='+since)).json();since=o.next;
   if(o.text){all+=o.text;const c=$('console');c.textContent=all.slice(-200000);c.scrollTop=c.scrollHeight}
   busy=o.running;$('pill').textContent=busy?'running':'idle';$('pill').classList.toggle('run',busy);
-  $('startbtn').disabled=busy;$('stopbtn').disabled=!busy;
+  $('startbtn').disabled=busy;$('stopbtn').disabled=!busy;$('startbtn').textContent=all.includes('[finished')?'Run again':'Start';
+  const g=o.guide;$('guide').innerHTML=!g?'':!g.rack_say?(g.board||''):`<b class="${g.rack_ok&&g.vial_ok?'ok':'bad'}">${g.rack_ok&&g.vial_ok?'Ready: both on target':'Not ready'}</b> · rack ${g.rack||'not found'}: <span class="${g.rack_ok?'ok':'bad'}">${g.rack_say}</span> · vial ${g.vial||'not found'}: <span class="${g.vial_ok?'ok':'bad'}">${g.vial_say}</span><br><small>${g.board}</small>`;
   const tail=all.slice(all.lastIndexOf('\n')+1).trim();
   $('q').textContent=busy&&tail?tail:(busy?'Nothing to answer right now: the program is working.':'Nothing to answer right now.');
   $('ask').classList.toggle('idle',!(busy&&tail));
   if(!$('cams').hidden){cam('wall',o.cams.wall);cam('wrist',o.cams.wrist)}
   if(step==3){
+   const n=new Image();n.onload=()=>{$('previmg').src=n.src;$('previmg').hidden=false;$('prevph').hidden=true};n.src='/live/preview.jpg?'+Date.now();
    if(busy){const ph=await fetch('/live/phase.txt');if(ph.ok)$('phase').textContent=await ph.text()}
    else if(all){const m=all.match(/(\d+\/\d+ placed)[^\n]*\n[^]*$/);const end=all.match(/\[finished: exit code (\d+)\]\s*$/);
     if(end)$('phase').textContent=(m?m[1]+'. ':'')+(end[1]=='0'?'Finished.':'Stopped (exit code '+end[1]+'): see the full log below.')}
@@ -507,7 +534,8 @@ async function grab(){$('calmsg').textContent='Grabbing...';const r=await post('
 async function solve(){if(!pts.length){$('calmsg').textContent='Grab a picture first.';return}const r=await post('/api/cal/solve',{corners:pts});draw(r.corners);
  $('calmsg').innerHTML=`Mean error <b class="${r.err<3?'ok':'bad'}">${r.err} px</b> (under 3 is good) · camera at ${r.camera_cm.join(', ')} cm from the base (forward, left, up)`}
 async function save(){const r=await post('/api/cal/save');$('calmsg').innerHTML=r.msg?'<span class="ok">'+r.msg+'</span>':'<span class="bad">'+r.error+'</span>'}
-pick('run');go(1);tick();
+fetch('/api/ports').then(r=>r.json()).then(p=>{if(p.length){$('port').value=p[0];show()}}).catch(()=>{});
+pick('demo');go(1);tick();
 </script></body></html>"""
 
 
