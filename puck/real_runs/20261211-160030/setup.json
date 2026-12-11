@@ -1,0 +1,13 @@
+{
+ "policy": "runs/puck_light_narrow/latest.zip",
+ "board": [
+  0.13674104289278421,
+  0.030909303587193918,
+  0.016,
+  -4.00347417636449
+ ],
+ "board_floor": 0.005,
+ "strip_scale": 1.0,
+ "clearance": 0.002,
+ "detector": "yolo"
+}
