@@ -9,6 +9,7 @@ does). The shot: tool in front of the puck, push it back into the band, lift; th
     uv run --no-sync python puck/sim.py        # band fit vs the measured shots + a speed check
 """
 import time
+import json
 import os
 from collections import deque
 
@@ -17,15 +18,36 @@ import mujoco
 import numpy as np
 
 HALF_W, LENGTH = 0.103, 0.33
-BAND_X, DIV_X, DIV_T, GAP = 0.05, 0.165, 0.007, 0.034
+BAND_X, DIV_X, DIV_T, GAP = 0.05, 0.165, 0.007, float(os.environ.get("PUCK_GAP_MM", 34)) / 1000  # stock gap 34 mm; printed divider 50 mm (12-13)
 R, HALF_H, MASS = 0.012, 0.00475, float(os.environ.get("PUCK_G", 2.6)) / 1000  # printed 9-10 mm puck: 8 mm slid under the 7-8 mm band, a 16 mm stack is
                                            # taller than the 15 mm divider opening (12-07); prints weigh 2.6 g and 6.13 g: PUCK_G picks one
 REST_X = BAND_X + 0.004 + R          # puck centre when it just touches the band at rest
 WIN_X = DIV_X + DIV_T / 2 + R        # puck fully past the divider
-BAND_K, BAND_L0 = 20.0, 0.08          # per-tendon stiffness (N/m) and spring length (m); BAND_K refit in __main__
-SUB, DT = 50, 0.001                   # 20 Hz control, 1 ms physics
+BAND_K, BAND_L0 = float(os.environ.get("PUCK_K", 20)), 0.08          # per-tendon stiffness (N/m) and spring length (m); BAND_K refit in __main__
+SUB, DT = int(os.environ.get("PUCK_SUB", 50)), 0.001   # 20 Hz control (PUCK_SUB=100: 10 Hz, the real loop's measured rate 12-13), 1 ms physics
 STEP = np.array([0.008, 0.008, 0.015])  # max tool move per control step (m): 0.16 m/s across, 0.3 m/s lift
 LO, HI = np.array([0.041, -0.095, 0.002]), np.array([0.158, 0.095, 0.03])
+
+# Sim variants (12-13: real releases veer ~17 deg; the V pocket cups the puck and the box jaw has a flat face, the real band and jaw do neither):
+WRAP = os.environ.get("PUCK_BAND", "v") == "wrap"     # band = one string from post to post that wraps round the puck (holds nothing sideways)
+POINT = os.environ.get("PUCK_JAW", "box") == "point"  # jaw = a thin upright cylinder (touches the puck at one point)
+_POCKET = f"""
+    <body name="pocket" pos="{BAND_X} 0 {HALF_H}">
+      <joint name="px" type="slide" axis="1 0 0" damping="0.002" range="-0.05 0.03"/>
+      <joint name="py" type="slide" axis="0 1 0" damping="0.002" range="-0.08 0.08"/>
+      <!-- a shallow V (cups the puck the way the stretched band wraps it, so a push stays centred) -->
+      <geom name="pocket" type="capsule" fromto="0 0 0 0.006 0.025 0" size="0.004" mass="0.00025" contype="2" conaffinity="0" rgba="0.95 0.8 0.1 1"/>
+      <geom type="capsule" fromto="0 0 0 0.006 -0.025 0" size="0.004" mass="0.00025" contype="2" conaffinity="0" rgba="0.95 0.8 0.1 1"/>
+      <site name="pc"/>
+    </body>"""
+_BAND = f"""
+    <spatial name="bl" stiffness="{BAND_K}" springlength="{BAND_L0}"><site site="al"/><site site="pc"/></spatial>
+    <spatial name="br" stiffness="{BAND_K}" springlength="{BAND_L0}"><site site="ar"/><site site="pc"/></spatial>"""
+if WRAP:  # the two springs in series: half the stiffness over twice the length; posts 4 mm forward = the band's thickness
+    _POCKET = ""
+    _BAND = f"""
+    <spatial name="bl" stiffness="{BAND_K / 2}" springlength="{2 * BAND_L0}" width="0.002"><site site="al"/><geom geom="puck" sidesite="back"/><site site="ar"/></spatial>"""
+_TOOL = 'type="cylinder" size="0.004 0.02"' if POINT else 'type="box" size="0.004 0.012 0.02"'
 
 XML = f"""
 <mujoco>
@@ -41,16 +63,10 @@ XML = f"""
     <geom type="box" size="{LENGTH / 2} 0.005 0.01" pos="{LENGTH / 2} {-HALF_W - 0.005} 0.01"/>
     <geom type="box" size="{DIV_T / 2} {(HALF_W - GAP / 2) / 2} 0.01" pos="{DIV_X} {(HALF_W + GAP / 2) / 2} 0.01"/>
     <geom type="box" size="{DIV_T / 2} {(HALF_W - GAP / 2) / 2} 0.01" pos="{DIV_X} {-(HALF_W + GAP / 2) / 2} 0.01"/>
-    <site name="al" pos="{BAND_X} {HALF_W} {HALF_H}"/>
-    <site name="ar" pos="{BAND_X} {-HALF_W} {HALF_H}"/>
-    <body name="pocket" pos="{BAND_X} 0 {HALF_H}">
-      <joint name="px" type="slide" axis="1 0 0" damping="0.002" range="-0.05 0.03"/>
-      <joint name="py" type="slide" axis="0 1 0" damping="0.002" range="-0.08 0.08"/>
-      <!-- a shallow V (cups the puck the way the stretched band wraps it, so a push stays centred) -->
-      <geom name="pocket" type="capsule" fromto="0 0 0 0.006 0.025 0" size="0.004" mass="0.00025" contype="2" conaffinity="0" rgba="0.95 0.8 0.1 1"/>
-      <geom type="capsule" fromto="0 0 0 0.006 -0.025 0" size="0.004" mass="0.00025" contype="2" conaffinity="0" rgba="0.95 0.8 0.1 1"/>
-      <site name="pc"/>
-    </body>
+    <site name="al" pos="{BAND_X + 0.004 * WRAP} {HALF_W} {HALF_H}"/>
+    <site name="back" pos="-1 0 {HALF_H}"/>  <!-- PUCK_BAND=wrap: the string goes round the puck's band side; fixed in the world, as the puck spins -->
+    <site name="ar" pos="{BAND_X + 0.004 * WRAP} {-HALF_W} {HALF_H}"/>
+{_POCKET}
     <body name="puck" pos="0.1 0 {HALF_H}">
       <freejoint name="puck"/>
       <geom name="puck" type="cylinder" size="{R} {HALF_H}" mass="{MASS}" contype="1" conaffinity="7" friction="0.05 0.005 0.0001" rgba="0.9 0.2 0.1 1"/>
@@ -59,20 +75,22 @@ XML = f"""
       <joint name="tx" type="slide" axis="1 0 0"/>
       <joint name="ty" type="slide" axis="0 1 0"/>
       <joint name="tz" type="slide" axis="0 0 1"/>
-      <geom name="tool" type="box" size="0.004 0.012 0.02" pos="0 0 0.02" mass="0.05" contype="0" conaffinity="0" rgba="0.2 0.4 0.9 0.8"/>
+      <geom name="tool" {_TOOL} pos="0 0 0.02" mass="0.05" contype="0" conaffinity="0" rgba="0.2 0.4 0.9 0.8"/>
     </body>
   </worldbody>
   <!-- frictionless tool-puck contact: with friction the band's squeeze lets the lifting tool drag the 2.8 g puck up -->
   <contact><pair geom1="tool" geom2="puck" condim="1"/></contact>
-  <tendon>
-    <spatial name="bl" stiffness="{BAND_K}" springlength="{BAND_L0}"><site site="al"/><site site="pc"/></spatial>
-    <spatial name="br" stiffness="{BAND_K}" springlength="{BAND_L0}"><site site="ar"/><site site="pc"/></spatial>
+  <tendon>{_BAND}
   </tendon>
   <actuator>
     <position joint="tx" kp="50" kv="3.2"/><position joint="ty" kp="50" kv="3.2"/><position joint="tz" kp="50" kv="3.2"/>
   </actuator>
 </mujoco>
 """
+
+
+_F = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fail_starts.json")   # puck starts (m) of real shots that missed
+FAILS = np.array(json.load(open(_F))) if os.path.exists(_F) else None
 
 
 class PuckEnv(gym.Env):
@@ -129,12 +147,16 @@ class PuckEnv(gym.Env):
         m = self.m
         if self.rand:  # ponytail: a handful of randomisations, add more once real shots show which matter
             m.geom_friction[self.floor, 0] = u(0.25, 0.45)
-            m.tendon_stiffness[:] = BAND_K * u(0.7, 1.3)
+            m.tendon_stiffness[:] = BAND_K / (2 if WRAP else 1) * u(0.7, 1.3)
             s = u(0.9, 1.1)
             m.body_mass[self.puck_b], m.body_inertia[self.puck_b] = MASS * s, self.inertia0 * s
-            m.geom_size[self.tool_g, 1] = u(0.0025, 0.005)  # jaw half-width: the blue jaw tapers, 8-9 mm wide at the puck's top (measured 12-08; was 6-12 mm)
+            m.pair_dim[0], m.pair_friction[0, :2] = 3, u(0.01, 0.6)  # jaw-puck friction: the real jaw drags the puck (12-08, 12-11); XML default is none. Below ~0.0005 the contact throws the puck off
+            m.geom_size[self.tool_g, 0 if POINT else 1] = u(0.0025, 0.005)  # jaw half-width: the blue jaw tapers, 8-9 mm wide at the puck's top (measured 12-08; was 6-12 mm)
         mujoco.mj_resetData(m, self.d)
         self.d.qpos[self.pq:self.pq + 3] = [u(0.075, 0.145), u(-0.085, 0.085), HALF_H]
+        if self.rand and FAILS is not None and u(0, 1) < 0.5:   # failure-guided: half the starts near a real failing start
+            f = FAILS[self.np_random.integers(len(FAILS))] + self.np_random.normal(0, 0.008, 2)   # (a density over them: 8 mm kernel)
+            self.d.qpos[self.pq:self.pq + 2] = np.clip(f, [0.068, -0.085], [0.145, 0.085])
         self.target = np.array([u(0.08, 0.155), u(-0.09, 0.09), 0.025])
         self.d.qpos[self.tq:self.tq + 3] = self.d.ctrl[:] = self.target
         mujoco.mj_forward(m, self.d)
@@ -169,7 +191,8 @@ def shot(pull, k=BAND_K, mu=0.34):
     m.tendon_stiffness[:] = k
     m.geom_friction[env.floor, 0] = mu
     mujoco.mj_resetData(m, d)
-    d.qpos[0] = -pull  # pocket x
+    if not WRAP:
+        d.qpos[0] = -pull  # pocket x
     x0 = REST_X - pull
     d.qpos[env.pq:env.pq + 3] = [x0, 0, HALF_H]
     d.qpos[env.tq:env.tq + 3] = d.ctrl[:] = [0.15, 0.09, 0.03]  # tool parked out of the way

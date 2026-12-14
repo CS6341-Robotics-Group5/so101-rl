@@ -52,10 +52,11 @@ GRIP_CLOSED = real.JAW_MIN                            # jaws shut: one blade (0.
 JAW_OFF = np.array([-0.008, 0.024, 0.0])    # y = 34 mm was tried (1208-105541): the blade then passed behind the puck
 LO_REAL = sim.LO  # x floor = 30 mm max band pull (a 42 mm pull slipped the band, run 134827)
 HINGE = 1                               # board axis the jaw hinge lies along: 1 = fixed jaw's flat back pushes; --turned: 0
+STEPS = sim.PuckEnv.T                   # --seconds: steps per shot (20 a second)
 MARK = False                            # --marker: jaw tip tracked from ArUco 49 on the blue jaw
 # The jaw tip in marker 49's own plane (m, from its first corner; black square 19 mm): the marker is on the jaw's flat
 # pushing face, so the tip lies in its plane. Picked in a wall frame, 12-08.
-JAW_TIP_UV = np.float32([[[-0.0524, 0.0085]]])
+JAW_TIP_UV = np.float32([[[0.0693, 0.0093]]])    # jaw tip in marker 49's plane (m, from its first corner; 19 mm square); re-picked 12-11 from shot 150240's frames (jaw down, as in a shot)
 CLEAR = 0.05                                          # tool height for the moves on / off the board (m)
 # marker strip: 206 x 50 mm (the board's inside width), pushed into the far end; DICT_4X4_50 ids 6 and 7, 40 mm, centred 25 mm from the far wall and 70 mm either side of the centre line (ids 0, 2-5, 10-47 are
 # taken by the table board and the vial markers)
@@ -375,8 +376,10 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
     video = cv2.VideoWriter(rec + ".mp4", cv2.VideoWriter_fourcc(*"mp4v"), 20, frames.img.shape[1::-1])
     log = open(rec + ".jsonl", "w")
     try:
-        for t in range(sim.PuckEnv.T):
+        tl = time.perf_counter()
+        for t in range(STEPS):
             t0 = time.perf_counter()
+            dt, tl = t0 - tl, t0                                 # real step time: ~0.1 s, not the 0.05 s aimed for (measured 12-13)
             img = frames.img
             puck, blobs = find_puck(img, cam, board, prev)
             fresh = puck is not None
@@ -385,10 +388,14 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
             if blind > 60:  # hidden under the jaw is normal (puck_v2 is trained for it); 3 s means it's lost
                 print("  puck not seen for 3 s: stopped")
                 break
-            v = np.zeros(2) if prev is None else np.clip((puck - prev) / 0.05, -3, 3)
+            v = np.zeros(2) if prev is None else np.clip((puck - prev) / dt, -3, 3)
             prev = puck
             if puck[0] > sim.WIN_X:
                 win = True
+                for _ in range(40):                              # 2 s more video, arm still: the puck arriving past the gap
+                    img = frames.img
+                    video.write(show(img, cam, board, find_puck(img, cam, board, puck)[0], [], text="through")[1])
+                    time.sleep(0.05)
                 break
             q = arm.read()
             fix = fix_at(tip(q)[0])
@@ -414,7 +421,7 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
             ok, view = show(img, cam, board, puck, blobs, tool, target,
                             f"step {t}  puck {'seen' if fresh else 'NOT SEEN (last)'}  ik {err * 1000:.0f} mm{'  HOLD' if hold else ''}")
             video.write(view)
-            log.write(json.dumps({"t": t, "puck": puck.tolist(), "seen": fresh, "v": v.tolist(), "tool": tool.tolist(),
+            log.write(json.dumps({"t": t, "dt": dt, "puck": puck.tolist(), "seen": fresh, "v": v.tolist(), "tool": tool.tolist(),
                                   "action": np.asarray(a).tolist(), "target": target.tolist(), "ik_mm": err * 1000,
                                   "hold": hold, "off": off.tolist(), "mark": m is not None, "q": np.asarray(q).tolist(), "fix": fix.tolist(),
                                   "fix_now": None if now is None else (now - tip(q)[0]).tolist()}) + "\n")
@@ -452,12 +459,13 @@ if __name__ == "__main__":
     p.add_argument("--fixmap", action="store_true", help="arm visits 40 stops over the EMPTY board: maps the tip fix (~2 min)")
     p.add_argument("--turned", action="store_true", help="gripper turned 90 deg: both jaw tips push the puck")
     p.add_argument("--marker", action="store_true", help="jaw tip tracked from ArUco 49 on the blue jaw")
+    p.add_argument("--seconds", type=float, default=6, help="policy time per shot (sim trains on 6 s; the policy does not see the clock)")
     p.add_argument("--camera", type=int, default=0)
     p.add_argument("--port", default="/dev/tty.usbmodem5B901033001")
     p.add_argument("--id", default="lab_follower")
     args = p.parse_args()
     HINGE = 0 if args.turned else 1
-    MARK = args.marker
+    MARK, STEPS = args.marker, int(args.seconds * 20)
     board = Board(args.board_x, args.board_y, args.board_yaw, real.scene.MAT_TOP + args.board_floor)
     if args.print_markers:
         print_markers()
@@ -523,6 +531,7 @@ if __name__ == "__main__":
     with open(os.path.join(run, "setup.json"), "w") as f:
         json.dump({"policy": args.policy, "board": [*board.o.tolist(), float(np.degrees(np.arctan2(board.R[1, 0], board.R[0, 0])))],
                    "board_floor": args.board_floor, "strip_scale": args.strip_scale, "clearance": args.clearance,
+                   "gap_mm": sim.GAP * 1000,   # PUCK_GAP_MM=50 for the printed divider
                    "detector": "yolo" if os.path.exists(yolo_puck.WEIGHTS) else "colour"}, f, indent=1)
     print(f"recording to {run}")
     try:
