@@ -1,0 +1,14 @@
+{
+ "policy": "runs/puck_fg1/latest.zip",
+ "board": [
+  0.12705550703767388,
+  -0.0004038206784834856,
+  0.016,
+  1.1022866051887448
+ ],
+ "board_floor": 0.005,
+ "strip_scale": 1.0,
+ "clearance": 0.002,
+ "gap_mm": 50.0,
+ "detector": "yolo"
+}

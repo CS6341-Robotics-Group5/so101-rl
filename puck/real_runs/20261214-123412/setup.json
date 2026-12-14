@@ -1,0 +1,14 @@
+{
+ "policy": "runs/puck_flat_g50/ckpt_15000000_steps.zip",
+ "board": [
+  0.12843023357132194,
+  0.00022487287003069602,
+  0.016,
+  1.3820298483369104
+ ],
+ "board_floor": 0.005,
+ "strip_scale": 1.0,
+ "clearance": 0.002,
+ "gap_mm": 50.0,
+ "detector": "yolo"
+}

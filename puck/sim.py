@@ -43,6 +43,11 @@ _POCKET = f"""
 _BAND = f"""
     <spatial name="bl" stiffness="{BAND_K}" springlength="{BAND_L0}"><site site="al"/><site site="pc"/></spatial>
     <spatial name="br" stiffness="{BAND_K}" springlength="{BAND_L0}"><site site="ar"/><site site="pc"/></spatial>"""
+FLAT = os.environ.get("PUCK_BAND") == "flat"  # the cup straightened: a bar that holds the puck sideways only by its grip (friction)
+MU_BAND = os.environ.get("PUCK_MU_BAND")       # fixed grip for tests; unset = randomised per episode (reset)
+if FLAT:
+    _POCKET = _POCKET.replace("0.006 0.025", "0 0.025").replace("0.006 -0.025", "0 -0.025").replace(
+        'mass="0.00025"', f'mass="0.00025" friction="{MU_BAND or 0.1} 0.005 0.0001"')
 if WRAP:  # the two springs in series: half the stiffness over twice the length; posts 4 mm forward = the band's thickness
     _POCKET = ""
     _BAND = f"""
@@ -126,6 +131,8 @@ class PuckEnv(gym.Env):
             near = np.linalg.norm(tool[:2] - p[:2]) < 0.03 and tool[2] < 2 * HALF_H + 0.004
             if self.np_random.random() < (self.p_hide if near else 0.03):   # 3 %: a plain detector miss
                 seen = self.last_seen
+                if near and self.np_random.random() < self.p_false:  # the detector takes the blue gripper body for the puck, ~(+20, -100) mm from the jaw tip (real runs 12-14)
+                    seen = np.clip(tool[:2] + [0.02, -0.10] + self.np_random.normal(0, 0.015, 2), [0, -HALF_W], [DIV_X, HALF_W])
         v = np.clip((seen - self.last_seen) / (SUB * DT), -3, 3)
         self.last_seen = seen
         o = np.concatenate([tool / 0.1, seen / 0.1, v, self.target / 0.1])  # target: where the lagging servos are headed
@@ -151,6 +158,8 @@ class PuckEnv(gym.Env):
             s = u(0.9, 1.1)
             m.body_mass[self.puck_b], m.body_inertia[self.puck_b] = MASS * s, self.inertia0 * s
             m.pair_dim[0], m.pair_friction[0, :2] = 3, u(0.01, 0.6)  # jaw-puck friction: the real jaw drags the puck (12-08, 12-11); XML default is none. Below ~0.0005 the contact throws the puck off
+            if FLAT and not MU_BAND:  # band grip unknown: 0.05 gives the real ~-10 deg releases, 0.2 near-straight ones (12-13); log-uniform
+                m.geom_friction[m.geom_bodyid == mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "pocket"), 0] = np.exp(u(np.log(0.03), np.log(0.3)))
             m.geom_size[self.tool_g, 0 if POINT else 1] = u(0.0025, 0.005)  # jaw half-width: the blue jaw tapers, 8-9 mm wide at the puck's top (measured 12-08; was 6-12 mm)
         mujoco.mj_resetData(m, self.d)
         self.d.qpos[self.pq:self.pq + 3] = [u(0.075, 0.145), u(-0.085, 0.085), HALF_H]
@@ -162,6 +171,7 @@ class PuckEnv(gym.Env):
         mujoco.mj_forward(m, self.d)
         self.t, self.prev_a, self.phi = 0, np.zeros(3), self._phi()
         self.p_hide = u(0.5, 0.95)
+        self.p_false = u(0, 0.3)   # share of hidden steps with a false sighting: unknown, so a range
         lag = int(self.np_random.integers(1, 5)) if self.rand else 0  # real servos reach the target ~3 steps late (run 1207-095315)
         self.sent = deque([self.target.copy()] * (lag + 1), maxlen=lag + 1)
         self.last_seen = self._puck()[0][:2].copy()     # the runner's look with the arm parked

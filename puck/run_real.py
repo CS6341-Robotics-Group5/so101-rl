@@ -197,6 +197,20 @@ def find_puck(img, cam, board, prev):
     return pick(xy, prev), blobs
 
 
+def ready(frames, cam, board):
+    """Live view with the puck's position until Enter is typed in the terminal (True) or q + Enter (False)."""
+    import select
+    print("place the puck; Enter to shoot, q + Enter to quit")
+    puck = None
+    while not select.select([sys.stdin], [], [], 0.05)[0]:
+        img = frames.img
+        puck, circles = find_puck(img, cam, board, puck)
+        show(img, cam, board, puck, circles)
+        print("\r  puck " + ("not seen        " if puck is None else f"x {puck[0] * 1000:4.0f}  y {puck[1] * 1000:+4.0f} mm   "), end="", flush=True)
+    print()
+    return sys.stdin.readline().strip() != "q"
+
+
 def pick(xy, prev):
     """The robot's half first (nearest the last puck); past the divider only when that half is empty (it went through)."""
     ours = [p for p in xy if p[0] < sim.DIV_X]
@@ -379,7 +393,7 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
         tl = time.perf_counter()
         for t in range(STEPS):
             t0 = time.perf_counter()
-            dt, tl = t0 - tl, t0                                 # real step time: ~0.1 s, not the 0.05 s aimed for (measured 12-13)
+            dt, tl = max(t0 - tl, 0.05), t0                              # real step time: ~0.1 s, not the 0.05 s aimed for (measured 12-13)
             img = frames.img
             puck, blobs = find_puck(img, cam, board, prev)
             fresh = puck is not None
@@ -407,7 +421,7 @@ def shot(arm, policy, frames, cam, board, clearance, rec):
             now = real_place.seen_tip(img, q, cam)[0]            # logged only: does the fix hold through the shot?
             a = policy.predict(np.r_[tool / 0.1, puck / 0.1, v, target / 0.1].astype(np.float32), deterministic=True)[0]
             held = target.copy()
-            target = np.clip(target + np.clip(a, -1, 1) * sim.STEP, lo, sim.HI)
+            target = np.clip(target + np.clip(a, -1, 1) * sim.STEP, lo, np.minimum(sim.HI, [sim.DIV_X - 0.02, 1, 1]))  # 20 mm short of the divider: the jaw pressed on it (12-14)
             # --turned: the two jaw tips cradle the puck, so the policy's sideways slide drags it along (shots
             # 1208-114325) and a straight lift carries it over the band (7 of 8, runs 1208-114859, -124624).
             # Scripted release instead: once it is pulled back, stay put and open the jaws for 0.6 s, once per shot.
@@ -535,12 +549,15 @@ if __name__ == "__main__":
                    "detector": "yolo" if os.path.exists(yolo_puck.WEIGHTS) else "colour"}, f, indent=1)
     print(f"recording to {run}")
     try:
-        while input("puck on the robot's half, in front of the band? Enter to shoot, q to quit: ").strip() != "q":
+        while ready(frames, cam, board):
             win, puck = shot(arm, policy, frames, cam, board, args.clearance, os.path.join(run, f"shot{shots:03d}"))
+            cam_win = win
+            a = input(f"  camera says {'THROUGH' if win else 'missed'}. Enter to accept, y = went through, n = missed: ").strip().lower()
+            win = {"y": True, "n": False}.get(a, win)                # your eyes overrule the camera
             wins, shots = wins + win, shots + 1
             print(f"  {'THROUGH' if win else 'missed'} (last seen at {np.round(puck * 1000) if puck is not None else '-'} mm)"
                   f" | {wins}/{shots}")
             with open(os.path.join(run, "results.txt"), "a") as f:
-                f.write(f"shot{shots - 1:03d} {'through' if win else 'missed'}\n")
+                f.write(f"shot{shots - 1:03d} {'through' if win else 'missed'}{'' if win == cam_win else ' (camera disagreed)'}\n")
     finally:
         arm.close()

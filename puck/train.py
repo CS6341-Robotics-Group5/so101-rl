@@ -49,6 +49,7 @@ if __name__ == "__main__":
     p.add_argument("--steps", type=float, default=150e6)
     p.add_argument("--envs", type=int, default=os.cpu_count())
     p.add_argument("--init", help="start from this model.zip (fine-tune)")
+    p.add_argument("--explore", action="store_true", help="with --init: action noise back to 0.5 and the full learning rate, to find a new behaviour")
     p.add_argument("--eval")
     p.add_argument("--video", help="with --eval: save the first --episodes episodes here (mp4)")
     p.add_argument("--episodes", type=int, default=200)
@@ -59,7 +60,9 @@ if __name__ == "__main__":
     out = os.path.join(HERE, "runs", args.run)
     venv = VecMonitor(SubprocVecEnv([lambda: sim.PuckEnv()] * args.envs))
     if args.init:  # fine-tune (e.g. puck_v1 -> the camera-occlusion obs), lower learning rate
-        model = PPO.load(args.init, env=venv, device="cpu", learning_rate=1e-4, tensorboard_log=out)
+        model = PPO.load(args.init, env=venv, device="cpu", learning_rate=3e-4 if args.explore else 1e-4, tensorboard_log=out)
+        if args.explore:  # a trained policy's noise is ~0.06: too little to find e.g. a lift release in place of a slide (12-13)
+            model.policy.log_std.data.fill_(-0.7)
     else:
         model = PPO("MlpPolicy", venv, n_steps=1024, batch_size=4096, n_epochs=5, learning_rate=3e-4, gamma=0.99,
                     policy_kwargs=dict(net_arch=[256, 256]), device="cpu", verbose=1, tensorboard_log=out)

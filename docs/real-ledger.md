@@ -1216,6 +1216,8 @@ loops; for a puck on the far side it steers toward it.
 First shot: puck at readout y ~ -5 mm, `--marker`, current policy: tests a centred pull and the slide release with
 the real jaw. Then the retrained policy.
 
+**The puck task continues in `puck-ledger.md`** (Session 23 on, from 2026-12-11).
+
 ## To do (Yusuf), from 2026-11-25
 
 Teammate (Omar) runs the failure-guided loop (conditions A/B/C) in parallel; compare results later.
