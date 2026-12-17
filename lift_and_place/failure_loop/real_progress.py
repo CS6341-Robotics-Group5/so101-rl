@@ -170,50 +170,11 @@ EARLY = (5, 38)                   # place attempts Oct 15-28, 5 placed (real-led
 FULL_FIX = "20261207-171633"      # shoulder-pan fix verified (real-ledger 12-07): C-r2 attempts after it
 
 
-def loop_iterations(rows):
-    """sim2real2sim_iterations.png (also slide 9 of the final deck): real-arm success rate per iteration of the failure
-    loop, observed counts with 95 % Wilson intervals. Iteration 3 is policy-C-r2, which only ever ran with the jaw tip
-    re-measured on Dec 3 (policy-slow placed 5 of 7 once that fix was complete), so its step isn't retraining alone. Iteration 4 is the calibration fix's own day (Dec 7); the demo
-    session after it (Dec 8-10, pan horn and camera had moved) is printed on the chart as a note."""
-    stages = [("First policies", "Oct 15-28", *EARLY),
-              ("+ gripper check", "Nov 25-Dec 3", *tally(rows, "policy-slow")),
-              ("+ retrained, jaw-tip fix", "Dec 3-7", *tally(rows, "policy-C-r2", lambda r: r["folder"] <= FULL_FIX)),
-              ("+ calibration fix", "Dec 7", *tally(rows, "policy-C-r2", lambda r: FULL_FIX < r["folder"] < "20261208"))]
-    demo = tally(rows, "policy-C-r2", lambda r: r["folder"] >= "20261208")
-    teal, xs = POLICIES[1][2], list(range(len(stages)))
-    rates = [100 * s / n for _, _, s, n in stages]
-    bounds = [[100 * b for b in wilson(s, n)] for _, _, s, n in stages]
-    fig, ax = plt.subplots(figsize=(8.64, 4.875))                   # slide 9's picture frame, 1:1
-    ax.errorbar(xs, rates, yerr=[[y - lo for y, (lo, _) in zip(rates, bounds)], [hi - y for y, (_, hi) in zip(rates, bounds)]],
-                fmt="none", ecolor=teal, elinewidth=1.6, capsize=6, capthick=1.6, alpha=0.55, zorder=2)
-    ax.plot(xs, rates, color=teal, lw=3.5, marker="o", ms=11, mec="white", mew=1.5, zorder=3)
-    for x, y, (_, _, s, n) in zip(xs, rates, stages):
-        ax.text(x + 0.08, y - 1.5, f"{y:.0f}%", fontsize=16, fontweight="bold", color=TEXT, ha="left", va="top")
-        ax.text(x + 0.08, y - 9, f"{s} of {n}", fontsize=10.5, color=TEXT2, ha="left", va="top")
-    ax.text(xs[-1] + 0.5, 4, f"Demo session after this, Dec 8-10: {demo[0]} of {demo[1]} placed\n"
-            "(the pan horn and the camera had moved again)", fontsize=10.5, color=TEXT, ha="right", va="bottom", linespacing=1.4)
-    ax.set_xticks(xs, [f"Iteration {i}\n{name}\n{when}" for i, (name, when, _, _) in enumerate(stages, 1)])
-    ax.set_xlim(-0.35, len(stages) - 0.45)
-    ax.set_ylim(0, 100)
-    ax.set_yticks([0, 25, 50, 75, 100])
-    ax.set_ylabel("Real-arm success rate (%)", fontsize=11.5)
-    ax.yaxis.grid(True, color=GRID, lw=1)
-    ax.set_axisbelow(True)
-    ax.spines["left"].set_visible(False)
-    ax.tick_params(length=0, labelsize=10.5)
-    fig.text(0.02, 0.975, "Real-arm success rate over the Sim2Real2Sim loop", fontsize=16, fontweight="bold", va="top")
-    fig.text(0.02, 0.025, "First completed attempts, observed counts; bars are 95% Wilson intervals. Different days and "
-             "scenes, not a paired test.", fontsize=9, color=TEXT2)
-    fig.subplots_adjust(left=0.085, right=0.985, top=0.88, bottom=0.24)
-    fig.savefig(os.path.join(OUT, "sim2real2sim_iterations.png"), dpi=200)
-
-
 def main():
     rows = attempts()
     os.makedirs(OUT, exist_ok=True)
     simple(rows)
     loop_rounds(rows)
-    loop_iterations(rows)
     fig = plt.figure(figsize=(13, 5.8))
     grid = fig.add_gridspec(2, 2, width_ratios=[3.2, 1.25], height_ratios=[4, 1.05], hspace=0.08, wspace=0.16)
     ax, strip, bars = fig.add_subplot(grid[0, 0]), None, fig.add_subplot(grid[:, 1])

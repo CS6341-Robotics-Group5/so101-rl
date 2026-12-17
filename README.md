@@ -10,7 +10,7 @@ retrain on scenes like it; if sim places it, the arm's own error caused it, and 
 
 ## Results (through 2026-12-10)
 
-![Real-arm success rate per loop iteration: 13 %, 26 %, 54 %, then 75 % on 12-07; 4 of 12 in the demo session after it](lift_and_place/failure_loop/results/figs/sim2real2sim_iterations.png)
+![Real-arm success rate per loop iteration: 13 %, 26 %, 54 %, then 75 % on 12-07; 4 of 12 in the demo session after it](lift_and_place/failure_loop/results/figs/paper/real_arm.png)
 
 **Real arm**, vials placed on the first try. Skipped attempts, hardware stops and retries are left out.
 
@@ -53,7 +53,7 @@ Where the numbers come from:
 - Every failure, its cause and its fix: [failures_and_fixes.md](lift_and_place/failure_loop/results/failures_and_fixes.md)
 - Every lab session: [docs/real-ledger.md](docs/real-ledger.md)
 - Raw logs of every attempt: `lift_and_place/real_runs/` (videos are not in git)
-- Charts: `lift_and_place/failure_loop/results/figs/`
+- Charts: `lift_and_place/failure_loop/results/figs/` (the report's and slides' figures are in `paper/`)
 
 ## Try it without a robot
 
@@ -79,9 +79,10 @@ Works on macOS, Linux and Windows, on the CPU.
    cd lift_and_place
    uv run python real_place.py --sim --episodes 3 --policy policy-C-r2     # 2 of 3 placed on our laptop
    ```
-5. Rebuild the real-arm charts and totals above from the raw logs:
+5. Rebuild the real-arm totals and the report's figures from the raw logs:
    ```bash
    uv run python failure_loop/real_progress.py
+   uv run python failure_loop/paper_figures.py
    ```
 
 To look at the scene in 3D, run `uv run python view.py` from the repo root. To read the code, start with `so101/` in this

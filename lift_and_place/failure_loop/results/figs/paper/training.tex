@@ -1,0 +1,19 @@
+% How the policy is trained (robust_bc.py): the scripted expert's demonstrations, and what the network sees and outputs.
+\documentclass[tikz,border=1pt]{standalone}
+\input{style.tex}
+\begin{document}
+\begin{tikzpicture}
+\node[box=sim, minimum width=2.15cm] (scene)  at (0, 0)      {\strut Random\\\strut scenes};
+\node[box=sim, minimum width=2.15cm] (expert) at (3.05, 0)   {\strut Scripted\\\strut expert};
+\node[box=sim, minimum width=2.15cm] (demo)   at (6.1, 0)    {\strut Successful\\\strut demos};
+\node[box=real, minimum width=2.15cm, minimum height=1.25cm] (net) at (3.05, -2.75) {\strut Policy\\\strut network};
+\foreach \t [count=\i] in {Joint states, Jaw-tip position, Vial pose, Target hole, Clock}
+  \node[soft box=ink!35, minimum width=2.15cm, minimum height=0.42cm, inner sep=1.5pt] (in\i) at (0, {-1.65-0.55*(\i-1)}) {\strut\t};
+\node[soft box=ink!35, minimum width=2.15cm, minimum height=0.98cm] (out) at (6.1, -2.75) {Small joint\\moves, 60 Hz};
+\draw[flow] (scene) -- (expert);
+\draw[flow] (expert) -- node[note, above=0pt] {noise} (demo);
+\draw[flow] (demo.south) -- ++(0, -0.42) -| node[note, below=0.5pt, pos=0.25] {imitate} (net.north);
+\foreach \i in {1,...,5} \draw[flow, line width=0.7pt, draw=ink!45, -{Stealth[length=4pt,width=3.6pt]}, shorten >=1pt, rounded corners=0pt] (in\i.east) -- ($(net.west)+(0,{0.36-0.18*(\i-1)})$);
+\draw[flow] (net) -- (out);
+\end{tikzpicture}
+\end{document}

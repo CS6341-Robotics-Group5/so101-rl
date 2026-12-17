@@ -1,0 +1,18 @@
+% Shared look of the two block diagrams (loop.tex, training.tex); the plots' colours are in paper_figures.py
+\usepackage[scaled=0.92]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage[T1]{fontenc}
+\usetikzlibrary{arrows.meta,shapes.geometric,calc,fit,backgrounds}
+\definecolor{real}{HTML}{E4701D}     % orange: the real arm
+\definecolor{sim}{HTML}{2B6CB0}      % blue: simulation
+\definecolor{ink}{HTML}{222222}
+\definecolor{soft}{HTML}{5F6670}
+\tikzset{
+  box/.style={rectangle, rounded corners=3.5pt, fill=#1, text=white, align=center, inner sep=3pt,
+              minimum width=2.35cm, minimum height=0.98cm, font=\fontsize{8.4}{8.6}\selectfont\bfseries},
+  soft box/.style={rectangle, rounded corners=3.5pt, fill=white, draw=#1, line width=0.9pt, text=ink, align=center,
+              inner sep=3pt, font=\fontsize{7.6}{9}\selectfont},
+  flow/.style={-{Stealth[length=5.2pt,width=4.8pt]}, line width=1.1pt, draw=ink!80, rounded corners=3pt},
+  note/.style={font=\fontsize{7.4}{8.6}\selectfont, text=ink, align=center},
+  lane/.style={font=\fontsize{7.6}{8.6}\selectfont\bfseries, rotate=90},
+}

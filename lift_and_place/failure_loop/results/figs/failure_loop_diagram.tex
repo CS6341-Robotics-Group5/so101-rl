@@ -2,7 +2,7 @@
 % relabel.py, replay.py, loop.py, compare.py in sim).
 % Build:  pdflatex failure_loop_diagram.tex   -> failure_loop_diagram.pdf (vector, for the report)
 %         pdftoppm -r 300 -png -singlefile failure_loop_diagram.pdf failure_loop_diagram   (PNG, for slides)
-\documentclass[tikz,border=6pt]{standalone}
+\documentclass[tikz,border=1pt]{standalone}
 \usepackage{mathptmx}
 \usetikzlibrary{arrows.meta,shapes.geometric,calc,fit,backgrounds}
 
@@ -35,13 +35,13 @@
 \node[block, fill=simc]   (replay) at (4.6, -2.6) {\blk{REPLAY IN SIM}{same scene, same policy}};
 \node[decide]             (fails)  at (9.2, -2.6) {Fails in\\sim too?};
 \node[block, fill=trainc] (scenes) at (4.6, -5.2) {\blk{FAILURE SCENES}{variations + expert demos}};
-\node[block, fill=trainc] (train)  at (0, -5.2)   {\blk{RETRAIN}{behaviour cloning}};
+\node[block, fill=trainc] (train)  at (0, -5.2)   {\blk{RETRAIN}{behavior cloning}};
 
 % lanes
 \coordinate (top) at ($(fix.north)+(0, 1.05)$);          % room for the "next runs" path and its label
-\coordinate (right) at (fix.east |- fails);               % both lanes the same width
+\coordinate (right) at ($(fix.east |- fails)+(0.28,0)$);               % both lanes the same width
 \begin{scope}[on background layer]
-  \node[fit=(run)(fix)(top), fill=realbg, draw=black!35, rounded corners=8pt, inner xsep=12pt, inner ysep=8pt]
+  \node[fit=(run)(fix)(top)(right |- fix), fill=realbg, draw=black!35, rounded corners=8pt, inner xsep=12pt, inner ysep=8pt]
     (real) {};
   \node[fit=(replay)(fails)(train)(right), fill=simbg, draw=black!35, rounded corners=8pt, inner xsep=12pt,
         inner ysep=10pt] (sim) {};
@@ -51,9 +51,9 @@
 
 % the loop
 \draw[flow] (run) -- (log);
-\draw[flow] (log) -- node[lbl, right, pos=0.68] {failures} (replay);
+\draw[flow] (log) -- node[lbl, right=4pt, pos=0.385] {failures} (replay);
 \draw[flow] (replay) -- (fails);
-\draw[flow] (fails) -- node[lbl, right, pos=0.3] {no: sim gap} (fix);
+\draw[flow] (fails) -- node[lbl, right, pos=0.55] {no: sim gap} (fix);
 \draw[flow] (fails.south) |- node[lbl, pos=0.3, right] {yes: weakness\\or borderline} (scenes.east);
 \draw[flow] (scenes) -- (train);
 \draw[flow] (train) -- node[lbl, right, pos=0.45] {install if\\better in sim} (run);
