@@ -159,7 +159,7 @@ Rack and servo calibration unchanged since 10-27. Added `real_place.py --pause-r
 
 **Place totals:** 38 logged attempts, 5 placed (10-27/28: 16 attempts, 2 placed).
 
-**Next (home).** Camera check of the held tube before lowering: detect the upright tube's blue cap from above (as `detect_placed` does for a placed tube) and correct the tracker's in-hand offset, so the policy re-aims (sim-test with simulated detection first). Sim-replay each real failure to separate policy failures (kept for condition C) from sim-to-real-gap failures. Fix `loop.py` (base demos file, narrow vs wide judging) and the labeller. Then condition C. Extension idea: [mimicgen.md](2-mimicgen/mimicgen.md).
+**Next (home).** Camera check of the held tube before lowering: detect the upright tube's blue cap from above (as `detect_placed` does for a placed tube) and correct the tracker's in-hand offset, so the policy re-aims (sim-test with simulated detection first). Sim-replay each real failure to separate policy failures (kept for condition C) from sim-to-real-gap failures. Fix `loop.py` (base demos file, narrow vs wide judging) and the labeller. Then condition C. Extension idea: [mimicgen.md](https://github.com/CS6341-Robotics-Group5/so101-rl/blob/yusuf-full/docs/2-mimicgen/mimicgen.md).
 
 ## Session 8 · 2026-11-10 · new leader and follower arms, 30 teleoperated demos
 
@@ -245,7 +245,7 @@ The sim models every servo at 2.94 N m, the 12 V rating, so servo strength match
 luck: the tube tilted in the jaws on every other lift. Cause found in the logs: after a grasp, every later move
 re-commanded the jaw to its *measured* (stalled) position, so the squeeze stopped. Fixed (`arm.jaw_target`, tools
 version 2), not yet re-tested on the arm. Added `session.py` (guided run of all 10 spots per model, Ctrl-C labels:
-safety / loop / setup). Details: [side-llm-control/](side-llm-control/).
+safety / loop / setup). Details: [side-llm-control/ (branch yusuf-full)](https://github.com/CS6341-Robotics-Group5/so101-rl/tree/yusuf-full/docs/side-llm-control).
 
 **SmolVLA (lab GPU machine).** Fine-tune of `lerobot/smolvla_base` on the 30 demos started on GPU 1 of the lab
 machine (2× RTX 6000 Ada): 1.04 s/step at batch 64, 19.6 GB, 20k steps ≈ 5.8 h, checkpoints every 2,500 steps.
@@ -273,7 +273,7 @@ Each error alone, place-wide: arm servos 48 %, camera 32 %, calibration 28 %, ar
 **Retraining with randomization (overnight).** Place: residual RL (`lift_and_place/residual.py`), place-wide frozen,
 PPO learns a small correction, trained in that randomized sim with a strain penalty. Lift: lift-tracked fine-tuned
 with PPO in the same randomization (`lift/robust.py`, `train.py --task lift-robust`). Write-up and options:
-[1-real2sim2real/policies.html](1-real2sim2real/policies.html).
+`1-real2sim2real/policies.html` (not in git).
 
 **Next.** Replace the shoulder-lift servo (STS3215 C018, 12 V, 1:345); set ID 2; recalibrate that joint only;
 `real.py zero` and `touch`. Add servo-side limits on every connect (torque, current, acceleration, speed) and a
@@ -1756,6 +1756,40 @@ step at the top of the first rise: 0.06-0.36 s, the arm holds still meanwhile.
 
   s4 only ties C-r2 (best of 5, as on 12-04). All five new copies drop on tip_real (the real failure scenes with the
   tip error, no check): 7-9 % vs 24 %; with the check (how the arm runs) s4 is level. Not installed.
+
+## Lab · 2026-12-08 and 2026-12-10 · demo session: policy-C-r2 on the rack's tape, 4 of 12 placed
+
+*Written 2026-12-16 from the run logs (`real_runs/20261208-*`, `20261210-*`), `real_cal.json`'s `pan_note` and the
+commit messages 449fca2 / e68cb3f; Yusuf ran the sessions, so correct anything the logs don't show.*
+
+policy-C-r2, gripper check, plain vial, one attempt per command (`--retry`, session `demo`). First tries, with skipped
+previews, check-only runs and the guard stop left out:
+
+| Day | Placed | Failures |
+|---|---|---|
+| 12-08 | 0 of 1 | dropped |
+| 12-10 | 4 of 11 | 3 not in slot, 3 missed grasps, 1 dropped |
+| Both | **4 of 12** | One of the three retries placed (`141546` ep1) |
+
+- **The pan horn had gone back to its original tooth**, so 12-07's -12.2 deg offset was now wrong the other way. The release
+  check's sideways column jumped from -3.1..-3.7 cm (12-07, after the fix) to +1.7 on 12-08 and +1.4..+5.2 on 12-10, then
+  read -2.6..-4.9 from `122123` on, after the offset was set back to -0.1384 rad. Two failures fall in that window
+  (`20261208-154450`, `20261210-114453`). They count in every total; `real_progress.py` marks them as a calibration slip.
+- **A misread rack marker sent the vial target 7 m away** (`133721`): the arm swung until the servo guard stopped it (shoulder
+  pan 1.92 A, limit 1.8). Fix: the marker's height step is ignored if it moves a target more than 15 cm (`PLANE_MAX`).
+- **Shallow grasps.** The wall camera's angle had changed and the check read the tip's height slightly wrong. Stopgap:
+  `--check-dz-offset 0.8` in the wizard's demo. Drop it after the camera is re-aimed.
+- **The wizard has a Demo mode**: the placement guide (Ready / Not ready), a check-only option, a live picture of the sim
+  preview, and what the gripper check sees.
+- **Two failures are less certain:** `124237` and `145153` are "not in slot" because the camera found no cap near the slot and
+  the operator accepted that. On 12-07 the camera was wrong twice in this way. The videos (not in git) would settle it.
+
+**Totals now** (`failure_loop/real_progress.py`, charts redrawn): policy-slow 10 of 38 (26 %), policy-C-r2 **17 of 33 (52 %,
+95 % interval 35-67)**, Fisher p = 0.049. With calibration slips left out: 10 of 37 and 15 of 25 (p = 0.017). After the 12-07
+pan fix: 10 of 20 (12-07 alone: 6 of 8). These replace the 13 of 21 above. The paired test was never run, and these
+failures have not been replayed in sim. The iteration chart (`sim2real2sim_iterations.png`, also slide 9 of the final
+deck) keeps 13 -> 75 % with iteration 4 = 12-07 alone (5/38, 10/38, 7/13, 6/8), with 95 % intervals and this session's
+4 of 12 printed on it.
 
 ## To do (Yusuf), from 2026-11-25
 

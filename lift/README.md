@@ -10,7 +10,7 @@ is named after the first task (grasp and lift only); its policy `policy-tracked/
 | `real.py` | runs a policy on the real arm or on a MuJoCo stand-in: joint calibration, the 60 Hz loop, trial logs |
 | `vision.py` | C920 calibration and vial detection |
 | `tracked.py` | what the real arm knows about the vial (`VialTracker`), plus `TrackedLiftEnv` for training with that view |
-| `real_checks.py` | sim tests for the three files above: `uv run python real_checks.py` (expect fourteen `ok` lines; includes bad-policy tests of every safeguard and of `--dry-run`) |
+| `real_checks.py` | sim tests for the three files above: `uv run python real_checks.py` (13 of 15 pass once the motor calibration is copied into place, see "Using another laptop"; without it `check_audit_catches` fails too. The two that always fail are explained under "Known gaps". Includes bad-policy tests of every safeguard and of `--dry-run`) |
 | `real_cal.json` | this robot's joint conversion (LeRobot degrees → sim radians), from `real.py zero` + `real.py touch` |
 | `calibration/*.json` | backups of every arm's LeRobot motor calibration (see "Using another laptop") |
 | `wrist_camera.json` | wrist camera lens |
@@ -147,6 +147,11 @@ Then follow "Starting up". The port name will differ.
 
 ## Known gaps
 
+- **Two safety checks fail** (`check_bad_policies_lift` and `check_bad_policies_place`, since 2026-11-18): only for the fake
+  policy that always outputs -1. The policy loop itself stays in bounds. The failure is in the slow move back to PARK
+  afterwards: its raised swing starts from the pose that policy slams the arm into, and for 15 steps the elbow's target is up
+  to 0.47 rad ahead of the joint (limit 0.35). To fix it, limit the lead in `real.move` as the policy loop does, then test it
+  on the arm.
 - **Pressing gap:** on the real arm the joint readings say the tip goes 1.6–3 cm *below* the mat while grasping (the sim never goes below +0.4 cm). Printed links bend and the foam compresses under full servo force, which a rigid sim doesn't model. It grows with reach; far poses undershoot. Fix in training: randomized stiffness / compliance and a soft mat.
 - **Dynamics:** never randomized (friction, servo strength, backlash, delay).
 - **Gripper force:** LeRobot caps the real jaw at 50 % torque; the sim jaw's strength wasn't measured.

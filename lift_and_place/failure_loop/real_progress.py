@@ -9,8 +9,8 @@ Reads every real_runs/*/trials_v2.csv (or trials.csv) and keeps the real attempt
 - an outcome the policy is responsible for: skipped previews, hardware stops (crashed: power / USB), guard stops and
   stopped-early tests are left out.
 Attempts made while the arm's shoulder-pan calibration had slipped (real-ledger 2026-12-03 from 16:04, 2026-12-07
-15:39 to the full fix at 17:16) are counted, shaded, and also left out in the right panel's second pair of bars.
-Re-run after new sessions (the paired test included): everything is read from the logs.
+15:39 to the full fix at 17:16, 2026-12-08 to 2026-12-10 12:21) are counted, shaded, and also left out in the right
+panel's second pair of bars. Re-run after new sessions: everything is read from the logs.
 """
 import csv
 import glob
@@ -27,7 +27,8 @@ OUT = os.path.join(ROOT, "failure_loop", "results", "figs")
 POLICIES = [("policy-slow", "policy-slow (base)", "#6b6b6b", "--"),          # baseline: recedes, dashed
             ("policy-C-r2", "policy-C-r2 (failure-guided, round 2)", "#00b894", "-")]   # C's colour in plots.py
 LEFT_OUT = {"skipped", "crashed", "guard stop", "stopped early", ""}
-SLIPS = [("20261203-160400", "20261203-235959"), ("20261207-153942", "20261207-171633")]   # real-ledger, 12-03 / 12-07
+SLIPS = [("20261203-160400", "20261203-235959"), ("20261207-153942", "20261207-171633"),   # real-ledger, 12-03 / 12-07
+         ("20261208-154341", "20261210-122123")]   # the horn went back a tooth; pan offset undone before 122123 (12-10)
 TEXT, TEXT2, GRID, SLIP = "#191919", "#666666", "#e6e6e6", "#f3efe6"
 
 plt.rcParams.update({"font.size": 9, "axes.edgecolor": TEXT2, "axes.labelcolor": TEXT, "xtick.color": TEXT2,
@@ -105,8 +106,8 @@ def simple(rows, every=5):
     ax.tick_params(length=0, labelsize=11)
     fig.text(0.04, 0.95, "Real-arm success rate", fontsize=20, fontweight="bold", va="top")
     ax.legend(frameon=False, loc="lower left", bbox_to_anchor=(-0.02, 1.0), ncol=2, fontsize=11, handlelength=2.2)
-    fig.text(0.04, 0.02, "SO-101 vial pick-and-place, first tries. Different days and scenes; the paired test on the "
-             "same scenes comes next.", fontsize=8.5, color=TEXT2)
+    fig.text(0.04, 0.02, "SO-101 vial pick-and-place, first tries. Different days and scenes, not a paired test.",
+             fontsize=8.5, color=TEXT2)
     fig.subplots_adjust(left=0.1, right=0.97, top=0.76, bottom=0.18)
     fig.savefig(os.path.join(OUT, "real_arm_simple.png"), dpi=200)
 
@@ -132,7 +133,8 @@ def loop_rounds(rows):
     ax.plot([0, 2], real, color=teal, lw=3, marker="o", ms=9, mec="white", mew=1.5, label="Real arm", zorder=4)
     counts = [tally(rows, "policy-slow"), tally(rows, "policy-C-r2")]
     days = sorted({r["folder"][:8] for r in rows if r["policy"] == "policy-C-r2"})
-    when = " + ".join(f"{['Nov', 'Dec'][int(d[4:6]) - 11]} {int(d[6:])}" for d in days)
+    first, last = (f"{['Nov', 'Dec'][int(d[4:6]) - 11]} {int(d[6:])}" for d in (days[0], days[-1]))
+    when = f"{first} to {last}"
     for x, y, (s, n), note in ((0, real[0], counts[0], ""), (2, real[1], counts[1], f"\n({when})")):
         dy = -4 if x == 0 else 0                         # the base label goes under its point (the line rises right)
         ax.text(x + 0.06 * (x > 0), y + dy, f"{y:.0f}%", fontsize=13, fontweight="bold", color=TEXT,
@@ -169,38 +171,39 @@ FULL_FIX = "20261207-171633"      # shoulder-pan fix verified (real-ledger 12-07
 
 
 def loop_iterations(rows):
-    """sim2real2sim_iterations.png: real-arm success rate per iteration of the failure loop (attempts on the arm,
-    failures logged and replayed in sim, then a fix), with how many attempts failed. The groups don't overlap."""
+    """sim2real2sim_iterations.png (also slide 9 of the final deck): real-arm success rate per iteration of the failure
+    loop, observed counts with 95 % Wilson intervals. Iteration 4 is the calibration fix's own day (Dec 7); the demo
+    session after it (Dec 8-10, pan horn and camera had moved) is printed on the chart as a note."""
     stages = [("First policies", "Oct 15-28", *EARLY),
               ("+ gripper check", "Nov 25-Dec 3", *tally(rows, "policy-slow")),
               ("+ retrained (C-r2)", "Dec 3-7", *tally(rows, "policy-C-r2", lambda r: r["folder"] <= FULL_FIX)),
-              ("+ calibration fix", "Dec 7", *tally(rows, "policy-C-r2", lambda r: r["folder"] > FULL_FIX))]
-    teal = POLICIES[1][2]
-    xs = list(range(len(stages)))
-    ys = [100 * s / n for _, _, s, n in stages]
-    fig, ax = plt.subplots(figsize=(8, 4.8))
-    ax.plot(xs, ys, color=teal, lw=3, marker="o", ms=9, mec="white", mew=1.5, zorder=3)
-    for x, y in zip(xs, ys):                              # above-left: the line comes in from the lower left
-        ax.text(x - 0.07, y + 3, f"{y:.0f}%", fontsize=13, fontweight="bold", color=TEXT, ha="right", va="bottom")
-    ax.set_xticks(xs, [f"Iteration {i + 1}\n{name}\n{when}\n{n - s} of {n} failed"
-                       for i, (name, when, s, n) in enumerate(stages)], fontsize=9.5)
-    ax.set_xlim(-0.45, len(stages) - 0.6)
+              ("+ calibration fix", "Dec 7", *tally(rows, "policy-C-r2", lambda r: FULL_FIX < r["folder"] < "20261208"))]
+    demo = tally(rows, "policy-C-r2", lambda r: r["folder"] >= "20261208")
+    teal, xs = POLICIES[1][2], list(range(len(stages)))
+    rates = [100 * s / n for _, _, s, n in stages]
+    bounds = [[100 * b for b in wilson(s, n)] for _, _, s, n in stages]
+    fig, ax = plt.subplots(figsize=(8.64, 4.875))                   # slide 9's picture frame, 1:1
+    ax.errorbar(xs, rates, yerr=[[y - lo for y, (lo, _) in zip(rates, bounds)], [hi - y for y, (_, hi) in zip(rates, bounds)]],
+                fmt="none", ecolor=teal, elinewidth=1.6, capsize=6, capthick=1.6, alpha=0.55, zorder=2)
+    ax.plot(xs, rates, color=teal, lw=3.5, marker="o", ms=11, mec="white", mew=1.5, zorder=3)
+    for x, y, (_, _, s, n) in zip(xs, rates, stages):
+        ax.text(x + 0.08, y - 1.5, f"{y:.0f}%", fontsize=16, fontweight="bold", color=TEXT, ha="left", va="top")
+        ax.text(x + 0.08, y - 9, f"{s} of {n}", fontsize=10.5, color=TEXT2, ha="left", va="top")
+    ax.text(xs[-1] + 0.5, 4, f"Demo session after this, Dec 8-10: {demo[0]} of {demo[1]} placed\n"
+            "(the pan horn and the camera had moved again)", fontsize=10.5, color=TEXT, ha="right", va="bottom", linespacing=1.4)
+    ax.set_xticks(xs, [f"Iteration {i}\n{name}\n{when}" for i, (name, when, _, _) in enumerate(stages, 1)])
+    ax.set_xlim(-0.35, len(stages) - 0.45)
     ax.set_ylim(0, 100)
     ax.set_yticks([0, 25, 50, 75, 100])
-    ax.set_ylabel("Real-arm success rate (%)", fontsize=12)
+    ax.set_ylabel("Real-arm success rate (%)", fontsize=11.5)
     ax.yaxis.grid(True, color=GRID, lw=1)
     ax.set_axisbelow(True)
     ax.spines["left"].set_visible(False)
-    ax.tick_params(length=0, labelsize=11)
-    ax.tick_params(axis="x", labelsize=9.5)
-    fig.text(0.04, 0.96, "Sim2Real2Sim loop on the real arm", fontsize=18, fontweight="bold", va="top")
-    fig.text(0.04, 0.885, "Each iteration: run on the arm, log the failures, replay them in sim to find the cause, "
-             "fix it", fontsize=10, color=TEXT2, va="top")
-    fig.text(0.04, 0.015, "Fixes: gripper check (measures the arm's tip error), retraining on the logged failures "
-             "(policy-C-r2), shoulder-pan calibration. Different days and\nscenes, not a paired test; iteration 4 is 8 "
-             "attempts. Retraining rounds after round 2 scored no better in sim and were not put on the arm.",
-             fontsize=7.5, color=TEXT2)
-    fig.subplots_adjust(left=0.1, right=0.97, top=0.8, bottom=0.27)
+    ax.tick_params(length=0, labelsize=10.5)
+    fig.text(0.02, 0.975, "Real-arm success rate over the Sim2Real2Sim loop", fontsize=16, fontweight="bold", va="top")
+    fig.text(0.02, 0.025, "First completed attempts, observed counts; bars are 95% Wilson intervals. Different days and "
+             "scenes, not a paired test.", fontsize=9, color=TEXT2)
+    fig.subplots_adjust(left=0.085, right=0.985, top=0.88, bottom=0.24)
     fig.savefig(os.path.join(OUT, "sim2real2sim_iterations.png"), dpi=200)
 
 
@@ -305,7 +308,7 @@ def main():
              "(trained on random sim scenes). policy-C-r2: round 2 of the failure-guided Sim2Real2Sim loop (condition C, "
              "retrained on sim variations of 20 logged real-arm failures).\nNot a paired comparison: different days and "
              f"scenes, and the setup improved over time (days both ran, policy-slow vs C-r2: {same_day}). "
-             "The paired test on the same scenes settles it.",
+             "A paired test on the same scenes was not run.",
              fontsize=7.5, color=TEXT2)
     fig.text(0.01, 0.975, "SO-101 vial pick-and-place on the real arm: the failure-guided policy vs the base policy",
              fontsize=12, fontweight="bold", va="top")

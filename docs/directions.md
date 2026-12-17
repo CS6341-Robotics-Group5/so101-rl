@@ -1,5 +1,7 @@
 # Project directions (discussed 2026-12-02)
 
+> Planning notes, kept as written. The results since then are in the [main README](../README.md).
+
 Deadlines: presentation in ~1 week (one task working is enough), final report in ~2 weeks.
 
 ## Where things stand

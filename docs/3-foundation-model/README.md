@@ -6,7 +6,13 @@ fails.
 **Arm names (from 2026-11-17):** follower 1 = `lab_follower` ("old follower" below), follower 2 = `lab_follower2`
 ("new follower"); leader 2 = `lab_leader`; leader 1 arrived 2026-11-17 and pairs with follower 1.
 
-## Status (2026-11-13)
+The datasets and models named here are private on Hugging Face (`yfshaikh/...`), so the commands need access to them.
+
+**Latest:** `smolvla_place_f1` placed 2 of 2 on follower 1 (2026-11-19). The gripper and wrist camera changed on 12-01, so 30 new
+demos were recorded (`yfshaikh/so101_place_v2`) and a model was trained on them; as of 12-03 it had not been tested on the arm
+([real-ledger.md](../real-ledger.md), sessions 19 and 20).
+
+## Status (2026-11-13, updated 11-19)
 
 | Step | State |
 |---|---|

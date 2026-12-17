@@ -1,114 +1,155 @@
-# SO-101 pick-and-place: sim-to-real
+# SO-101 pick-and-place: failure-guided Sim2Real2Sim
 
-Pick a lying vial up and stand it in a rack with an SO-101 arm. Background: `docs/project-context.md`.
-Everything older (lift-only PPO, retired policies, side experiments) is on the branch `yusuf-full`.
+CS 6341 Robotics, Group 5, UT Dallas: Joshua Purushothaman, Nazia Shehnaz Joynab, Hammad Omar, Yusuf Shaikh.
 
-## Two policies, one task
+An SO-101 arm picks a lying vial up and stands it in a rack. The policy is trained in simulation (MuJoCo) and run on
+the real arm. Every real failure is logged and replayed in sim, which sorts it: if the policy also fails in sim, we
+retrain on scenes like it; if sim places it, the arm's own error caused it, and we fix the calibration or perception.
 
-| | SmolVLA (foundation model) | `policy-slow` (trained in sim) |
+![The failure-guided Sim2Real2Sim loop](lift_and_place/failure_loop/results/figs/failure_loop_diagram.png)
+
+## Results (through 2026-12-10)
+
+![Real-arm success rate per loop iteration: 13 %, 26 %, 54 %, then 75 % on 12-07; 4 of 12 in the demo session after it](lift_and_place/failure_loop/results/figs/sim2real2sim_iterations.png)
+
+**Real arm**, vials placed on the first try. Skipped attempts, hardware stops and retries are left out.
+
+| Period | Policy and setup | Placed |
 |---|---|---|
-| What | Vision-language-action model fine-tuned on 50 teleop demos | Behaviour clone of a scripted expert in MuJoCo (37 numbers in, joint targets out) |
-| Real arm (follower 1) | **2/2 placed** (2026-11-19) | **4 placed** on 2026-11-22 with the taught slot; 0/5 that afternoon with the rack look (fixes since: see below) |
-| Needs | the cameras and arm exactly as in the demos | camera + joint calibration (`lift/camera.json`, `lift/real_cal.json`) |
-| Improve it with | more demos where it fails | RL / Fail2Sim in sim: `lift_and_place/failure_loop/` |
-| Start here | [docs/3-foundation-model/README.md](docs/3-foundation-model/README.md) | this README, then `lift_and_place/policy-slow/README.md` |
+| 10-15 to 10-28 | First place policies, hand calibration | 5 of 38 (13 %) |
+| 11-25 to 12-03 | `policy-slow` (base) + gripper check | 10 of 38 (26 %) |
+| 12-03 to 12-10 | `policy-C-r2` (failure-guided) + gripper check | 17 of 33 (52 %) |
 
-## Handover: where policy-slow stands (2026-11-23)
+- `policy-C-r2` day by day: 5 of 9 on 12-03, 8 of 12 on 12-07 (6 of 8 after a calibration fix), and 4 of 12 in the
+  demo session on 12-08 and 12-10, when the shoulder-pan horn had moved again and the camera angle had changed.
+- By loop iteration (the chart above): 5 of 38, 10 of 38, 7 of 13, then 6 of 8 on 12-07 (13 % to 75 %). The table
+  groups the same attempts by policy and adds the 12-08 and 12-10 demo session.
+- The two policies ran on different days and scenes, so this is not a paired test (Fisher p = 0.049). On 12-03, the one
+  day both ran, they were level: 5 of 10 and 5 of 9.
+- **In sim, retraining on real failures (C) did not beat extra random scenes (A) or sim failures (B).** With 5 trained
+  copies per condition, all three are equal within the copy-to-copy spread.
+- Most real failures (44 of 66 by 12-07) are sim gaps: the policy places those scenes in sim. The gains on the arm came
+  mainly from measuring and correcting the arm's error.
+- A side comparison, SmolVLA fine-tuned on 50 teleop demos, placed 2 of 2 (2026-11-19).
 
-**Works on the real arm**
-- Grasp, lift, carry, upright, release into the slot: 4 placements on 2026-11-22 with the slot taught by hand.
-- Rack found by the wrist camera from its marker (id 1, 4 cm, over slot 3), no teaching: 0.3 / −0.8 cm vs the hand teach.
-- Vial found by the wall camera (its cap markers, else the most vial-like blob on the mat), refined by one wrist look.
-- The browser wizard (below) runs all of it, with a check of what was found before the arm grabs.
+Where the numbers come from:
+- Every failure, its cause and its fix: [failures_and_fixes.md](lift_and_place/failure_loop/results/failures_and_fixes.md)
+- Every lab session: [docs/real-ledger.md](docs/real-ledger.md)
+- Raw logs of every attempt: `lift_and_place/real_runs/` (videos are not in git)
+- Charts: `lift_and_place/failure_loop/results/figs/`
 
-**Fixed but not yet tried on the arm**
-- The jaw creeping open while holding (`HELD_JAW_SHIFT` in `real_place.py`): the likely cause of the afternoon's slips.
-- The wall camera's vial detector on live runs (checked on that day's saved frames only).
+## Try it without a robot
 
-**Known problems**
-- **The grasp aim is off 1–3 cm, and by a different amount on each part of the mat.** The cheap servos and hand
-  calibration put the jaws away from where the joint angles say. `--tip-dz` / `--vial-shift` (defaults
-  `2 -1` / `-2 1` cm) were tuned with the vial on the robot's right; with it on the robot's left, grasps missed. Tune per area,
-  or better, replace them with a measurement (next steps).
-- The rack marker has no white margin and is missed when the view cuts it: reprint it with ~1 cm white around.
-- The wall camera can't always tell the cap end: set the cap direction in the wizard.
-- The moving jaw was re-seated 66° off; the software offset leaves only ~0.6 rad of opening. Re-seat it a few teeth.
+Works on macOS, Linux and Windows, on the CPU.
 
-**Next steps, most valuable first**
-1. Lab: runs with the vial on both halves of the mat, to test the jaw fix and see how the aim error varies.
-2. Measure the aim error instead of tuning it: a last wrist look just before the grasp and the release, with the jaws
-   and the vial (or the slot) in one image, corrected by their offset.
-3. Or have the wall camera measure the arm itself: marker shells on each link
-   ([FidEx](https://github.com/cameronosmith/FiducialExoskeletons), designed for the SO-100; fit on our arm unverified).
+1. Install git and [uv](https://docs.astral.sh/uv/getting-started/installation/):
+   `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS / Linux) or
+   `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows).
+2. Get the code and install everything into `.venv`, with the exact versions in `uv.lock`:
+   ```bash
+   git clone -b robot-board https://github.com/CS6341-Robotics-Group5/so101-rl.git
+   cd so101-rl
+   uv sync
+   ```
+3. Check the install. Each check prints an "ok" line:
+   ```bash
+   uv run python -m so101.checks           # four "ok"
+   uv run python -m so101.lift_checks      # seven "ok"
+   uv run python -m so101.place_checks     # eight "ok" (~30 s)
+   ```
+4. Run the policy from the real arm on a simulated arm, through the same control loop:
+   ```bash
+   cd lift_and_place
+   uv run python real_place.py --sim --episodes 3 --policy policy-C-r2     # 2 of 3 placed on our laptop
+   ```
+5. Rebuild the real-arm charts and totals above from the raw logs:
+   ```bash
+   uv run python failure_loop/real_progress.py
+   ```
 
-Every session's details, failures and fixes: [docs/real-ledger.md](docs/real-ledger.md) (Sessions 14–15 for the latest).
+To look at the scene in 3D, run `uv run python view.py` from the repo root. To read the code, start with `so101/` in this
+order: `scene.py`, `env.py`, `lift.py`, `place.py`, `imitate.py`.
+
+## Policies
+
+| Policy | What it is | Real arm |
+|---|---|---|
+| `lift_and_place/policy-slow/` | Base: behaviour clone of a scripted expert on random sim scenes | 10 of 38 with the gripper check |
+| `lift_and_place/policy-C-r2/` | Round 2 of the loop: the base recipe plus 1500 demo scenes, half of them around 20 real failures. **The one to run.** | 17 of 33 |
+| `lift_and_place/policy-cont/` | Trained for a live camera correction during the motion | Not run |
+| SmolVLA | Vision-language-action model fine-tuned on teleop demos: [docs/3-foundation-model/README.md](docs/3-foundation-model/README.md). The model and data are private on Hugging Face | 2 of 2 |
+| `lift/policy-tracked/` | Earlier grasp-and-lift policy (PPO), still used by `lift/real.py` | See the ledger, sessions 1 to 4 |
+
+The place policies get 37 numbers (joint angles, the vial's and slot's positions, and so on) and output joint targets.
+The network ignores the 6 that repeat its last action, so it uses 31. They never see images.
+
+## Run it on the arm
+
+- **Mac:** [lift_and_place/DEMO_MAC.md](lift_and_place/DEMO_MAC.md)
+- **Windows:** [lift_and_place/DEMO_DAY_WINDOWS.md](lift_and_place/DEMO_DAY_WINDOWS.md)
+- **In the browser:** `cd lift_and_place && uv run python wizard.py` opens http://127.0.0.1:8765; pick
+  **Demo (policy-C-r2)**. It shows where to put the rack and vial, runs the attempt in sim first, and waits for Enter
+  before the arm moves.
+
+Arm and camera calibration: [lift/README.md](lift/README.md). Arms: follower 1 = `lab_follower` with leader 1
+(`lab_leader1`); follower 2 = `lab_follower2` with `lab_leader`. Their LeRobot calibration backups are in
+`lift/calibration/`.
+
+## Make the policies
+
+**Base policy** (behaviour cloning, CPU only): record the scripted pick-and-place, copy it into a network, and keep the
+best of a few seeds on validation scenes (seeds 20000+), never on the test scenes. On a Mac, put `caffeinate -i` in
+front of long commands to keep it awake.
+```bash
+cd lift_and_place
+uv run python robust_bc.py collect --demos 5000        # ~3600 kept -> demos/place_slow.npz (~1 h)
+uv run python robust_bc.py train --seed 0              # copy + score; repeat for seeds 1-2
+uv run python robust_bc.py video policy-slow --scene 0 # film the script and the copy
+```
+PPO fine-tuning after the copy made it worse every time (80 % → 46 %), so it isn't used.
+
+**One round of the loop**, from logged attempts to a retrained copy (needs `demos/place_slow.npz` from above):
+```bash
+cd lift_and_place
+uv run python failure_loop/relabel.py "real_runs/20261207-*" --write     # label each logged attempt
+uv run python failure_loop/replay.py "real_runs/20261207-*"              # replay them in sim
+uv run python failure_loop/loop.py real_runs/20261207-* --include-borderline --mix 0.5    # retrain (condition C)
+uv run python failure_loop/compare.py                                    # score the policies on the same scenes
+```
+`failure_loop/run_abc.ps1` runs conditions A, B and C in one go on Windows. Training runs up to 2026-11-16 are in
+[place-ledger.md](docs/1-real2sim2real/place-ledger.md); the later rounds of the loop are in the real ledger.
+
+**On a Linux lab machine:** MuJoCo runs on the CPU, so set `--workers` to the number of cores (`nproc`). Headless video
+needs `sudo apt install libegl1` and `export MUJOCO_GL=egl`. Run long jobs inside `tmux`.
 
 ## Folders
 
 | Folder | What |
 |---|---|
 | `so101/`, `assets/` | The sim: MuJoCo scene, arm model, `PlaceEnv`, the scripted expert, behaviour cloning |
-| `lift_and_place/` | `policy-slow/`, `robust_bc.py` (make it), `tracked_place.py` (sim with the real arm's view), `real_place.py` (run it on the arm), `failure_loop/` (real failures → sim scenes → retrain), `real_runs/` (every real attempt) |
-| `lift/` | Real-arm and camera code both use: `real.py` (connection, calibration, 60 Hz loop), `vision.py` (cameras, ArUco), plus every calibration file. Setup and calibration steps: [lift/README.md](lift/README.md) |
-| `smolvla/` | SmolVLA training script |
-| `docs/` | Project context, workspace measurements, lab ledger, the place training ledger |
+| `lift_and_place/` | The task: policies, `real_place.py` (runs a policy on the arm or in sim), `wizard.py`, `failure_loop/` (failures → sim scenes → retrain), `real_runs/` (every real attempt) |
+| `lift/` | Real-arm and camera code both tasks use: `real.py`, `vision.py`, and every calibration file |
+| `smolvla/` | SmolVLA training script and recording guide |
+| `hardware/print_kit/` | 3D-print files: marker board, Tower of Hanoi |
+| `puck/` | One camera-pose file; the sling-puck side task is on the branch `push-t-puck` |
+| `docs/` | Project context, ledgers, workspace measurements. Index: [docs/README.md](docs/README.md) |
+| `annotated-Project_Proposal_Group5.pdf` | The submitted proposal, annotated |
 
-Arms: follower 1 = `lab_follower` + leader 1 (`lab_leader1`); follower 2 = `lab_follower2` + `lab_leader`.
-LeRobot calibration backups for all four are in `lift/calibration/`.
+Other branches: `yusuf-full` has all older work (lift-only PPO, retired policies, side experiments); `push-t-puck` has the
+sling-puck side task.
 
-## Setup (macOS / Linux / Windows)
-1. Install git and uv (https://docs.astral.sh/uv/getting-started/installation/):
-   `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS / Linux) or
-   `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows).
-2. Get the code and install everything (Python 3.11+, MuJoCo, PyTorch, SB3) into `.venv`, with the exact versions in `uv.lock`:
-   ```bash
-   git clone <repo-url> so101-rl && cd so101-rl
-   uv sync
-   ```
-3. Check the install (each prints "ok" lines; the place checks take ~30 s):
-   ```bash
-   uv run python -m so101.checks           # four "ok"
-   uv run python -m so101.lift_checks      # seven "ok"
-   uv run python -m so101.place_checks     # eight "ok"
-   ```
-4. Read `so101/` in this order: `scene.py`, `env.py`, `lift.py`, `place.py`, `imitate.py`.
+## Known problems
 
-## Making the policies
+- **The arm's calibration moves.** The shoulder-pan horn has slipped about a tooth more than once, twice after a power
+  cut during a run. Do the calibration check at the start of every session.
+- **The grip is near the cap**, so the vial can hang low and hit the rack. Fixing it needs new demos and a retrained policy.
+- **Wall-camera angle since 12-10:** the gripper check reads the height slightly wrong. The wizard's demo adds
+  `--check-dz-offset 0.8` to make up for it; drop that after re-aiming the camera.
+- **Two safety checks in `lift/real_checks.py` fail** on one deliberately bad policy: see "Known gaps" in
+  [lift/README.md](lift/README.md).
 
-**Place** (`lift_and_place/`, behaviour cloning, CPU only): record the hand-written pick-and-place at its own speed, copy it into a network, keep the best of a few seeds on validation scenes (seeds 20000+), never on the test scenes. This is how `policy-slow/` was made:
-```bash
-cd lift_and_place
-caffeinate -i uv run python robust_bc.py collect --demos 5000        # ~3600 kept -> demos/place_slow.npz (~1 h)
-uv run python robust_bc.py train --seed 0                            # copy + score; repeat for seeds 1-2
-uv run python robust_bc.py video policy-slow --scene 0               # film the script and the copy
-```
-No RL after the copy: every PPO fine-tune of a copy made it worse (80 % → 46 %). To improve the policy from its failures, use `lift_and_place/failure_loop/` (the project's experiment). Record every run in `docs/1-real2sim2real/place-ledger.md`.
+## Rules for changing the code
 
-**Run policy-slow on the real arm: use the wizard** (follower 1; arm and joint calibration as in
-[lift/README.md](lift/README.md)):
-```bash
-cd lift_and_place && uv run python wizard.py        # opens http://127.0.0.1:8765
-```
-1. **Set up:** tick the checklist (arm powered, wall camera = 0, wrist camera = 1, rack marker id 1 over slot 3, vial
-   with its cap markers on the mat). Both cameras show live; if the yellow mat outline is off the mat, use
-   **Calibrate the wall camera** (drag 4 dots onto the mat corners, Solve, Save).
-2. **Choose:** **Run the policy** and set the **cap direction** (the camera can't always tell which end is the cap).
-3. **Run:** answer the big question box (Enter / y / n / s). The arm looks at the rack and the vial with the wrist
-   camera, a sim preview runs, then it shows what it found and waits for Enter before grabbing.
-
-The same as a command (what the wizard builds): `uv run python real_place.py --port /dev/tty.usbmodem5A7A0563651
---camera 0 --vial-look --rack-look --wrist-vial --cap 0`. Every real attempt is logged to `real_runs/<time>/`; `--sim
---episodes 20` runs the same loop on a sim arm. What each piece does and why: the docstrings in `real_place.py`.
-
-### Long runs on the lab machine (Linux)
-The physics (MuJoCo) runs on the CPU, one process per worker, and that is most of the time; set `--workers` / `--envs` to the number of cores (`nproc`). Headless video needs `sudo apt install libegl1` and `export MUJOCO_GL=egl`.
-```bash
-tmux new -s train                       # a session that keeps running after you disconnect
-uv run python robust_bc.py collect --demos 5000 --workers $(nproc)
-```
-- Detach (it keeps running): **Ctrl+b**, then **d**. Come back: `tmux attach -t train`.
-
-## Rules
-- `so101/*.py` are plain modules: edit them directly. (They were first written from notebooks, removed 2026-11-13; see git history.)
 - `assets/so101/scene_lightbox.xml` is generated by `scene.save_scene()`. Don't edit it by hand.
-- Interactive 3D view: `uv run python view.py` (repo root)
+- `docs/` is in `.gitignore`, so add a new document with `git add -f`.
+- After a lab session, add an entry to `docs/real-ledger.md` and commit the new `real_runs/` folders.

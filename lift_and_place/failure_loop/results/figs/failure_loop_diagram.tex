@@ -1,0 +1,63 @@
+% Block diagram of the failure-guided Sim2Real2Sim loop, as built (real_place.py on the arm; failure_loop/
+% relabel.py, replay.py, loop.py, compare.py in sim).
+% Build:  pdflatex failure_loop_diagram.tex   -> failure_loop_diagram.pdf (vector, for the report)
+%         pdftoppm -r 300 -png -singlefile failure_loop_diagram.pdf failure_loop_diagram   (PNG, for slides)
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{mathptmx}
+\usetikzlibrary{arrows.meta,shapes.geometric,calc,fit,backgrounds}
+
+\definecolor{runc}{HTML}{5CD35C}     % green: on the arm
+\definecolor{logc}{HTML}{FFC21A}     % yellow: failure detected
+\definecolor{simc}{HTML}{86B8EC}     % blue: replay in sim
+\definecolor{gapc}{HTML}{FF8F8F}     % red: sim gap, fix the arm
+\definecolor{trainc}{HTML}{D57FD8}   % purple: training
+\definecolor{realbg}{HTML}{EAF6EA}
+\definecolor{simbg}{HTML}{DDEEFA}
+\definecolor{lab}{HTML}{1F5FAD}
+\definecolor{redl}{HTML}{E0302A}
+
+\begin{document}
+\begin{tikzpicture}[
+    block/.style={rectangle, rounded corners=7pt, draw=black, line width=1.3pt, minimum width=3.4cm,
+                  minimum height=1.35cm, align=center, inner sep=4pt},
+    decide/.style={diamond, aspect=1.55, draw=black, line width=1.3pt, fill=white, align=center, inner sep=0pt,
+                   minimum width=2.9cm, font=\large\bfseries},
+    flow/.style={-{Stealth[length=8pt,width=7pt]}, line width=1.3pt},
+    lbl/.style={text=lab, font=\normalsize, align=center},
+    lane/.style={font=\large\bfseries, rotate=90},
+]
+\newcommand{\blk}[2]{{\large\bfseries #1}\\[1pt]{\itshape #2}}
+
+% blocks
+\node[block, fill=runc]   (run)    at (0, 0)      {\blk{RUN ON ARM}{policy on the SO-101}};
+\node[block, fill=logc]   (log)    at (4.6, 0)    {\blk{DETECT \& LOG}{outcome + scene}};
+\node[block, fill=gapc]   (fix)    at (9.2, 0)    {\blk{FIX THE ARM}{calibration, perception}};
+\node[block, fill=simc]   (replay) at (4.6, -2.6) {\blk{REPLAY IN SIM}{same scene, same policy}};
+\node[decide]             (fails)  at (9.2, -2.6) {Fails in\\sim too?};
+\node[block, fill=trainc] (scenes) at (4.6, -5.2) {\blk{FAILURE SCENES}{variations + expert demos}};
+\node[block, fill=trainc] (train)  at (0, -5.2)   {\blk{RETRAIN}{behaviour cloning}};
+
+% lanes
+\coordinate (top) at ($(fix.north)+(0, 1.05)$);          % room for the "next runs" path and its label
+\coordinate (right) at (fix.east |- fails);               % both lanes the same width
+\begin{scope}[on background layer]
+  \node[fit=(run)(fix)(top), fill=realbg, draw=black!35, rounded corners=8pt, inner xsep=12pt, inner ysep=8pt]
+    (real) {};
+  \node[fit=(replay)(fails)(train)(right), fill=simbg, draw=black!35, rounded corners=8pt, inner xsep=12pt,
+        inner ysep=10pt] (sim) {};
+\end{scope}
+\node[lane] at ($(real.west)+(-0.35,0)$) {REAL};
+\node[lane] at ($(sim.west)+(-0.35,0)$)  {SIM};
+
+% the loop
+\draw[flow] (run) -- (log);
+\draw[flow] (log) -- node[lbl, right, pos=0.68] {failures} (replay);
+\draw[flow] (replay) -- (fails);
+\draw[flow] (fails) -- node[lbl, right, pos=0.3] {no: sim gap} (fix);
+\draw[flow] (fails.south) |- node[lbl, pos=0.3, right] {yes: policy\\weakness} (scenes.east);
+\draw[flow] (scenes) -- (train);
+\draw[flow] (train) -- node[lbl, right, pos=0.45] {install if\\better in sim} (run);
+\draw[flow, dashed, draw=redl] (fix.north) -- ++(0, 0.55) -| node[pos=0.25, above, text=redl, font=\itshape]
+  {next runs} (run.north);
+\end{tikzpicture}
+\end{document}

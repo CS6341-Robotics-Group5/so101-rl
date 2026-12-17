@@ -15,7 +15,7 @@ dependencies = [
     "lerobot[feetech,viz,dataset]>=0.4.4",
 ]
 
-# so101/ (the sim package, shared by lift/, lift_and_place/, mimicgen/, oneshot/) is installed into .venv by uv sync,
+# so101/ (the sim package, shared by lift/ and lift_and_place/) is installed into .venv by uv sync,
 # editable: `from so101 import ...` works from any folder and edits apply without reinstalling
 [build-system]
 requires = ["hatchling"]

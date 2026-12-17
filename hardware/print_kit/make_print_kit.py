@@ -1,5 +1,5 @@
 """Print kit: Tower of Hanoi (3 rings, 3 tapered pegs, base) + robot base-board backing plate, as STL; markers as PNG.
-Usage: cadenv/bin/python print_kit.py OUT_DIR   (needs trimesh + manifold3d; ArUco PNGs via the repo venv's cv2)."""
+Usage: cadenv/bin/python make_print_kit.py OUT_DIR   (needs trimesh + manifold3d; ArUco PNGs via the repo venv's cv2)."""
 import math
 import sys
 

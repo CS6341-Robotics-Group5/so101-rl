@@ -2,7 +2,18 @@
 
 Group 5, UT Dallas: Joshua Purushothaman, Nazia Shehnaz Joynab, Hammad Omar, Yusuf Shaikh.
 
-This file is the shared context for the project: what we proposed, what we've decided since, and what's still open. Update it when a decision changes.
+This file records what we proposed and the early decisions (September and October). For the results, see the
+[main README](../README.md).
+
+**What changed by the end of the project (2026-12):**
+- **Task:** vial pick-and-place, not planar pushing.
+- **Policy:** behaviour cloning of a scripted expert in MuJoCo, not RL. PPO from scratch reached 12 % on the place task in sim.
+- **Arm:** we also got leader arms, so SmolVLA was fine-tuned on teleop demos as a side comparison.
+- **Loop:** real failures are replayed in sim first and sorted. Only those the policy also makes in sim go into retraining, as
+  variations of the failed scene.
+- **Evaluation:** placed or not, on 71 real attempts with the gripper check. Conditions A, B and C were compared in sim only.
+  The planned 60 paired real trials per condition were not run.
+- **Code:** the notebooks became plain modules in `so101/`.
 
 ---
 

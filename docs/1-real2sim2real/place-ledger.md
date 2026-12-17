@@ -1,6 +1,6 @@
 # Place training ledger
 
-Every place training run, what changed, and what we learned. Newest last. Same rules as the [lift ledger](lift-ledger.md).
+Every place training run, what changed, and what we learned. Newest last. Same rules as the [lift ledger](https://github.com/CS6341-Robotics-Group5/so101-rl/blob/yusuf-full/docs/1-real2sim2real/lift-ledger.md).
 
 **How runs are scored:** 50 scenes never used in training (seeds 10000–10049), normal start (vial lying on the mat, `pregrasp = prehover = 0`). Success at the end of the 10 s episode = `place.is_placed`: released, cap up, within 1.5 cm of the target slot, lower end ≥ 3 cm inside, still, rack not moved. Ties are broken with 200 scenes. Watch a few success videos before trusting a number.
 

@@ -6,8 +6,8 @@
 \begin{table}[t]
 \centering
 \footnotesize
-\caption{Real-arm place success over the project (2026). The setup changed between periods, so each rise comes
-from the fixes in Table~\ref{tab:failures} and the retraining together.}
+\caption{Real-arm place success over the project (2026), first tries. The setup changed between periods, so each change
+comes from the fixes in Table~\ref{tab:failures} and the retraining together. The last three rows split the one above them.}
 \label{tab:progress}
 \begin{tabular}{@{}lll@{}}
 \toprule
@@ -15,8 +15,10 @@ Period & Policy and setup & Placed \\
 \midrule
 Oct 15--28 & First place policies, no gripper check & 5/38 (13\%) \\
 Nov 25--Dec 3 & policy-slow (base) + gripper check & 10/38 (26\%) \\
-Dec 3, Dec 7 & policy-C-r2 (failure-guided) + check & 13/21 (62\%) \\
-Dec 7, after pan fix & policy-C-r2 + check & 6/8 \\
+Dec 3--10 & policy-C-r2 (failure-guided) + check & 17/33 (52\%) \\
+\quad before pan fix & & 7/13 \\
+\quad Dec 7, after it & & 6/8 \\
+\quad Dec 8--10 & same, demo session & 4/12 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -24,9 +26,9 @@ Dec 7, after pan fix & policy-C-r2 + check & 6/8 \\
 \begin{table*}[t]
 \centering
 \footnotesize
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{3pt}
 \renewcommand{\arraystretch}{1.0}
-\newcommand{\FFgroup}[1]{\addlinespace[2pt]\multicolumn{4}{@{}l}{\textit{#1}}\\\addlinespace[1pt]}
+\newcommand{\FFgroup}[1]{\addlinespace[1pt]\multicolumn{4}{@{}l}{\textit{#1}}\\}
 \caption{Failures detected on the real SO-101 arm (2026), their causes, and the fixes. Sim results compare the same
 scenes with and without the fix; ``with the arm's error'' means the sim arm carries the real arm's measured tip
 error. A ``sim gap'' is a real failure that the same policy does not make in sim.}
@@ -62,7 +64,7 @@ Failure seen on the arm & Cause, and how we found it & Fix or recovery & Result 
     one-joint fit to the jump and from frames of the parked arm.
   & Pan offset $-12.2^\circ$, verified by a check-only run (sideways $-5.4\rightarrow-0.5$\,cm); a guide
     restores the rack's spot.
-  & policy-C-r2: half fix 2/4 placed, full fix 6/8. \\
+  & C-r2: half fix 2/4, full fix 6/8 that day; slipped back by Dec 8. \\
 \textbf{5.} Jaws came down on the rack; larger errors far out (Dec 3, Dec 7)
   & Past $\sim$24\,cm the arm is nearly straight, and policy-C-r2 swings $\sim$9\,cm past the vial,
     over the rack. Found from videos and the sim preview.
@@ -72,7 +74,7 @@ Failure seen on the arm & Cause, and how we found it & Fix or recovery & Result 
 \FFgroup{Perception}
 \textbf{6.} Grasped the wrong spot (Nov 19, 22)
   & The wall camera took a tape strip or the rack's marker for the vial.
-  & The vial must be the blob carrying its cap, inside the mat, $\geq$2\,cm from tape and rack.
+  & The vial must be the blob with its cap, on the mat, $\geq$2\,cm from tape and rack.
   & Not measured separately. \\
 \textbf{7.} Jaws aimed at the cap end and pushed the vial (Dec 3)
   & The colour detector misses the clear tip, so the vial's centre sits 1--2\,cm toward the cap. Found against a
@@ -81,7 +83,7 @@ Failure seen on the arm & Cause, and how we found it & Fix or recovery & Result 
   & Not measured separately. \\
 \textbf{8.} Camera turned $\sim$15$^\circ$; every later check rejected (Nov 23)
   & Loose camera mount. Found from the check readings.
-  & Locked clamp stand; a table marker board gives the camera's pose in every frame.
+  & Locked clamp stand; a table marker board gives the camera pose per frame.
   & Next session: 4/6 placed. \\
 \FFgroup{Grasp and hold}
 \textbf{9.} Lifted the vial, let go, retried (Oct 14, lift task)
@@ -99,7 +101,7 @@ Failure seen on the arm & Cause, and how we found it & Fix or recovery & Result 
   & --- \\
 \FFgroup{Safety and recovery}
 \textbf{12.} Wrist camera mount snapped against the arm (Oct 8)
-  & In sim the policy pressed the mount into the arm in 24/30 episodes; the sim treated it as harmless.
+  & In sim the policy pressed the mount into the arm in 24/30 episodes; the sim ignored it.
   & Self-collision guard: moves within 2\,cm of contact are refused.
   & Sim self-contact 24/30$\rightarrow$0/50; lifts 20/30$\rightarrow$30/50. \\
 \textbf{13.} Policy pressed into the mat after a missed grasp (Oct 14)
@@ -115,7 +117,7 @@ Failure seen on the arm & Cause, and how we found it & Fix or recovery & Result 
   & Each real failure is replayed in sim with the same policy and sorted: policy weakness, borderline, sim gap.
   & Condition C: 1500 extra demos around the logged failures, policy re-copied (15, then 20 failures)
     $\rightarrow$ policy-C-r2.
-  & Sim, C's failure scenes: 53$\rightarrow$70.5$\rightarrow$85.5\%. Real: 26\%$\rightarrow$62\% (not paired). \\
+  & Sim, C's failure scenes: 53$\rightarrow$70.5$\rightarrow$85.5\%. Real: 26\%$\rightarrow$52\% (not paired). \\
 \textbf{16.} Round 1 worse on ordinary scenes (Nov 26)
   & 61.5 vs.\ $\sim$70\% on 400 random sim scenes; all extra demos were failure scenes.
   & Mix 50\% failure scenes with 50\% uniform scenes.
@@ -132,6 +134,14 @@ Failure seen on the arm & Cause, and how we found it & Fix or recovery & Result 
   & All four Dec 7 failures place in sim: sim gaps (44 of 66 real failures by then).
   & Keep policy-C-r2; the remaining failures need arm accuracy, not policy training.
   & Best of 5 new copies ties policy-C-r2 (54.6 vs.\ 56.7\%). \\
+\textbf{20.} Arm swung far aside; guard stop (Dec 10)
+  & A misread rack marker put the vial's target 7\,m away.
+  & Marker steps over 15\,cm are ignored.
+  & Added after the run. \\
+\textbf{21.} Shallow grasps (Dec 10)
+  & The wall camera's angle had changed.
+  & \textbf{Stopgap:} 0.8\,cm added to check height.
+  & Not measured. \\
 \bottomrule
 \end{tabularx}
 \end{table*}

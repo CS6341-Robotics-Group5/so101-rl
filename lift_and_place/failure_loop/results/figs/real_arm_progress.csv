@@ -58,11 +58,23 @@ n,folder,episode,policy,scene_id,label,placed,calibration_slip
 57,20261207-174910,0,policy-C-r2,free-07-04,placed,1,0
 58,20261207-175217,0,policy-C-r2,free-07-05,placed,1,0
 59,20261207-175526,0,policy-C-r2,free-07-06,not in slot,0,0
+60,20261208-154450,0,policy-C-r2,,dropped,0,1
+61,20261210-114453,0,policy-C-r2,,not in slot,0,1
+62,20261210-122123,0,policy-C-r2,,dropped,0,0
+63,20261210-124237,0,policy-C-r2,,not in slot,0,0
+64,20261210-130623,0,policy-C-r2,,placed,1,0
+65,20261210-134458,0,policy-C-r2,,placed,1,0
+66,20261210-141313,0,policy-C-r2,,placed,1,0
+67,20261210-141546,0,policy-C-r2,,missed grasp,0,0
+68,20261210-142045,0,policy-C-r2,,missed grasp,0,0
+69,20261210-142526,0,policy-C-r2,,placed,1,0
+70,20261210-145153,0,policy-C-r2,,not in slot,0,0
+71,20261210-145641,0,policy-C-r2,,missed grasp,0,0
 
 totals,policy,placed,attempts,rate_pct,wilson_lo,wilson_hi
 All attempts,policy-slow,10,38,26.3,15.0,42.0
-All attempts,policy-C-r2,13,21,61.9,40.9,79.2
-All attempts,fisher_p,,,0.0117,,
+All attempts,policy-C-r2,17,33,51.5,35.2,67.5
+All attempts,fisher_p,,,0.0490,,
 Calibration slips left out,policy-slow,10,37,27.0,15.4,43.0
-Calibration slips left out,policy-C-r2,11,15,73.3,48.0,89.1
-Calibration slips left out,fisher_p,,,0.0041,,
+Calibration slips left out,policy-C-r2,15,25,60.0,40.7,76.6
+Calibration slips left out,fisher_p,,,0.0168,,

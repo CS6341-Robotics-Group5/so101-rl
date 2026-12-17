@@ -1,5 +1,10 @@
 # Handoff: place on the real arm with the gripper check
 
+> **Kept as history (2026-11-25).** To run the arm now, use [DEMO_MAC.md](DEMO_MAC.md) or
+> [DEMO_DAY_WINDOWS.md](DEMO_DAY_WINDOWS.md). Since this was written, the policy to run became `policy-C-r2`, the camera pose,
+> jaw tip and pan calibration were redone, the check stops 4.5 cm above each spot, and the rack and vial have tighter
+> positions. Results so far are in the [main README](../README.md).
+
 Status as of 2026-11-25. `policy-slow` picks up a lying vial and places it upright in rack slot 0. The wall camera corrects the aim twice per attempt. Latest batch: **2 of 3 placed** (`real_runs/20261125-173604`).
 
 ## How it works (30 seconds)

@@ -2,7 +2,10 @@
 
 The demo: **policy-C-r2** picks up the lying vial and stands it in rack slot 0. Before the grasp and before the
 release, the arm stops and the wall camera checks where the gripper really is (the "gripper check").
-This is the setup that placed 6 of 8 on 2026-12-07.
+This setup placed 6 of 8 on 2026-12-07 and 4 of 12 in the demo session on 12-08 and 12-10 (why: `docs/real-ledger.md`).
+
+Prefer buttons to commands? After "Once per laptop", run `uv run python wizard.py` in `lift_and_place`, open
+http://127.0.0.1:8765 and pick **Demo (policy-C-r2)**. It does steps 2 to 4 below.
 
 ## Once per laptop
 
@@ -39,8 +42,8 @@ The plain blue-cap vial.
 Measurements, if anything was moved:
 - **Camera mount:** the smallest end of the camera's base mount sits **98 mm from the edge of the white board**.
 - **Rack and vial:** don't measure, use the live guide (step 2). For reference, from the center of the arm's
-  turntable: the rack's corner nearest the robot is 17–22 cm forward, 4–10 cm left (camera side), square to the
-  robot; the vial lies 19–23 cm forward, 0–10 cm right.
+  turntable: the rack's corner nearest the robot is 19.2 cm forward and 7.0 cm left (camera side), within 0.8 cm, square
+  to the robot; the vial lies 19–23 cm forward, 2–9 cm right.
 
 If the camera mount was moved, put it back at 98 mm and run step 3: if the correction reads 2.5 cm or more
 sideways, the camera's saved pose (`lift/camera.json`) no longer matches; tell Hammad.
@@ -67,8 +70,11 @@ uv run python place_guide.py --camera 0      # open http://127.0.0.1:8770
 ```bash
 # 3. Check the calibration (the arm moves to two stops above the vial and the rack, then holds; no grasp)
 uv run python real_place.py --port $PORT --camera 0 --wrist -1 --gripper-check --intrinsics wall_720.json \
-  --vial-id plain --policy policy-C-r2 --stop-after 1 --episodes 1 --session check
+  --vial-id plain --policy policy-C-r2 --check-dz-offset 0.8 --stop-after 1 --episodes 1 --session check
 ```
+`--check-dz-offset 0.8` makes up for the wall camera's angle since 12-10. Drop it here and in step 4 once the camera is
+re-aimed.
+
 Look at the two corrections it prints. Good is about +1 to +2 cm forward and under 1 cm sideways at the vial, and
 about +2.5 cm forward and about −1 cm sideways at the rack. **If either reads 2.5 cm or more sideways, or says
 "gripper check: more than 4 cm: not trusted", stop and tell Hammad.** The arm's base or the camera has moved.
@@ -76,7 +82,7 @@ about +2.5 cm forward and about −1 cm sideways at the rack. **If either reads 
 ```bash
 # 4. The demo: one attempt per command (press the up arrow to run it again)
 uv run python real_place.py --port $PORT --camera 0 --wrist -1 --gripper-check --intrinsics wall_720.json \
-  --vial-id plain --retry --policy policy-C-r2 --episodes 1 --session demo
+  --vial-id plain --retry --policy policy-C-r2 --check-dz-offset 0.8 --episodes 1 --session demo
 ```
 What it asks, in order:
 1. Vial and rack on the mat, hands clear → **Enter**. The camera finds them and runs the attempt in sim first.

@@ -1,5 +1,8 @@
 # place-slow (2026-11-16)
 
+The base policy. On the real arm it has since been replaced by `../policy-C-r2/` (the same recipe plus demos around real
+failures). Real-arm results: the [main README](../../README.md).
+
 Pick-and-place, wide scenes (vial anywhere on the mat within reach, rack anywhere). Behaviour cloning of the
 hand-written script at its own speed in 14 s (840-step) episodes, with the script's two 2026-11-16 changes
 (`so101/place.py`):

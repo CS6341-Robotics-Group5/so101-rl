@@ -1,6 +1,6 @@
 # Workspace measurements
 
-The physical setup in the lab: NVIDIA's *Sim-to-Real SO-101* lightbox ([build guide](https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/05-building-workspace.html)), measured on 2026-10-08/09. To rebuild it in MuJoCo, start from [`share/so101_lightbox.py`](../share/so101_lightbox.py): it builds this scene with the SO-101 arm (downloaded from MuJoCo Menagerie) and the camera, and every number below is a constant at the top of that file.
+The physical setup in the lab: NVIDIA's *Sim-to-Real SO-101* lightbox ([build guide](https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/05-building-workspace.html)), measured on 2026-10-08/09. To rebuild it in MuJoCo, start from [`share/so101_lightbox.py`](https://github.com/CS6341-Robotics-Group5/so101-rl/blob/yusuf-full/share/so101_lightbox.py) (branch `yusuf-full`): it builds this scene with the SO-101 arm (downloaded from MuJoCo Menagerie) and the camera, and every number below is a constant at the top of that file.
 
 ## Frame
 

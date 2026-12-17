@@ -347,8 +347,9 @@ def check_dry_run():
     from so101.place import sample_place                 # a scene where the vial and rack don't overlap
     s = sample_place(np.random.default_rng(1), real.LO, real.HI)
     found = (s["vial_pos"], np.array([*rotate_x(s["vial_quat"]), 0.0]))
+    blank = np.zeros((480, 640, 3), np.uint8)            # the wall frame: real_place.py saves it with the attempt
     text = _dry_run(real_place.main, ["real_place.py", "--port", "fake", "--dry-run", "--slot", str(s["slot"])],
-                    [(real, "RealArm", FakeRealArm), (real, "vial_from_args", lambda args, arm, cam: cam.update(frame=None, cam=None) or found),
+                    [(real, "RealArm", FakeRealArm), (real, "vial_from_args", lambda args, arm, cam: cam.update(frame=blank, cam=None) or found),
                      (vision, "detect_rack", lambda *a: (s["rack_pos"], s["rack_yaw"], None)),
                      (builtins, "input", lambda *a: "")])
     assert "DRY RUN" in text and "audit:" in text and not _failed(text), text
@@ -390,13 +391,24 @@ def check_camcal_fit():
 
 
 def run_all():
-    """Run every check in order; the first failure stops with its assert message."""
+    """Run every check in order and print ok / FAILED for each; exits with an error at the end if any failed.
+
+    Known failure (since 2026-11-18, lift/README.md "Known gaps"): check_bad_policies_lift and _place, on the
+    "slammed -1" policy only. Not the policy loop: it is to_park's raised swing after the episode (SWING_RAISE), where
+    the elbow falls more than LEAD behind its target when it starts from the pose that policy slams the arm into."""
+    failed = []
     for check in [check_units_roundtrip, check_touch_fit, check_vial_detection, check_rack_detection, check_placed_detection,
                   check_marker_extrinsics, check_loop_with_true_vial,
                   check_no_self_contact, check_servo_guard, check_audit_catches, check_bad_policies_lift,
                   check_bad_policies_place, check_servo_clip, check_dry_run, check_camcal_fit]:
-        check()
-        print(f"ok  {check.__name__}")
+        try:
+            check()
+            print(f"ok  {check.__name__}")
+        except AssertionError as err:
+            failed.append(check.__name__)
+            print(f"FAILED  {check.__name__}: {err}")
+    if failed:
+        raise SystemExit(f"{len(failed)} failed: {', '.join(failed)}")
 
 
 if __name__ == "__main__":
