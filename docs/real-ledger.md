@@ -1789,7 +1789,9 @@ previews, check-only runs and the guard stop left out:
 pan fix: 10 of 20 (12-07 alone: 6 of 8). These replace the 13 of 21 above. The paired test was never run, and these
 failures have not been replayed in sim. The iteration chart (`sim2real2sim_iterations.png`, also slide 9 of the final
 deck) keeps 13 -> 75 % with iteration 4 = 12-07 alone (5/38, 10/38, 7/13, 6/8), with 95 % intervals and this session's
-4 of 12 printed on it.
+4 of 12 printed on it. Iteration 3 is labelled "retrained, jaw-tip fix": policy-C-r2 only ran after the 12-03 tip fix, and
+policy-slow placed 5 of 7 the same day once both tips were in. Left off the chart: 5 of 33 (11-12 to 11-23) and the five 11-25 check
+attempts whose logs have no options column (4 placed).
 
 ## To do (Yusuf), from 2026-11-25
 

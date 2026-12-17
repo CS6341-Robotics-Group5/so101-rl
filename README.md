@@ -3,7 +3,7 @@
 CS 6341 Robotics, Group 5, UT Dallas: Joshua Purushothaman, Nazia Shehnaz Joynab, Hammad Omar, Yusuf Shaikh.
 
 An SO-101 arm picks a lying vial up and stands it in a rack. The policy is trained in simulation (MuJoCo) and run on
-the real arm. Every real failure is logged and replayed in sim, which sorts it: if the policy also fails in sim, we
+the real arm. Real failures are logged and replayed in sim, which sorts them: if the policy also fails in sim, we
 retrain on scenes like it; if sim places it, the arm's own error caused it, and we fix the calibration or perception.
 
 ![The failure-guided Sim2Real2Sim loop](lift_and_place/failure_loop/results/figs/failure_loop_diagram.png)
@@ -24,6 +24,13 @@ retrain on scenes like it; if sim places it, the arm's own error caused it, and 
   demo session on 12-08 and 12-10, when the shoulder-pan horn had moved again and the camera angle had changed.
 - By loop iteration (the chart above): 5 of 38, 10 of 38, 7 of 13, then 6 of 8 on 12-07 (13 % to 75 %). The table
   groups the same attempts by policy and adds the 12-08 and 12-10 demo session.
+- **Each iteration acted on failures logged on the real arm:** missed grasps led to the gripper check (2), failures
+  replayed in sim to the retrained policy and steady check errors to a re-measured jaw tip (3), and a sudden sideways
+  error to the shoulder-pan fix (4).
+- Not on the chart: 5 of 33 placed from 11-12 to 11-23, between iterations 1 and 2; five attempts on 11-25 with the
+  gripper check (4 placed) whose logs don't record their settings; and seven side tests (2 placed: `policy-slow` without
+  the check 0 of 3, another copy 0 of 2, the scripted expert 2 of 2). With the five from 11-25, iteration 2 is 14 of 43
+  (33 %).
 - The two policies ran on different days and scenes, so this is not a paired test (Fisher p = 0.049). On 12-03, the one
   day both ran, they were level: 5 of 10 and 5 of 9.
 - **In sim, retraining on real failures (C) did not beat extra random scenes (A) or sim failures (B).** With 5 trained
@@ -31,6 +38,16 @@ retrain on scenes like it; if sim places it, the arm's own error caused it, and 
 - Most real failures (44 of 66 by 12-07) are sim gaps: the policy places those scenes in sim. The gains on the arm came
   mainly from measuring and correcting the arm's error.
 - A side comparison, SmolVLA fine-tuned on 50 teleop demos, placed 2 of 2 (2026-11-19).
+
+**What we proposed, and what happened** (the proposal is `annotated-Project_Proposal_Group5.pdf`):
+
+| Proposed | Done | Result |
+|---|---|---|
+| Run the Sim2Real2Sim loop on a hobby arm with no force sensing and about 150 real trials | About 150 completed first tries, each logged with its scene and outcome | 13 % to 75 % (6 of 8) by 12-07; 4 of 12 in the demo session |
+| Three cycles of retraining on real failures | Four rounds, on variations of the failed scenes instead of a fitted density | Round 2's policy (`policy-C-r2`) went on the arm; rounds 3 and 4 were no better |
+| Compare random scenes (A), sim failures (B) and real failures (C) at matched sim compute | 5 trained copies each, in sim | On variations of the real failures: A 59.2 %, B 50.0 %, C 57.5 %, equal within the spread |
+| 60 real trials per condition, scored by pose error | Not done: A and B never ran on the arm, and trials are scored placed or not | No real-arm comparison of A, B and C |
+| Planar pushing | Changed to vial pick-and-place | |
 
 Where the numbers come from:
 - Every failure, its cause and its fix: [failures_and_fixes.md](lift_and_place/failure_loop/results/failures_and_fixes.md)

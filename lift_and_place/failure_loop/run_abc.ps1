@@ -11,8 +11,8 @@
 param([string]$Python = "", [double]$Mix = 1.0)
 $ErrorActionPreference = "Stop"
 $uv = "uv"
-if (Test-Path "C:\Users\dal932200\AppData\Roaming\Python\Python314\Scripts\uv.exe") {
-    $uv = "C:\Users\dal932200\AppData\Roaming\Python\Python314\Scripts\uv.exe"
+if (Test-Path "$env:APPDATA\Python\Python314\Scripts\uv.exe") {
+    $uv = "$env:APPDATA\Python\Python314\Scripts\uv.exe"
 }
 $exe, $prefix = if ($Python) { $Python, @() } else { $uv, @("run", "python") }
 New-Item -ItemType Directory -Force runs | Out-Null

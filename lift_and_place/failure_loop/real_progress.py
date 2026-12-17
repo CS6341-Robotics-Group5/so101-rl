@@ -172,11 +172,12 @@ FULL_FIX = "20261207-171633"      # shoulder-pan fix verified (real-ledger 12-07
 
 def loop_iterations(rows):
     """sim2real2sim_iterations.png (also slide 9 of the final deck): real-arm success rate per iteration of the failure
-    loop, observed counts with 95 % Wilson intervals. Iteration 4 is the calibration fix's own day (Dec 7); the demo
+    loop, observed counts with 95 % Wilson intervals. Iteration 3 is policy-C-r2, which only ever ran with the jaw tip
+    re-measured on Dec 3 (policy-slow placed 5 of 7 once that fix was complete), so its step isn't retraining alone. Iteration 4 is the calibration fix's own day (Dec 7); the demo
     session after it (Dec 8-10, pan horn and camera had moved) is printed on the chart as a note."""
     stages = [("First policies", "Oct 15-28", *EARLY),
               ("+ gripper check", "Nov 25-Dec 3", *tally(rows, "policy-slow")),
-              ("+ retrained (C-r2)", "Dec 3-7", *tally(rows, "policy-C-r2", lambda r: r["folder"] <= FULL_FIX)),
+              ("+ retrained, jaw-tip fix", "Dec 3-7", *tally(rows, "policy-C-r2", lambda r: r["folder"] <= FULL_FIX)),
               ("+ calibration fix", "Dec 7", *tally(rows, "policy-C-r2", lambda r: FULL_FIX < r["folder"] < "20261208"))]
     demo = tally(rows, "policy-C-r2", lambda r: r["folder"] >= "20261208")
     teal, xs = POLICIES[1][2], list(range(len(stages)))
